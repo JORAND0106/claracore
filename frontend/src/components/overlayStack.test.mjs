@@ -31,14 +31,26 @@ describe('overlayStack — apilamiento de popups anidados', () => {
     assert.match(src, /SICOE_HERRAMIENTA_Z/)
   })
 
-  it('Crear reporte provee OverlayStackProvider y deja el esquema delante', () => {
-    const src = readFileSync(
+  it('Crear y Asociar proveen OverlayStackProvider y dejan el esquema delante', () => {
+    const crear = readFileSync(
       join(dir, 'topografia/planillaTuberia/PlanillaTuberiaCrearReporteModal.jsx'),
       'utf8',
     )
-    assert.match(src, /OverlayStackProvider/)
-    assert.match(src, /CREAR_REPORTE_Z_INDEX/)
-    assert.match(src, /CREAR_REPORTE_ESQUEMA_Z_INDEX/)
+    const asociar = readFileSync(
+      join(dir, 'topografia/planillaTuberia/PlanillaTuberiaAsociarReporteModal.jsx'),
+      'utf8',
+    )
+    for (const [label, src] of [['Crear', crear], ['Asociar', asociar]]) {
+      assert.match(src, /OverlayStackProvider/, label)
+      assert.match(src, /CREAR_REPORTE_Z_INDEX/, label)
+      assert.match(src, /CREAR_REPORTE_ESQUEMA_Z_INDEX/, label)
+      assert.match(src, /zIndex=\{CREAR_REPORTE_ESQUEMA_Z_INDEX\}/, label)
+      assert.doesNotMatch(
+        src,
+        /createPortal\(\s*<div[^>]*CREAR_REPORTE_ESQUEMA_Z_INDEX/,
+        `${label}: wrapper-div portal`,
+      )
+    }
     assert.ok(100070 > 100060)
     assert.ok(100060 > 100030)
     assert.ok(100060 > 100050)

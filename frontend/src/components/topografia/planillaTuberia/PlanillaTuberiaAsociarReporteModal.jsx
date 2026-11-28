@@ -1,12 +1,14 @@
 /**
  * Popup: Asociar planilla de tubería a un reporte SICOE Obra ya existente.
  * Buscador/autocomplete de reportes existentes (preview Nº & Descripción & Abs).
- * Actualiza fotos, coordenadas y gráfico; opcionalmente crea registros
- * seleccionados (checks) en «Sin Asignar Ítem».
+ * Actualiza fotos y coordenadas; gráfico solo si el reporte aún no tiene.
+ * Opcionalmente crea registros seleccionados (checks) en «Sin Asignar Ítem».
+ * Esquemas usa OverlayStackProvider (igual que Crear reporte) para quedar delante.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { API_BASE } from '../../../apiBase'
+import { OverlayStackProvider } from '../../overlayStack'
 import EsquemaEditorModal from '../../esquema/EsquemaEditorModal'
 import {
   coordRowsFromSeedTramo,
@@ -20,6 +22,7 @@ import { topoSheetStyles } from '../topoSheetStyles'
 import {
   ASOCIAR_POPUP_ANCHO_PX,
   registrosComparacionDesdeReporte,
+  reporteTieneGraficosDesdeDetalle,
 } from './planillaTuberiaAsociarComparacion'
 import {
   filtrarReportesSicoeAutocomplete,
@@ -106,6 +109,8 @@ export default function PlanillaTuberiaAsociarReporteModal({
   const [regsComparacion, setRegsComparacion] = useState([])
   const [cargandoRegs, setCargandoRegs] = useState(false)
   const [errRegs, setErrRegs] = useState('')
+  /** Reporte elegido ya tiene gráfico(s) en algún registro → esquema no obligatorio. */
+  const [reporteTieneGraficos, setReporteTieneGraficos] = useState(false)
   const wrapRef = useRef(null)
   const pickingRef = useRef(false)
   const reactId = useId()
@@ -121,9 +126,11 @@ export default function PlanillaTuberiaAsociarReporteModal({
     setHighlight(-1)
     setEsquemaOpen(false)
     setEsquemaDataUri(null)
+    setEsquemaCalcAdjuntos([])
     setReportes([])
     setOrigenesSel(new Set())
     setRegsComparacion([])
+    setReporteTieneGraficos(false)
     setErrRegs('')
     setCargandoRegs(false)
   }, [open, planilla?.id])
@@ -132,6 +139,7 @@ export default function PlanillaTuberiaAsociarReporteModal({
   useEffect(() => {
     if (!open || !contratoId || !token || selected?.id == null) {
       setRegsComparacion([])
+      setReporteTieneGraficos(false)
       setErrRegs('')
       setCargandoRegs(false)
       return undefined
@@ -139,13 +147,18 @@ export default function PlanillaTuberiaAsociarReporteModal({
     let cancelled = false
     setCargandoRegs(true)
     setErrRegs('')
+    setReporteTieneGraficos(false)
     ;(async () => {
       try {
         const data = await fetchRegistrosReporte(contratoId, token, selected.id)
-        if (!cancelled) setRegsComparacion(registrosComparacionDesdeReporte(data))
+        if (!cancelled) {
+          setRegsComparacion(registrosComparacionDesdeReporte(data))
+          setReporteTieneGraficos(reporteTieneGraficosDesdeDetalle(data))
+        }
       } catch (e) {
         if (!cancelled) {
           setRegsComparacion([])
+          setReporteTieneGraficos(false)
           setErrRegs(e?.message || 'No se pudieron cargar los ítems del reporte')
         }
       } finally {
@@ -298,8 +311,10 @@ export default function PlanillaTuberiaAsociarReporteModal({
   }
 
   const esquemaListo = Boolean(esquemaDataUri)
+  const esquemaRequerido = !reporteTieneGraficos
+  const esquemaOk = !esquemaRequerido || esquemaListo
   const reporteOk = selected?.id != null && selected?.numero_reporte != null
-  const puedeAsociar = esquemaListo && reporteOk
+  const puedeAsociar = esquemaOk && reporteOk && !cargandoRegs
   const nSeleccionados = origenesSel.size
 
   const toggleOrigen = (key) => {
@@ -317,21 +332,25 @@ export default function PlanillaTuberiaAsociarReporteModal({
     setBusy(true)
     setErr('')
     try {
-      const res = await apiAsociar?.({
+      const payload = {
         reporte_id: Number(selected.id),
         numero_reporte: Number(selected.numero_reporte),
-        esquema_data_uri: esquemaDataUri,
-        ...(esquemaCalcAdjuntos.length
-          ? {
-            esquema_calc_adjuntos: esquemaCalcAdjuntos.map((a) => ({
-              nombre: a.nombre,
-              mime_type: a.mime,
-              data_uri: a.dataUri,
-              kind: a.kind,
-              origen: a.origen,
-            })),
-          }
-          : {}),
+      }
+      // Solo enviar esquema si el reporte aún no tiene gráfico (o el usuario generó uno).
+      if (esquemaDataUri && !reporteTieneGraficos) {
+        payload.esquema_data_uri = esquemaDataUri
+        if (esquemaCalcAdjuntos.length) {
+          payload.esquema_calc_adjuntos = esquemaCalcAdjuntos.map((a) => ({
+            nombre: a.nombre,
+            mime_type: a.mime,
+            data_uri: a.dataUri,
+            kind: a.kind,
+            origen: a.origen,
+          }))
+        }
+      }
+      const res = await apiAsociar?.({
+        ...payload,
         origenes_seleccionados: Array.from(origenesSel),
       })
       onAsociado?.(res)
@@ -465,10 +484,12 @@ export default function PlanillaTuberiaAsociarReporteModal({
           >
             Busque y seleccione un reporte existente de SICOE Obra. Al asociar
             se vinculará la planilla <strong>{planilla?.nombre || '—'}</strong>,
-            se reemplazarán coordenadas y se actualizarán fotos/gráfico.
+            se reemplazarán coordenadas y se actualizarán fotos.
+            {' '}Si el reporte aún no tiene gráfico, deberá generar el esquema del tramo;
+            si ya tiene, los ítems nuevos se vinculan a ese gráfico sin modificarlo.
             {' '}Opcionalmente marque líneas abajo para crearlas en
             {' '}<strong>Sin Asignar Ítem</strong> (permite duplicar si ya existían).
-            {' '}Sin checks solo se adjuntan coords/fotos/gráfico.
+            {' '}Sin checks solo se adjuntan coords/fotos (y el gráfico solo si hace falta).
             {' '}Mientras la planilla no esté validada por interventoría, al Guardar se sincronizan
             las cantidades del resumen/descuentos al reporte (las casillas en SICOE siguen editables).
             {' '}A la derecha ve los ítems ya cobrados en el reporte (solo lectura).
@@ -595,32 +616,56 @@ export default function PlanillaTuberiaAsociarReporteModal({
             </div>
           )}
 
-          <div>
+          <div data-asociar-esquema-bloque>
             <div style={{ fontWeight: 700, fontSize: 'var(--cc-sm)', marginBottom: 6 }}>
-              Esquema del tramo *
+              Esquema del tramo{esquemaRequerido ? ' *' : ''}
             </div>
-            <button
-              type="button"
-              data-asociar-esquema-btn
-              onClick={() => setEsquemaOpen(true)}
-              style={{
-                padding: '8px 12px',
-                borderRadius: 8,
-                border: `1px solid ${esquemaListo ? 'var(--cc-color-success)' : (ui?.border || '#cbd5e1')}`,
-                background: esquemaListo
-                  ? 'rgba(4, 120, 87, 0.12)'
-                  : (ui?.accentSoft || 'rgba(37, 99, 235, 0.12)'),
-                color: esquemaListo ? 'var(--cc-color-success)' : (ui?.accent || '#2563eb'),
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              {esquemaListo ? 'Esquema listo — editar' : 'Generar / adjuntar esquema'}
-            </button>
-            {!esquemaListo && (
-              <div style={{ marginTop: 6, fontSize: 'var(--cc-xs)', color: '#b45309' }}>
-                Obligatorio para actualizar el gráfico del reporte.
+            {reporteTieneGraficos ? (
+              <div
+                data-asociar-esquema-reutilizado
+                style={{
+                  marginTop: 2,
+                  fontSize: 'var(--cc-xs)',
+                  color: 'var(--cc-color-success)',
+                  lineHeight: 1.4,
+                  background: 'rgba(4, 120, 87, 0.10)',
+                  border: '1px solid rgba(4, 120, 87, 0.30)',
+                  borderRadius: 8,
+                  padding: '8px 10px',
+                }}
+              >
+                El reporte ya tiene gráfico(s). No es necesario generar un esquema:
+                los ítems nuevos se vincularán a los gráficos existentes sin modificarlos.
               </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  data-asociar-esquema-btn
+                  onClick={() => setEsquemaOpen(true)}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: 8,
+                    border: `1px solid ${esquemaListo ? 'var(--cc-color-success)' : (ui?.border || '#cbd5e1')}`,
+                    background: esquemaListo
+                      ? 'rgba(4, 120, 87, 0.12)'
+                      : (ui?.accentSoft || 'rgba(37, 99, 235, 0.12)'),
+                    color: esquemaListo ? 'var(--cc-color-success)' : (ui?.accent || '#2563eb'),
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {esquemaListo ? 'Esquema listo — editar' : 'Generar / adjuntar esquema'}
+                </button>
+                {!esquemaListo && (
+                  <div
+                    data-asociar-esquema-obligatorio
+                    style={{ marginTop: 6, fontSize: 'var(--cc-xs)', color: '#b45309' }}
+                  >
+                    Obligatorio para actualizar el gráfico del reporte.
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -748,7 +793,7 @@ export default function PlanillaTuberiaAsociarReporteModal({
                 color: ui?.textMuted || '#64748b',
               }}
               >
-                Desmarcadas por defecto. Coords, fotos y gráfico se envían siempre.
+                Desmarcadas por defecto. Coords y fotos se envían siempre; el gráfico solo si el reporte aún no tiene.
               </div>
             </div>
           )}
@@ -960,7 +1005,11 @@ export default function PlanillaTuberiaAsociarReporteModal({
               title={
                 !reporteOk
                   ? 'Seleccione un reporte existente de la lista'
-                  : (!esquemaListo ? 'Genere y guarde el esquema del tramo primero' : undefined)
+                  : (cargandoRegs
+                    ? 'Cargando ítems del reporte…'
+                    : (esquemaRequerido && !esquemaListo
+                      ? 'Genere y guarde el esquema del tramo primero'
+                      : undefined))
               }
               style={{
                 padding: '8px 14px', borderRadius: 8, border: 'none',
@@ -982,60 +1031,59 @@ export default function PlanillaTuberiaAsociarReporteModal({
     </div>
   )
 
-  return (
-    <>
-      {createPortal(overlay, document.body)}
-      {esquemaOpen && createPortal(
-        <div style={{ position: 'fixed', inset: 0, zIndex: CREAR_REPORTE_ESQUEMA_Z_INDEX }}>
-          <EsquemaEditorModal
-            t={ui?.t || {
-              bg: ui?.cardBg || '#fff',
-              text: ui?.text || '#0f172a',
-              textMuted: ui?.textMuted || '#64748b',
-              border: ui?.border || '#e2e8f0',
-              primary: ui?.accent || '#2563eb',
-            }}
-            title="Esquema del tramo — asociar a reporte"
-            contratoId={contratoId}
-            mapLocation={mapLocation}
-            seedTramo={seedTramo}
-            initialCoordRows={initialCoordRows}
-            autoActivateMap
-            iaDoc={{
-              ambito: 'topo_tuberia',
-              docKey: `topo-tuberia-${planilla?.id || 'planilla'}-asoc-${selected?.id || 'sel'}`,
-            }}
-            draftModule="topo_tuberia"
-            draftEntityId={`${planilla?.id || 'planilla'}-asoc-${selected?.id || 'sel'}`}
-            onClose={() => setEsquemaOpen(false)}
-            onSave={async (dataUrl, extras) => {
-              if (!dataUrl) {
-                setErr('El esquema no devolvió imagen. Guarde de nuevo.')
-                return { keepDraft: true }
-              }
-              setEsquemaDataUri(dataUrl)
-              setEsquemaCalcAdjuntos(Array.isArray(extras?.adjuntos) ? extras.adjuntos : [])
-              const sync = seedTramoFromCoordRows(extras?.coordRows)
-              if (sync && typeof onTramoCoordsChange === 'function') {
-                try { onTramoCoordsChange(sync) } catch { /* planilla opcional */ }
-              }
-              setEsquemaOpen(false)
-              setErr('')
-              try {
-                const { presentEsquemaExportPopup } = await import('../../esquema/esquemaExportHost.js')
-                await presentEsquemaExportPopup({
-                  t: ui?.t,
-                  title: extras?.title || 'Esquema del tramo',
-                  pdf: extras?.exports?.pdf || null,
-                  dxf: extras?.exports?.dxf || null,
-                })
-              } catch { /* popup opcional */ }
-              return { keepDraft: false }
-            }}
-          />
-        </div>,
-        document.body,
+  return createPortal(
+    <OverlayStackProvider zIndex={CREAR_REPORTE_Z_INDEX}>
+      {overlay}
+      {esquemaOpen && !reporteTieneGraficos && (
+        <EsquemaEditorModal
+          t={ui?.t || {
+            bg: ui?.cardBg || '#fff',
+            text: ui?.text || '#0f172a',
+            textMuted: ui?.textMuted || '#64748b',
+            border: ui?.border || '#e2e8f0',
+            primary: ui?.accent || '#2563eb',
+          }}
+          title="Esquema del tramo — asociar a reporte"
+          contratoId={contratoId}
+          mapLocation={mapLocation}
+          seedTramo={seedTramo}
+          initialCoordRows={initialCoordRows}
+          autoActivateMap
+          zIndex={CREAR_REPORTE_ESQUEMA_Z_INDEX}
+          iaDoc={{
+            ambito: 'topo_tuberia',
+            docKey: `topo-tuberia-${planilla?.id || 'planilla'}-asoc-${selected?.id || 'sel'}`,
+          }}
+          draftModule="topo_tuberia"
+          draftEntityId={`${planilla?.id || 'planilla'}-asoc-${selected?.id || 'sel'}`}
+          onClose={() => setEsquemaOpen(false)}
+          onSave={async (dataUrl, extras) => {
+            if (!dataUrl) {
+              setErr('El esquema no devolvió imagen. Guarde de nuevo.')
+              return { keepDraft: true }
+            }
+            setEsquemaDataUri(dataUrl)
+            setEsquemaCalcAdjuntos(Array.isArray(extras?.adjuntos) ? extras.adjuntos : [])
+            const sync = seedTramoFromCoordRows(extras?.coordRows)
+            if (sync && typeof onTramoCoordsChange === 'function') {
+              try { onTramoCoordsChange(sync) } catch { /* planilla opcional */ }
+            }
+            setEsquemaOpen(false)
+            setErr('')
+            try {
+              const { presentEsquemaExportPopup } = await import('../../esquema/esquemaExportHost.js')
+              await presentEsquemaExportPopup({
+                t: ui?.t,
+                title: extras?.title || 'Esquema del tramo',
+                pdf: extras?.exports?.pdf || null,
+                dxf: extras?.exports?.dxf || null,
+              })
+            } catch { /* popup opcional */ }
+            return { keepDraft: false }
+          }}
+        />
       )}
-    </>
+    </OverlayStackProvider>,
+    document.body,
   )
 }

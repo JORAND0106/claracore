@@ -248,15 +248,69 @@ class CrearReporteSicoeBody(BaseModel):
 class AsociarReporteSicoeBody(BaseModel):
     """Asocia la planilla a un so_reportes existente.
 
-    Siempre actualiza coords/fotos/gráfico. Opcionalmente crea so_registros
-    en «Sin Asignar Ítem» para los orígenes marcados (cantidades:CODIGO / descuentos:CODIGO).
+    Siempre actualiza coords/fotos. El esquema del tramo es obligatorio solo si
+    el reporte aún no tiene gráfico; si ya tiene, los ítems nuevos se vinculan
+    a esos gráficos sin modificarlos. Opcionalmente crea so_registros en
+    «Sin Asignar Ítem» para los orígenes marcados (cantidades:CODIGO / descuentos:CODIGO).
     """
     reporte_id: Optional[int] = None
     numero_reporte: Optional[int] = None
-    # Esquema del tramo obligatorio: actualiza grafico_url en los registros del reporte.
-    esquema_data_uri: str
+    # Obligatorio solo si el reporte no tiene gráfico aún.
+    esquema_data_uri: Optional[str] = None
     # Orígenes a insertar como registros nuevos (vacío = solo adjuntos).
     origenes_seleccionados: Optional[list[str]] = None
+
+
+def _registro_sicoe_tiene_grafico(reg: Optional[dict]) -> bool:
+    """True si el so_registro ya tiene grafico_url o historial con url."""
+    if not isinstance(reg, dict):
+        return False
+    if str(reg.get("grafico_url") or "").strip():
+        return True
+    hist = reg.get("graficos_historial")
+    if isinstance(hist, str) and hist.strip():
+        try:
+            import json as _json
+            hist = _json.loads(hist)
+        except Exception:
+            hist = []
+    if not isinstance(hist, list):
+        return False
+    return any(
+        isinstance(g, dict) and str(g.get("url") or "").strip()
+        for g in hist
+    )
+
+
+def _primer_grafico_desde_registros(regs: list[dict]) -> tuple[Optional[str], Any, Optional[str], list]:
+    """Toma url/número/descripcion/historial del primer registro con gráfico."""
+    for r in regs or []:
+        if not _registro_sicoe_tiene_grafico(r):
+            continue
+        url = str(r.get("grafico_url") or "").strip() or None
+        numero = r.get("grafico_numero")
+        desc = r.get("grafico_descripcion")
+        hist = r.get("graficos_historial")
+        if isinstance(hist, str) and hist.strip():
+            try:
+                import json as _json
+                hist = _json.loads(hist)
+            except Exception:
+                hist = []
+        if not isinstance(hist, list):
+            hist = []
+        if not url and hist:
+            for g in hist:
+                if isinstance(g, dict) and str(g.get("url") or "").strip():
+                    url = str(g.get("url")).strip()
+                    if numero is None:
+                        numero = g.get("numero")
+                    if not desc:
+                        desc = g.get("descripcion")
+                    break
+        if url or hist:
+            return url, numero, desc, list(hist)
+    return None, None, None, []
 
 
 def _filas(planilla_id: str) -> list[dict]:
@@ -3056,9 +3110,11 @@ def asociar_reporte_sicoe_existente(
 ):
     """
     Vincula la planilla a un so_reportes ya existente.
-    Siempre reemplaza coordenadas/fotos/gráfico.
-    Opcionalmente inserta en «Sin Asignar Ítem» las líneas marcadas
-    (origenes_seleccionados); permite duplicados si ya existían por nombre.
+    Siempre reemplaza coordenadas y actualiza fotos.
+    Si el reporte no tiene gráfico, exige esquema_data_uri y lo aplica a todos
+    los registros; si ya tiene, reutiliza esos gráficos en ítems nuevos sin
+    modificarlos. Opcionalmente inserta en «Sin Asignar Ítem» las líneas
+    marcadas (origenes_seleccionados); permite duplicados si ya existían.
     Las cantidades del resto se sincronizan en Guardar mientras no esté sellada.
     Si la planilla ya tiene un vínculo SICOE (crear o asociar), se rechaza salvo Dev.
     """
@@ -3082,8 +3138,6 @@ def asociar_reporte_sicoe_existente(
         raise HTTPException(422, "La planilla debe tener nombre antes de asociar el reporte.")
 
     esquema_bytes, esquema_mime = _esquema_desde_data_uri(body.esquema_data_uri)
-    if not esquema_bytes:
-        raise HTTPException(422, "El esquema del tramo es obligatorio para actualizar el gráfico.")
 
     try:
         from main import (
@@ -3178,24 +3232,13 @@ def asociar_reporte_sicoe_existente(
     # 1) Coordenadas: reemplazar tabla so_puntos_topograficos
     n_puntos = _reemplazar_puntos_topograficos_planilla(contrato_id, reporte_id, p, uid)
 
-    # 2) Esquema → gráfico compartido
-    grafico_url, grafico_numero = _subir_bytes_sicoe_grafico(
-        contrato_id, esquema_bytes, esquema_mime,
-    )
-    if not grafico_url:
-        raise HTTPException(500, "No se pudo subir el esquema del tramo como gráfico SICOE.")
-    graficos_historial = [{
-        "url": grafico_url,
-        "numero": grafico_numero,
-        "descripcion": "Esquema del tramo — planilla de tubería (asociada)",
-        "nombre": "esquema_tramo.png",
-        "origen": "planilla_tuberia_asociar",
-    }]
-
     regs = supabase_execute(
         lambda: (
             supabase.table("so_registros")
-            .select("id,numero_registro,nombre,foto_url")
+            .select(
+                "id,numero_registro,nombre,foto_url,"
+                "grafico_url,grafico_numero,grafico_descripcion,graficos_historial"
+            )
             .eq("contrato_id", int(contrato_id))
             .eq("reporte_id", reporte_id)
             .execute()
@@ -3203,34 +3246,69 @@ def asociar_reporte_sicoe_existente(
         )
     ) or []
 
-    # 2a) Reemplazar gráfico en TODOS los registros del reporte (no depende de match por nombre).
-    patch_graf: dict[str, Any] = {
-        "grafico_url": grafico_url,
-        "grafico_numero": grafico_numero,
-        "grafico_descripcion": "Esquema del tramo — planilla de tubería",
-        "graficos_historial": list(graficos_historial),
-        "modificado_por_reg": uid,
-    }
-    _so_registro_normalizar_graficos_historial(patch_graf)
+    reporte_ya_tiene_grafico = any(_registro_sicoe_tiene_grafico(r) for r in regs)
     n_graf = 0
-    if regs:
-        try:
-            supabase_execute(
-                lambda: (
-                    supabase.table("so_registros")
-                    .update(patch_graf)
-                    .eq("contrato_id", int(contrato_id))
-                    .eq("reporte_id", int(reporte_id))
-                    .execute()
-                )
-            )
-            n_graf = len(regs)
-        except Exception as exc:
-            logger.exception("asociar grafico masivo reporte=%s: %s", reporte_id, exc)
+    grafico_url: Optional[str] = None
+    grafico_numero: Any = None
+    grafico_descripcion: Optional[str] = "Esquema del tramo — planilla de tubería"
+    graficos_historial: list = []
+    esquema_adjunto = False
+
+    # 2) Gráfico: subir esquema solo si el reporte aún no tiene; si ya tiene, reutilizar.
+    if reporte_ya_tiene_grafico:
+        grafico_url, grafico_numero, grafico_descripcion, graficos_historial = (
+            _primer_grafico_desde_registros(regs)
+        )
+        if not grafico_descripcion:
+            grafico_descripcion = "Esquema del tramo — planilla de tubería"
+        # No se modifican los gráficos existentes del reporte.
+    else:
+        if not esquema_bytes:
             raise HTTPException(
-                500,
-                "No se pudo reemplazar el gráfico en los registros del reporte.",
-            ) from exc
+                422,
+                "El esquema del tramo es obligatorio para actualizar el gráfico.",
+            )
+        grafico_url, grafico_numero = _subir_bytes_sicoe_grafico(
+            contrato_id, esquema_bytes, esquema_mime,
+        )
+        if not grafico_url:
+            raise HTTPException(500, "No se pudo subir el esquema del tramo como gráfico SICOE.")
+        graficos_historial = [{
+            "url": grafico_url,
+            "numero": grafico_numero,
+            "descripcion": "Esquema del tramo — planilla de tubería (asociada)",
+            "nombre": "esquema_tramo.png",
+            "origen": "planilla_tuberia_asociar",
+        }]
+        esquema_adjunto = True
+
+        # 2a) Reemplazar gráfico en TODOS los registros del reporte (no depende de match por nombre).
+        patch_graf: dict[str, Any] = {
+            "grafico_url": grafico_url,
+            "grafico_numero": grafico_numero,
+            "grafico_descripcion": "Esquema del tramo — planilla de tubería",
+            "graficos_historial": list(graficos_historial),
+            "modificado_por_reg": uid,
+        }
+        _so_registro_normalizar_graficos_historial(patch_graf)
+        if regs:
+            try:
+                supabase_execute(
+                    lambda: (
+                        supabase.table("so_registros")
+                        .update(patch_graf)
+                        .eq("contrato_id", int(contrato_id))
+                        .eq("reporte_id", int(reporte_id))
+                        .execute()
+                    )
+                )
+                n_graf = len(regs)
+            except Exception as exc:
+                logger.exception("asociar grafico masivo reporte=%s: %s", reporte_id, exc)
+                raise HTTPException(
+                    500,
+                    "No se pudo reemplazar el gráfico en los registros del reporte.",
+                ) from exc
 
     # 2b) Fotos por línea: match por nombre de ítem (sin tocar cantidades).
     by_nombre: dict[str, dict] = {}
@@ -3366,10 +3444,13 @@ def asociar_reporte_sicoe_existente(
                             or f"Evidencia {codigo}"
                         )
                         n_fotos += 1
-            data["grafico_url"] = grafico_url
-            data["grafico_numero"] = grafico_numero
-            data["grafico_descripcion"] = "Esquema del tramo — planilla de tubería"
-            data["graficos_historial"] = list(graficos_historial)
+            if grafico_url or graficos_historial:
+                data["grafico_url"] = grafico_url
+                data["grafico_numero"] = grafico_numero
+                data["grafico_descripcion"] = (
+                    grafico_descripcion or "Esquema del tramo — planilla de tubería"
+                )
+                data["graficos_historial"] = list(graficos_historial)
             for n in niveles:
                 try:
                     ni = int(n)
@@ -3389,7 +3470,9 @@ def asociar_reporte_sicoe_existente(
                 lambda: supabase.table("so_registros").insert(rows_ins).execute().data
             )
             n_creados = len(rows_ins)
-            n_graf += n_creados
+            # Solo contar como “gráficos actualizados” cuando se subió esquema nuevo.
+            if esquema_adjunto:
+                n_graf += n_creados
         except Exception as exc:
             logger.exception("asociar insert so_registros reporte=%s: %s", reporte_id, exc)
             raise HTTPException(
@@ -3416,7 +3499,8 @@ def asociar_reporte_sicoe_existente(
         "n_puntos_topograficos": n_puntos,
         "n_fotos_sincronizadas": n_fotos,
         "n_graficos_actualizados": n_graf,
-        "esquema_adjunto": True,
+        "esquema_adjunto": esquema_adjunto,
+        "grafico_reutilizado": bool(reporte_ya_tiene_grafico and not esquema_adjunto),
         "origen": "asociar",
     }
     # Reemplazar vínculo previo al mismo reporte_id si existía
