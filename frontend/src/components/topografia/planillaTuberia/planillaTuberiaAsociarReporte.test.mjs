@@ -103,6 +103,9 @@ describe('Asociar planilla a reporte SICOE existente', () => {
     assert.match(routesSrc, /No se encontraron en la planilla las líneas seleccionadas/)
     assert.match(routesSrc, /_reemplazar_puntos_topograficos_planilla/)
     assert.match(routesSrc, /El esquema del tramo es obligatorio/)
+    assert.match(routesSrc, /reporte_ya_tiene_grafico/)
+    assert.match(routesSrc, /_primer_grafico_desde_registros/)
+    assert.match(routesSrc, /grafico_reutilizado/)
     const asociarBlock = routesSrc.slice(
       routesSrc.indexOf('def asociar_reporte_sicoe_existente'),
       routesSrc.indexOf('def cerrar('),
@@ -112,6 +115,37 @@ describe('Asociar planilla a reporte SICOE existente', () => {
     assert.match(asociarBlock, /\.insert\(rows_ins\)/)
     assert.match(asociarBlock, /Reemplazar gráfico en TODOS/)
     assert.match(asociarBlock, /\.eq\("reporte_id", int\(reporte_id\)\)/)
+    assert.match(asociarBlock, /No se modifican los gráficos existentes/)
+  })
+
+  it('si el reporte ya tiene gráfico, el esquema deja de ser obligatorio', async () => {
+    assert.match(modalSrc, /reporteTieneGraficosDesdeDetalle/)
+    assert.match(modalSrc, /data-asociar-esquema-reutilizado/)
+    assert.match(modalSrc, /data-asociar-esquema-obligatorio/)
+    assert.match(modalSrc, /esquemaRequerido/)
+    assert.match(modalSrc, /!reporteTieneGraficos/)
+    const {
+      reporteTieneGraficosDesdeDetalle,
+    } = await import('./planillaTuberiaAsociarComparacion.js')
+    assert.equal(reporteTieneGraficosDesdeDetalle({ registros: [] }), false)
+    assert.equal(
+      reporteTieneGraficosDesdeDetalle({
+        registros: [{ id: 1, grafico_url: null, graficos_historial: [] }],
+      }),
+      false,
+    )
+    assert.equal(
+      reporteTieneGraficosDesdeDetalle({
+        registros: [{ id: 1, grafico_url: 'https://x/g.png' }],
+      }),
+      true,
+    )
+    assert.equal(
+      reporteTieneGraficosDesdeDetalle({
+        registros: [{ id: 1, graficos_historial: [{ url: 'https://x/h.png' }] }],
+      }),
+      true,
+    )
   })
 
   it('origenKey normaliza scope:CODIGO en mayúsculas', async () => {
