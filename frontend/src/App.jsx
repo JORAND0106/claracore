@@ -6996,7 +6996,19 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
     repoPropCargandoRef.current = !!repoProp._cargandoDetalle
 
     if (idChanged || detalleListo) {
-      setReporte({ ...repoProp })
+      // Detalle no trae tiene_planilla_topografia: conservar el de grilla/previo.
+      setReporte((prev) => {
+        const next = { ...repoProp }
+        if (
+          next.tiene_planilla_topografia !== true
+          && prev?.id != null
+          && String(prev.id) === String(next.id)
+          && prev.tiene_planilla_topografia === true
+        ) {
+          next.tiene_planilla_topografia = true
+        }
+        return next
+      })
       if (Array.isArray(repoProp.registros)) {
         setRegistros(repoProp.registros.map((row) => ({ ...row })))
       } else if (idChanged) {
@@ -7260,16 +7272,13 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
       setTienePlanillaTuberiaOrigen(false)
       return
     }
-    // Solo consultar planilla si la grilla ya marcó el vínculo (evita 404 "no existe").
-    const flag =
+    // El detalle GET no trae tiene_planilla_topografia; siempre probear.
+    // Flag de grilla = optimista (muestra pestaña al instante si ya venía).
+    // Sin flag: ocultar hasta confirmar (evita flash al cambiar de reporte).
+    const flagOptimistic =
       reporte?.tiene_planilla_topografia === true
       || repoProp?.tiene_planilla_topografia === true
-    if (!flag) {
-      setTienePlanillaTuberiaOrigen(false)
-      return
-    }
-    // Mostrar pestaña de inmediato con el flag de grilla; el probe confirma.
-    setTienePlanillaTuberiaOrigen(true)
+    setTienePlanillaTuberiaOrigen(!!flagOptimistic)
     let cancelled = false
     const tok = getToken()
     fetch(`${API_URL}/topografia/${contrato_id}/planillas-tuberia/por-reporte-sicoe/${rid}`, {
@@ -7287,7 +7296,7 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
           } catch { /* noop */ }
           return
         }
-        // Solo 404 = no hay vínculo. 403/5xx no deben borrar el icono/pestaña.
+        // Solo 404 = no hay vínculo. 403/5xx no deben borrar la pestaña.
         if (r.status === 404) {
           setTienePlanillaTuberiaOrigen(false)
           try {
@@ -7299,17 +7308,10 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
         }
       })
       .catch(() => {
-        // Error de red: conservar flag de grilla (pestaña sigue visible).
+        // Error de red: conservar estado optimista si lo había.
       })
     return () => { cancelled = true }
-  }, [
-    reporte?.id,
-    repoProp?.id,
-    contrato_id,
-    API_URL,
-    reporte?.tiene_planilla_topografia,
-    repoProp?.tiene_planilla_topografia,
-  ])
+  }, [reporte?.id, repoProp?.id, contrato_id, API_URL])
 
   useEffect(() => {
     setMsgMasivo('')
@@ -7367,6 +7369,9 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
       if (seq !== recargarSeqRef.current) return null
       setReporte((prev) => ({
         ...finalData,
+        tiene_planilla_topografia:
+          finalData.tiene_planilla_topografia === true
+          || prev?.tiene_planilla_topografia === true,
         registros_vista_filtrada: forzarSinFiltros
           ? false
           : (filtrada ? true : !!prev.registros_vista_filtrada),
@@ -9120,85 +9125,141 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
             ))
           })()}
 
-          {/* Botones de acción */}
-          <div style={{ marginLeft:'auto', display:'flex', gap: isEmbed ? 4 : 8, paddingBottom:'8px', flexShrink:0 }}>
-            {puedeEditar && (
-              <button
-                type="button"
-                data-testid="sicoe-dibujo-reporte-btn"
-                data-dibujo-pendiente={reporteTieneDibujo(reporte) ? '0' : '1'}
-                onClick={() => setEditorDibujoReporte(true)}
-                title={reporteTieneDibujo(reporte)
-                  ? 'Dibujar / editar dibujo del reporte (igual que SicoeObra)'
-                  : 'Dibujar reporte (igual que SicoeObra · pendiente)'}
-                aria-label={reporteTieneDibujo(reporte)
-                  ? 'Dibujar / editar dibujo del reporte'
-                  : 'Dibujar reporte'}
-                style={{
-                  background: reporteTieneDibujo(reporte) ? t.bgCard : '#d9770618',
-                  color: reporteTieneDibujo(reporte) ? t.text : '#b45309',
-                  border: reporteTieneDibujo(reporte)
-                    ? `1px solid ${t.border}`
-                    : '1px solid #d9770644',
-                  borderRadius: '8px',
-                  padding: isEmbed ? '6px 8px' : (carpetaCompact ? '10px 14px' : '6px 14px'),
-                  minHeight: isEmbed ? 36 : (carpetaCompact ? 44 : undefined),
-                  fontSize: 'var(--cc-sm)',
-                  fontWeight: '700',
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
-              >
-                <span aria-hidden>✎</span>
-                {isEmbed ? null : (reporteTieneDibujo(reporte) ? 'Editar dibujo' : 'Dibujar · pendiente')}
-              </button>
-            )}
-            {puedeEditar && (
-              <button
-                type="button"
-                data-testid="sicoe-esquemas-reporte-btn"
-                onClick={() => setEsquemasReporteOpen(true)}
-                title="Esquemas del reporte (herramienta distinta a Dibujar)"
-                aria-label="Esquemas del reporte"
-                style={{
-                  background: t.bgCard,
-                  color: t.text,
-                  border: `1px solid ${t.border}`,
-                  borderRadius: '8px',
-                  padding: isEmbed ? '6px 8px' : (carpetaCompact ? '10px 14px' : '6px 14px'),
-                  minHeight: isEmbed ? 36 : (carpetaCompact ? 44 : undefined),
-                  fontSize: 'var(--cc-sm)',
-                  fontWeight: '700',
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
-              >
-                <span aria-hidden>📐</span>
-                {isEmbed ? null : 'Esquemas'}
-              </button>
-            )}
-            {puedeEditar && seleccionados.length > 0 && (
-              <button type="button" onClick={abrirModalCorteMasivo} title={`Corte (${seleccionados.length})`} style={{
-                background:'#0d9488', color:'#fff', border:'none', borderRadius:'8px',
-                padding: isEmbed ? '6px 8px' : (carpetaCompact ? '10px 14px' : '6px 14px'), minHeight: isEmbed ? 36 : (carpetaCompact ? 44 : undefined), fontSize:'var(--cc-sm)', fontWeight:'700', cursor:'pointer'
-              }}>{isEmbed ? `📄 ${seleccionados.length}` : `📄 Corte (${seleccionados.length})`}</button>
-            )}
-            {puedeEditar && seleccionados.length > 0 && (
-              <button type="button" onClick={() => { cargarReportesParaMover(); setModalMover(true) }} title={`Mover (${seleccionados.length})`} style={{
-                background:'#8B5CF6', color:'#fff', border:'none', borderRadius:'8px',
-                padding: isEmbed ? '6px 8px' : (carpetaCompact ? '10px 14px' : '6px 14px'), minHeight: isEmbed ? 36 : (carpetaCompact ? 44 : undefined), fontSize:'var(--cc-sm)', fontWeight:'700', cursor:'pointer'
-              }}>{isEmbed ? `↗ ${seleccionados.length}` : `↗ Mover (${seleccionados.length})`}</button>
-            )}
-            {puedeAgregarRegistro && (
-              <button type="button" onClick={crearNuevoRegistro} disabled={creandoReg} title="Nuevo registro" style={{
-                background: t.primary, color:'#fff', border:'none', borderRadius:'8px',
-                padding: isEmbed ? '6px 8px' : (carpetaCompact ? '10px 14px' : '6px 14px'), minHeight: isEmbed ? 36 : (carpetaCompact ? 44 : undefined), fontSize:'var(--cc-sm)', fontWeight:'700', cursor:'pointer', opacity: creandoReg ? 0.6 : 1
-              }}>{creandoReg ? '...' : (isEmbed ? '+' : '+ Nuevo Registro')}</button>
-            )}
+          {/* Botones de acción: solo ícono + tooltip institucional (title → CcTitleTooltips) */}
+          <div
+            data-sicoe-carpeta-acciones
+            style={{ marginLeft:'auto', display:'flex', gap: isEmbed ? 4 : 6, paddingBottom:'8px', flexShrink:0, alignItems:'center' }}
+          >
+            {(() => {
+              const sz = isEmbed || carpetaCompact ? 36 : 40
+              const iconBtn = (extra = {}) => ({
+                width: sz,
+                height: sz,
+                minWidth: sz,
+                minHeight: sz,
+                padding: 0,
+                borderRadius: 8,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                position: 'relative',
+                cursor: 'pointer',
+                fontSize: 'var(--cc-base)',
+                fontWeight: 700,
+                lineHeight: 1,
+                flexShrink: 0,
+                ...extra,
+              })
+              const badge = (n) => (
+                <span
+                  aria-hidden
+                  style={{
+                    position: 'absolute',
+                    top: -4,
+                    right: -4,
+                    minWidth: 16,
+                    height: 16,
+                    padding: '0 4px',
+                    borderRadius: 8,
+                    background: '#0F1923',
+                    color: '#E2E8F0',
+                    border: '1px solid #475569',
+                    fontSize: 10,
+                    fontWeight: 800,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {n}
+                </span>
+              )
+              return (
+                <>
+                  {puedeEditar && (
+                    <button
+                      type="button"
+                      data-testid="sicoe-dibujo-reporte-btn"
+                      data-dibujo-pendiente={reporteTieneDibujo(reporte) ? '0' : '1'}
+                      onClick={() => setEditorDibujoReporte(true)}
+                      title={reporteTieneDibujo(reporte)
+                        ? 'Editar dibujo del reporte'
+                        : 'Dibujar reporte (pendiente)'}
+                      aria-label={reporteTieneDibujo(reporte)
+                        ? 'Editar dibujo del reporte'
+                        : 'Dibujar reporte (pendiente)'}
+                      style={iconBtn({
+                        background: reporteTieneDibujo(reporte) ? t.bgCard : '#d9770618',
+                        color: reporteTieneDibujo(reporte) ? t.text : '#b45309',
+                        border: reporteTieneDibujo(reporte)
+                          ? `1px solid ${t.border}`
+                          : '1px solid #d9770644',
+                      })}
+                    >
+                      <span aria-hidden>✎</span>
+                    </button>
+                  )}
+                  {puedeEditar && (
+                    <button
+                      type="button"
+                      data-testid="sicoe-esquemas-reporte-btn"
+                      onClick={() => setEsquemasReporteOpen(true)}
+                      title="Esquemas del reporte"
+                      aria-label="Esquemas del reporte"
+                      style={iconBtn({
+                        background: t.bgCard,
+                        color: t.text,
+                        border: `1px solid ${t.border}`,
+                      })}
+                    >
+                      <span aria-hidden>📐</span>
+                    </button>
+                  )}
+                  {puedeEditar && seleccionados.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={abrirModalCorteMasivo}
+                      title={`Corte (${seleccionados.length})`}
+                      aria-label={`Corte (${seleccionados.length})`}
+                      style={iconBtn({ background: '#0d9488', color: '#fff', border: 'none' })}
+                    >
+                      <span aria-hidden>📄</span>
+                      {badge(seleccionados.length)}
+                    </button>
+                  )}
+                  {puedeEditar && seleccionados.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => { cargarReportesParaMover(); setModalMover(true) }}
+                      title={`Mover (${seleccionados.length})`}
+                      aria-label={`Mover (${seleccionados.length})`}
+                      style={iconBtn({ background: '#8B5CF6', color: '#fff', border: 'none' })}
+                    >
+                      <span aria-hidden>↗</span>
+                      {badge(seleccionados.length)}
+                    </button>
+                  )}
+                  {puedeAgregarRegistro && (
+                    <button
+                      type="button"
+                      onClick={crearNuevoRegistro}
+                      disabled={creandoReg}
+                      title="Nuevo registro"
+                      aria-label="Nuevo registro"
+                      style={iconBtn({
+                        background: t.primary,
+                        color: '#fff',
+                        border: 'none',
+                        opacity: creandoReg ? 0.6 : 1,
+                        cursor: creandoReg ? 'not-allowed' : 'pointer',
+                      })}
+                    >
+                      <span aria-hidden>{creandoReg ? '…' : '+'}</span>
+                    </button>
+                  )}
+                </>
+              )
+            })()}
           </div>
         </div>
 
