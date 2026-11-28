@@ -45,6 +45,9 @@ describe('consola: icono / offline clone / planilla / pizarra', () => {
     const app = read('App.jsx')
     assert.match(app, /tiene_planilla_topografia === true/)
     assert.match(app, /Solo consultar planilla si la grilla/)
+    // Probe confirma; 404 limpia flag, 403/red no borran la pestaña.
+    assert.match(app, /r\.status === 404/)
+    assert.match(app, /Mostrar pestaña de inmediato con el flag/)
   })
 
   it('syncPizarra reintenta ante 503', () => {

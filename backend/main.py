@@ -3468,6 +3468,30 @@ def _sicoe_reporte_ids_desde_meta_planilla_topo(meta) -> set:
     return out
 
 
+def _sicoe_sicoe_reportes_list_from_planilla_row(row: Optional[dict]) -> list:
+    """
+    Extrae la lista sicoe_reportes de una fila de topo_planillas_tuberia.
+
+    PostgREST puede devolver el vínculo como:
+      - meta_cabecera.sicoe_reportes (select meta_cabecera)
+      - sicoe_reportes (alias del path ->)
+      - \"meta_cabecera->sicoe_reportes\" (alias literal del path)
+    Si no se reconocen esas formas, devolver [] (no inventar vínculos).
+    """
+    if not isinstance(row, dict):
+        return []
+    meta = row.get("meta_cabecera")
+    if isinstance(meta, dict):
+        raw = meta.get("sicoe_reportes")
+        if isinstance(raw, list):
+            return raw
+    for key in ("sicoe_reportes", "meta_cabecera->sicoe_reportes"):
+        raw = row.get(key)
+        if isinstance(raw, list):
+            return raw
+    return []
+
+
 def _sicoe_batch_reportes_con_planilla_topografia(
     contrato_id: int, reporte_ids: List[int]
 ) -> set:
@@ -3476,12 +3500,14 @@ def _sicoe_batch_reportes_con_planilla_topografia(
     if not wanted:
         return set()
     found: set = set()
-    # Solo el array de vínculos (más liviano que meta_cabecera completo).
+    # Preferir meta_cabecera completo (forma estable). Path liviano como fallback.
+    # Ojo: un select path que "tiene éxito" pero con alias no parseado no debe
+    # cortar el fallback (regresión: pestaña Planilla desaparecía en SICOE).
     select_candidates = (
-        "meta_cabecera->sicoe_reportes",
         "meta_cabecera",
+        "meta_cabecera->sicoe_reportes",
     )
-    rows = []
+    rows: list = []
     for cols in select_candidates:
         try:
             def _q(select_cols=cols):
@@ -3493,23 +3519,23 @@ def _sicoe_batch_reportes_con_planilla_topografia(
                     .data
                 )
 
-            rows = supabase_execute(_q) or []
-            break
+            candidate = supabase_execute(_q) or []
         except Exception:
-            rows = []
             continue
+        # ¿Alguna fila trae vínculos reconocibles? Si no, probar el siguiente select.
+        usable = False
+        for row in candidate:
+            if _sicoe_sicoe_reportes_list_from_planilla_row(row):
+                usable = True
+                break
+        if usable or cols == "meta_cabecera":
+            rows = candidate
+            break
+        # Path liviano vacío/irreconocible → seguir al siguiente candidato.
+        rows = candidate
     for row in rows:
-        meta = row.get("meta_cabecera")
-        if meta is None and "sicoe_reportes" in row:
-            meta = {"sicoe_reportes": row.get("sicoe_reportes")}
-        # PostgREST a veces devuelve la ruta embebida como clave anidada.
-        if not isinstance(meta, dict):
-            raw = row.get("sicoe_reportes")
-            if isinstance(raw, list):
-                meta = {"sicoe_reportes": raw}
-            else:
-                continue
-        ids = _sicoe_reporte_ids_desde_meta_planilla_topo(meta)
+        links = _sicoe_sicoe_reportes_list_from_planilla_row(row)
+        ids = _sicoe_reporte_ids_desde_meta_planilla_topo({"sicoe_reportes": links})
         for rid in ids:
             if rid in wanted:
                 found.add(rid)

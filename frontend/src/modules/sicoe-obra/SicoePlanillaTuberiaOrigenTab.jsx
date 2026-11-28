@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react'
 import { API_BASE } from '../../apiBase'
 import PlanillaTuberiaForm from '../../components/topografia/planillaTuberia/PlanillaTuberiaForm'
+import { TopoThemeProvider } from '../../components/topografia/topografiaShared'
 
 export default function SicoePlanillaTuberiaOrigenTab({
   contratoId,
@@ -63,18 +64,20 @@ export default function SicoePlanillaTuberiaOrigenTab({
   }
 
   return (
-    <div
-      data-sicoe-planilla-tuberia-origen
-      style={{ padding: 4, overflow: 'auto', minHeight: 0, flex: 1 }}
-    >
-      <PlanillaTuberiaForm
-        contratoId={contratoId}
-        token={token}
-        permisos={permisos}
-        usuario={usuario}
-        modoSoloLectura
-        detalleInicial={detalle}
-      />
-    </div>
+    <TopoThemeProvider t={t}>
+      <div
+        data-sicoe-planilla-tuberia-origen
+        style={{ padding: 4, overflow: 'auto', minHeight: 0, flex: 1 }}
+      >
+        <PlanillaTuberiaForm
+          contratoId={contratoId}
+          token={token}
+          permisos={permisos}
+          usuario={usuario}
+          modoSoloLectura
+          detalleInicial={detalle}
+        />
+      </div>
+    </TopoThemeProvider>
   )
 }

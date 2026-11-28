@@ -7268,6 +7268,8 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
       setTienePlanillaTuberiaOrigen(false)
       return
     }
+    // Mostrar pestaña de inmediato con el flag de grilla; el probe confirma.
+    setTienePlanillaTuberiaOrigen(true)
     let cancelled = false
     const tok = getToken()
     fetch(`${API_URL}/topografia/${contrato_id}/planillas-tuberia/por-reporte-sicoe/${rid}`, {
@@ -7275,24 +7277,29 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
     })
       .then((r) => {
         if (cancelled) return
-        const ok = r.ok
-        setTienePlanillaTuberiaOrigen(ok)
-        try {
-          propagarReporteGuardado({
-            id: rid,
-            tiene_planilla_topografia: ok,
-          })
-        } catch { /* noop */ }
+        if (r.ok) {
+          setTienePlanillaTuberiaOrigen(true)
+          try {
+            propagarReporteGuardado({
+              id: rid,
+              tiene_planilla_topografia: true,
+            })
+          } catch { /* noop */ }
+          return
+        }
+        // Solo 404 = no hay vínculo. 403/5xx no deben borrar el icono/pestaña.
+        if (r.status === 404) {
+          setTienePlanillaTuberiaOrigen(false)
+          try {
+            propagarReporteGuardado({
+              id: rid,
+              tiene_planilla_topografia: false,
+            })
+          } catch { /* noop */ }
+        }
       })
       .catch(() => {
-        if (cancelled) return
-        setTienePlanillaTuberiaOrigen(false)
-        try {
-          propagarReporteGuardado({
-            id: rid,
-            tiene_planilla_topografia: false,
-          })
-        } catch { /* noop */ }
+        // Error de red: conservar flag de grilla (pestaña sigue visible).
       })
     return () => { cancelled = true }
   }, [
@@ -9853,6 +9860,7 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
               contratoId={contrato_id}
               token={tokenParaUi()}
               reporteId={reporte?.id || repoProp?.id}
+              usuario={usuario}
             />
           )}
         </div>
