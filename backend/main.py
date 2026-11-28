@@ -27185,6 +27185,13 @@ def obtener_reporte(
     except Exception:
         pass
 
+    # Misma marca que la grilla: pestaña Planilla tubería en carpeta al abrir por id.
+    try:
+        _sicoe_enriquecer_tiene_enlace_soporte([r], contrato_id=contrato_id)
+    except Exception:
+        if "tiene_planilla_topografia" not in r:
+            r["tiene_planilla_topografia"] = False
+
     return r
 
 @app.delete("/sicoe-obra/{contrato_id}/reportes/{reporte_id}")
@@ -46560,6 +46567,11 @@ def get_reporte_de_registro(
         _enriquecer_registros_labels_reversion_doble_llave(regs_raw)
         r["registros"] = regs_raw
         r["puntos"] = []
+        try:
+            _sicoe_enriquecer_tiene_enlace_soporte([r], contrato_id=contrato_id)
+        except Exception:
+            if "tiene_planilla_topografia" not in r:
+                r["tiene_planilla_topografia"] = False
         return r
     except HTTPException:
         raise

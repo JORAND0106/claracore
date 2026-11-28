@@ -41,13 +41,29 @@ describe('consola: icono / offline clone / planilla / pizarra', () => {
     assert.ok(slice.indexOf('forIndex') < slice.indexOf('caches.open(CACHE_NAME).then'))
   })
 
-  it('carpeta no consulta planilla sin flag tiene_planilla_topografia', () => {
+  it('carpeta siempre probea planilla (detalle no trae el flag)', () => {
     const app = read('App.jsx')
-    assert.match(app, /tiene_planilla_topografia === true/)
-    assert.match(app, /Solo consultar planilla si la grilla/)
+    assert.match(app, /El detalle GET no trae tiene_planilla_topografia; siempre probear/)
+    assert.match(app, /por-reporte-sicoe/)
     // Probe confirma; 404 limpia flag, 403/red no borran la pestaña.
     assert.match(app, /r\.status === 404/)
-    assert.match(app, /Mostrar pestaña de inmediato con el flag/)
+    assert.match(app, /flagOptimistic/)
+  })
+
+  it('acciones de carpeta son íconos con title (tooltip institucional)', () => {
+    const app = read('App.jsx')
+    assert.match(app, /data-sicoe-carpeta-acciones/)
+    assert.match(app, /Botones de acción: solo ícono \+ tooltip institucional/)
+    assert.match(app, /title="Esquemas del reporte"/)
+    assert.match(app, /title="Nuevo registro"/)
+    // Solo ícono visible: label de texto ya no va en el botón (sí puede ir en title).
+    const acciones = app.slice(
+      app.indexOf('data-sicoe-carpeta-acciones'),
+      app.indexOf('data-sicoe-carpeta-acciones') + 4500,
+    )
+    assert.doesNotMatch(acciones, />\s*Editar dibujo/)
+    assert.doesNotMatch(acciones, /\+\s*Nuevo Registro/)
+    assert.match(acciones, /iconBtn\(/)
   })
 
   it('syncPizarra reintenta ante 503', () => {
