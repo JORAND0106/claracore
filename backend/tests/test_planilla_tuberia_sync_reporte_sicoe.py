@@ -106,11 +106,22 @@ class TestFrontendEnviaEsquemaYVistaOrigen(unittest.TestCase):
             root / "frontend/src/components/topografia/planillaTuberia"
             / "PlanillaTuberiaForm.jsx"
         ).read_text(encoding="utf-8")
+        routes = (
+            root / "backend/topografia_planilla_tuberia_routes.py"
+        ).read_text(encoding="utf-8")
         self.assertIn("modoSoloLectura", tab)
         self.assertIn("PlanillaTuberiaForm", tab)
         self.assertIn("detalleInicial", tab)
+        self.assertIn("TopoThemeProvider", tab)
         self.assertIn("modoSoloLectura", form)
         self.assertIn("data-planilla-tuberia-vista-sicoe", form)
+        # por-reporte: sin Topografía·ver y sin escrituras al abrir
+        self.assertIn("persist_sicoe_links=False", routes)
+        bloque = routes.split("def planilla_por_reporte_sicoe", 1)[1].split(
+            "@router.get", 1
+        )[0]
+        self.assertNotIn('_perm(current_user, "ver"', bloque)
+        self.assertIn("_require_contract_access", bloque)
 
 
 if __name__ == "__main__":

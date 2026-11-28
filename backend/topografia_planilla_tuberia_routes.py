@@ -731,7 +731,12 @@ def _audit(
     )
 
 
-def _detalle(contrato_id: int, planilla_id: str) -> dict:
+def _detalle(
+    contrato_id: int,
+    planilla_id: str,
+    *,
+    persist_sicoe_links: bool = True,
+) -> dict:
     from topografia_planilla_tuberia_motor import (
         MOTOR_VIGENTE,
         planilla_tuberia_sellada,
@@ -745,8 +750,9 @@ def _detalle(contrato_id: int, planilla_id: str) -> dict:
     sellada = planilla_tuberia_sellada(planilla)
     # Abrir sellada: cero escrituras. Abrir cualquiera: nunca escribe a so_* (solo meta local
     # de vínculos vigentes en borradores; en selladas tampoco se toca meta).
+    # Vista embebida en SICOE (por-reporte): nunca persistir — solo lectura.
     planilla = _filtrar_sicoe_reportes_vigentes(
-        contrato_id, planilla, persist=not sellada,
+        contrato_id, planilla, persist=bool(persist_sicoe_links) and not sellada,
     )
     filas = _filas(planilla_id)
     descuentos = _descuentos(planilla_id)
@@ -1191,15 +1197,18 @@ def planilla_por_reporte_sicoe(
 
     Debe declararse ANTES de `/{planilla_id}` para que el segmento estático
     no sea capturado como UUID de planilla (404 Not Found).
+
+    Acceso: quien ya puede ver el reporte en el contrato (SICOE). No exige
+    permiso Topografía·ver — la pestaña es solo lectura dentro del reporte.
+    Cero escrituras (ni prune de vínculos).
     """
     _require_contract_access(current_user, contrato_id)
-    _perm(current_user, "ver", contrato_id)
     rows = (
         supabase.table("topo_planillas_tuberia")
         .select("id,nombre,tipo,estado,pk_id,costado,meta_cabecera,updated_at")
         .eq("contrato_id", contrato_id)
         .order("updated_at", desc=True)
-        .limit(200)
+        .limit(500)
         .execute()
         .data
         or []
@@ -1209,7 +1218,9 @@ def planilla_por_reporte_sicoe(
         for link in _sicoe_links_from_meta(r.get("meta_cabecera")):
             try:
                 if int(link.get("reporte_id")) == rid:
-                    return _detalle(contrato_id, r["id"])
+                    return _detalle(
+                        contrato_id, r["id"], persist_sicoe_links=False,
+                    )
             except (TypeError, ValueError):
                 continue
     raise HTTPException(404, "No hay planilla de tubería vinculada a este reporte.")

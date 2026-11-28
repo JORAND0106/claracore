@@ -19,13 +19,20 @@ describe('SicoePlanillaTuberiaOrigenTab imports', () => {
     assert.equal(existsSync(join(frontendSrc, 'apiBase.js')), true)
   })
 
-  it('fmtNDash apunta a components/topografia/planillaTuberia', () => {
+  it('embebe PlanillaTuberiaForm en solo lectura con tema Topo', () => {
     assert.match(
       src,
-      /from ['"]\.\.\/\.\.\/components\/topografia\/planillaTuberia\/planillaTuberiaUtils['"]/,
+      /from ['"]\.\.\/\.\.\/components\/topografia\/planillaTuberia\/PlanillaTuberiaForm['"]/,
     )
+    assert.match(
+      src,
+      /from ['"]\.\.\/\.\.\/components\/topografia\/topografiaShared['"]/,
+    )
+    assert.match(src, /modoSoloLectura/)
+    assert.match(src, /TopoThemeProvider/)
+    assert.match(src, /detalleInicial/)
     assert.equal(
-      existsSync(join(frontendSrc, 'components/topografia/planillaTuberia/planillaTuberiaUtils.js')),
+      existsSync(join(frontendSrc, 'components/topografia/planillaTuberia/PlanillaTuberiaForm.jsx')),
       true,
     )
   })
