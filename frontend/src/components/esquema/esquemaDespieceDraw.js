@@ -2,6 +2,7 @@
  * Dibujo de formas de varilla con cotas sobre cada segmento (editor + PNG).
  */
 import { segmentDisplayLabel } from './esquemaDespiece.js'
+import { resolveShapeForDraw } from './esquemaDespieceSegmented.js'
 
 /** Parsea un path SVG simple (M/L/A) y estima un punto de ancla para la cota. */
 export function estimatePathAnchor(pathStr) {
@@ -76,6 +77,7 @@ export function drawShapeWithCotasOnSegments(ctx, shape, pos, x, y, w, h, {
   highlightId = null,
 } = {}) {
   if (!shape || !ctx) return { used: false }
+  shape = resolveShapeForDraw(shape, pos) || shape
   const vb = String(shape.viewBox || '0 0 100 40').split(/\s+/).map(Number)
   const vbW = Math.max(1, vb[2] || 100)
   const vbH = Math.max(1, vb[3] || 40)
@@ -146,6 +148,7 @@ export function drawShapeWithCotasOnSegments(ctx, shape, pos, x, y, w, h, {
 /** Datos para SVG (React): anclas + textos de cota. */
 export function shapeCotaOverlays(shape, pos) {
   if (!shape) return []
+  shape = resolveShapeForDraw(shape, pos) || shape
   if (shape.kind === 'spiral' && pos?.spiral) {
     const vb = String(shape.viewBox || '0 0 120 100').split(/\s+/).map(Number)
     const dM = Number(String(pos.spiral.diametroM ?? '').replace(',', '.'))

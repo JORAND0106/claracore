@@ -854,6 +854,8 @@ export default function EsquemaEditorModal({
   const [sectionSolevarOpen, setSectionSolevarOpen] = useState(false)
   const [sectionDespieceOpen, setSectionDespieceOpen] = useState(false)
   const [despiecePanelOpen, setDespiecePanelOpen] = useState(false)
+  /** Popup «Agregar posición» abierto → no mostrar avisos del lienzo encima (C-DES-01). */
+  const [despiecePopupOpen, setDespiecePopupOpen] = useState(false)
   /** Dibujar parrilla: sesión interactiva sin contorno ni recubrimiento (iPad/portátil). */
   const [parrillaSession, setParrillaSession] = useState(null)
   const parrillaSessionRef = useRef(null)
@@ -8290,25 +8292,10 @@ export default function EsquemaEditorModal({
               data-cc-tooltip-variant="short"
               aria-label="Tubería y accesorios"
               onClick={openPipeLibrary}
-              style={{
-                ...iconBtn(t, !!pipeLibraryOpen || !!pipeParams),
-                display: 'inline-flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 2,
-                fontSize: 'var(--cc-caption)',
-                fontWeight: 700,
-                minWidth: 64,
-                maxWidth: 76,
-                padding: '4px 6px',
-                lineHeight: 1.05,
-                whiteSpace: 'normal',
-                textAlign: 'center',
-              }}
+              style={iconBtn(t, !!pipeLibraryOpen || !!pipeParams)}
               data-testid="esquema-3d-tuberia"
             >
               <IconTuberia3d />
-              <span>Tubería y accesorios</span>
             </button>
           ) : null}
           {!isPhoneLayout ? (
@@ -8328,25 +8315,10 @@ export default function EsquemaEditorModal({
                 })
                 setPanTick((n) => n + 1)
               }}
-              style={{
-                ...iconBtn(t, realisticView),
-                display: 'inline-flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 2,
-                fontSize: 'var(--cc-caption)',
-                fontWeight: 700,
-                minWidth: 64,
-                maxWidth: 76,
-                padding: '4px 6px',
-                lineHeight: 1.05,
-                whiteSpace: 'normal',
-                textAlign: 'center',
-              }}
+              style={iconBtn(t, realisticView)}
               data-testid="esquema-vista-realista"
             >
               <IconVistaRealista3d />
-              <span>{realisticView ? 'Vista realista' : 'Vista técnica'}</span>
             </button>
           ) : null}
           {mode3d ? (
@@ -8390,22 +8362,10 @@ export default function EsquemaEditorModal({
                 data-cc-tooltip-variant="short"
                 aria-label="Solevar"
                 onClick={beginSolevar3d}
-                style={{
-                  ...iconBtn(t, !!solevarPrompt),
-                  display: 'inline-flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  gap: 2,
-                  fontSize: 'var(--cc-caption)',
-                  fontWeight: 700,
-                  minWidth: 44,
-                  padding: '4px 6px',
-                  lineHeight: 1.1,
-                }}
+                style={iconBtn(t, !!solevarPrompt)}
                 data-testid="esquema-3d-solevar"
               >
                 <IconSolevar3d />
-                <span>Solevar</span>
               </button>
               <button
                 type="button"
@@ -8484,7 +8444,7 @@ export default function EsquemaEditorModal({
           ) : null}
           <button
             type="button"
-            title="Cuadro de despiece de acero (NTC 2289)"
+            title="Cuadro de despiece de acero (NTC 2289). Cree un cuadro, indique su nombre y agregue posiciones."
             data-cc-tooltip="Cuadro de despiece de acero (NTC 2289)"
             data-cc-tooltip-variant="short"
             aria-label="Cuadro de despiece"
@@ -8496,25 +8456,13 @@ export default function EsquemaEditorModal({
               if (!(despieceSchedulesRef.current || []).length) {
                 // El panel crea el cuadro al oprimir «+ Nuevo cuadro».
               }
-              setToolHint('Cree un cuadro y agregue posiciones')
+              // Ayuda en tooltip del botón; no aviso flotante (C-DES-01 / C-TX-14).
+              setToolHint('')
             }}
-            style={{
-              ...iconBtn(t, despiecePanelOpen),
-              display: 'inline-flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 2,
-              fontSize: 'var(--cc-caption)',
-              fontWeight: 700,
-              minWidth: 52,
-              padding: '4px 4px',
-              lineHeight: 1.05,
-              height: 'auto',
-            }}
+            style={iconBtn(t, despiecePanelOpen)}
             data-testid="esquema-despiece-btn"
           >
             <IconDespieceAcero />
-            <span>Cuadro de<br />despiece</span>
           </button>
           <button
             type="button"
@@ -9145,6 +9093,10 @@ export default function EsquemaEditorModal({
                     contratoId={contratoId}
                     schedules={despieceSchedules}
                     activeId={activeDespieceId}
+                    onPopupOpenChange={(open) => {
+                      setDespiecePopupOpen(!!open)
+                      if (open) setToolHint('')
+                    }}
                     selectedPolyline={
                       (() => {
                         const id = selectedIds?.[0] || selectedId
@@ -9710,7 +9662,7 @@ export default function EsquemaEditorModal({
               }}
             />
           ) : null}
-          {!huellaMode && canvasHint ? (
+          {!huellaMode && canvasHint && !despiecePopupOpen ? (
             <div
               data-testid="esquema-canvas-hint"
               style={{
@@ -9951,6 +9903,10 @@ export default function EsquemaEditorModal({
                     contratoId={contratoId}
                     schedules={despieceSchedules}
                     activeId={activeDespieceId}
+                    onPopupOpenChange={(open) => {
+                      setDespiecePopupOpen(!!open)
+                      if (open) setToolHint('')
+                    }}
                     selectedPolyline={
                       (() => {
                         const id = selectedIds?.[0] || selectedId

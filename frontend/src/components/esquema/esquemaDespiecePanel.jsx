@@ -6,6 +6,7 @@ import {
   blankSegmentsForShape,
   blankSpiral,
   getBuiltinShape,
+  buildCustomShapeFromPolyline,
 } from './esquemaDespieceShapes.js'
 import {
   listAllDespieceShapes,
@@ -26,13 +27,20 @@ import {
   normalizeDespiecePosition,
   segmentLengthM,
 } from './esquemaDespiece.js'
-import { buildCustomShapeFromPolyline } from './esquemaDespieceShapes.js'
 import { shapeCotaOverlays } from './esquemaDespieceDraw.js'
+import {
+  blankSegmentedSegment,
+  buildCustomShapeFromSegmented,
+  DESPIECE_TURN_PRESETS,
+  resolveShapeForDraw,
+  VARILLA_SEGMENTOS_ID,
+} from './esquemaDespieceSegmented.js'
 
 function ShapeSvg({ shape, highlightId = null, size = 120, pos = null, showCotas = false }) {
   if (!shape) return null
-  const vb = shape.viewBox || '0 0 120 40'
-  const overlays = showCotas ? shapeCotaOverlays(shape, pos) : []
+  const drawShape = resolveShapeForDraw(shape, pos) || shape
+  const vb = drawShape.viewBox || '0 0 120 40'
+  const overlays = showCotas ? shapeCotaOverlays(drawShape, pos) : []
   return (
     <svg
       width={size}
@@ -42,7 +50,7 @@ function ShapeSvg({ shape, highlightId = null, size = 120, pos = null, showCotas
       aria-hidden
       data-testid={showCotas ? 'despiece-shape-cotas' : undefined}
     >
-      {(shape.segments || []).map((seg) => (
+      {(drawShape.segments || []).map((seg) => (
         <path
           key={seg.id}
           d={seg.path}
@@ -53,8 +61,8 @@ function ShapeSvg({ shape, highlightId = null, size = 120, pos = null, showCotas
           strokeLinejoin="round"
         />
       ))}
-      {shape.kind === 'spiral' && shape.thumbPath ? (
-        <path d={shape.thumbPath} fill="none" stroke="#0f766e" strokeWidth={2.5} />
+      {drawShape.kind === 'spiral' && drawShape.thumbPath ? (
+        <path d={drawShape.thumbPath} fill="none" stroke="#0f766e" strokeWidth={2.5} />
       ) : null}
       {overlays.map((o) => (
         <g key={o.id}>
@@ -117,9 +125,14 @@ export function EsquemaDespiecePositionPopup({
   selectedPolyline = null,
   phoneFullscreen = false,
 }) {
-  const shapes = useMemo(() => listAllDespieceShapes(contratoId), [contratoId])
-  const diamOpts = useMemo(() => despieceDiametroOpciones(), [])
   const initialNorm = initial ? normalizeDespiecePosition(initial) : null
+  const keepLegacyId = initialNorm?.shapeId || initial?.shapeId || null
+  const [shapesTick, setShapesTick] = useState(0)
+  const shapes = useMemo(
+    () => listAllDespieceShapes(contratoId, { includeLegacy: false, keepShapeId: keepLegacyId }),
+    [contratoId, keepLegacyId, shapesTick],
+  )
+  const diamOpts = useMemo(() => despieceDiametroOpciones(), [])
   const [name, setName] = useState(initialNorm?.name || initial?.name || '')
   const [diameter, setDiameter] = useState(initialNorm?.diameter || initial?.diameter || '1/2')
   const [pieces, setPieces] = useState(
@@ -148,8 +161,10 @@ export function EsquemaDespiecePositionPopup({
   const [error, setError] = useState('')
   const [customName, setCustomName] = useState('')
   const [segNames, setSegNames] = useState([])
+  const [segmentedFormName, setSegmentedFormName] = useState('')
 
   const shape = findDespieceShape(contratoId, shapeId) || getBuiltinShape(shapeId)
+  const isSegmented = shape?.kind === 'segmented' || shapeId === VARILLA_SEGMENTOS_ID
 
   useEffect(() => {
     // Al cambiar de forma (nueva o edición), reinicia segmentos / espiral.
@@ -161,11 +176,13 @@ export function EsquemaDespiecePositionPopup({
     if (sh?.kind === 'spiral') {
       setSegments([])
       setSpiral(initial?.shapeId === shapeId && initial?.spiral ? { ...initial.spiral } : blankSpiral())
+      setActiveSeg(null)
     } else {
-      setSegments(blankSegmentsForShape(sh))
+      const blank = blankSegmentsForShape(sh)
+      setSegments(blank)
       setSpiral(null)
+      setActiveSeg(blank[0]?.id || null)
     }
-    setActiveSeg(sh?.segments?.[0]?.id || null)
   }, [shapeId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const draftPos = {
@@ -183,16 +200,75 @@ export function EsquemaDespiecePositionPopup({
     parrillaCara,
   }
   const metrics = computePositionMetrics(draftPos)
+  const drawShape = resolveShapeForDraw(shape, draftPos) || shape
 
   const updateSeg = (id, patch) => {
     setSegments((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)))
   }
 
   const focusNext = (currentId) => {
-    const ids = (shape?.segments || []).map((s) => s.id)
+    const ids = (segments || []).map((s) => s.id)
     const i = ids.indexOf(currentId)
     const next = ids[i + 1]
     if (next) setActiveSeg(next)
+  }
+
+  const addSegmentedSeg = () => {
+    setSegments((prev) => {
+      const next = [...(prev || []), blankSegmentedSegment(prev?.length || 0)]
+      setActiveSeg(next[next.length - 1].id)
+      return next.map((s, i) => ({ ...s, name: s.name || `Segmento ${i + 1}` }))
+    })
+  }
+
+  const removeSegmentedSeg = (id) => {
+    setSegments((prev) => {
+      if ((prev || []).length <= 1) return prev
+      const next = prev.filter((s) => s.id !== id)
+      return next.map((s, i) => ({
+        ...s,
+        name: `Segmento ${i + 1}`,
+        angleDeg: i === 0 ? '' : (s.angleDeg || '90'),
+        turn: i === 0 ? 'right' : (s.turn || 'right'),
+      }))
+    })
+  }
+
+  const moveSegmentedSeg = (id, dir) => {
+    setSegments((prev) => {
+      const list = [...(prev || [])]
+      const i = list.findIndex((s) => s.id === id)
+      const j = i + dir
+      if (i < 0 || j < 0 || j >= list.length) return prev
+      const tmp = list[i]
+      list[i] = list[j]
+      list[j] = tmp
+      return list.map((s, idx) => ({
+        ...s,
+        name: `Segmento ${idx + 1}`,
+        angleDeg: idx === 0 ? '' : (s.angleDeg || '90'),
+        turn: idx === 0 ? 'right' : (s.turn || 'right'),
+      }))
+    })
+  }
+
+  const saveSegmentedAsLibraryForm = () => {
+    if (!String(segmentedFormName).trim()) {
+      setError('Indique el nombre de la forma')
+      return
+    }
+    const built = buildCustomShapeFromSegmented(draftPos, { nombre: segmentedFormName })
+    if (!built) {
+      setError('Agregue al menos un segmento con longitud.')
+      return
+    }
+    saveCustomDespieceShape(contratoId, built)
+    setShapesTick((n) => n + 1)
+    setShapeId(built.id)
+    setSegments(blankSegmentsForShape(built))
+    setSegmentedFormName('')
+    setError('')
+    onCreateShapeFromSelection?.(built)
   }
 
   const submit = () => {
@@ -488,10 +564,10 @@ export function EsquemaDespiecePositionPopup({
         >
           <div>
             <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 700, marginBottom: 8, color: ui?.muted || '#64748b' }}>
-              {shape?.nombre || 'Forma'} — resalte del segmento activo
+              {shape?.nombre || 'Forma'}
             </div>
             <ShapeSvg
-              shape={shape}
+              shape={drawShape || shape}
               highlightId={activeSeg}
               size={280}
               pos={draftPos}
@@ -521,7 +597,7 @@ export function EsquemaDespiecePositionPopup({
                 ))}
               </>
             ) : (
-              (segments || []).map((seg) => (
+              (segments || []).map((seg, segIdx) => (
                 <div
                   key={seg.id}
                   style={{
@@ -530,8 +606,104 @@ export function EsquemaDespiecePositionPopup({
                     padding: 8,
                     background: activeSeg === seg.id ? 'rgba(15,118,110,0.06)' : 'transparent',
                   }}
+                  data-testid={isSegmented ? `despiece-seg-card-${segIdx}` : undefined}
                 >
-                  <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 800, marginBottom: 6 }}>{seg.name}</div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                    <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 800 }}>{seg.name || `Segmento ${segIdx + 1}`}</div>
+                    {isSegmented ? (
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          type="button"
+                          title="Subir segmento"
+                          data-cc-tooltip="Subir segmento"
+                          aria-label="Subir segmento"
+                          onClick={() => moveSegmentedSeg(seg.id, -1)}
+                          disabled={segIdx === 0}
+                          style={{ border: `1px solid ${t.border}`, borderRadius: 6, background: '#fff', cursor: segIdx === 0 ? 'default' : 'pointer', opacity: segIdx === 0 ? 0.4 : 1, padding: '2px 6px', fontWeight: 700 }}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          title="Bajar segmento"
+                          data-cc-tooltip="Bajar segmento"
+                          aria-label="Bajar segmento"
+                          onClick={() => moveSegmentedSeg(seg.id, 1)}
+                          disabled={segIdx >= (segments.length - 1)}
+                          style={{ border: `1px solid ${t.border}`, borderRadius: 6, background: '#fff', cursor: segIdx >= segments.length - 1 ? 'default' : 'pointer', opacity: segIdx >= segments.length - 1 ? 0.4 : 1, padding: '2px 6px', fontWeight: 700 }}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          title="Quitar segmento"
+                          data-cc-tooltip="Quitar segmento"
+                          aria-label="Quitar segmento"
+                          onClick={() => removeSegmentedSeg(seg.id)}
+                          disabled={(segments || []).length <= 1}
+                          style={{ border: 'none', background: 'transparent', color: '#b91c1c', cursor: (segments || []).length <= 1 ? 'default' : 'pointer', opacity: (segments || []).length <= 1 ? 0.4 : 1, fontWeight: 800 }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                  {isSegmented && segIdx > 0 ? (
+                    <div style={{ display: 'grid', gap: 6, marginBottom: 8 }} data-testid={`despiece-seg-turn-${seg.id}`}>
+                      <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 700 }}>Giro respecto al anterior</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {DESPIECE_TURN_PRESETS.map((deg) => (
+                          <button
+                            key={deg}
+                            type="button"
+                            onClick={() => updateSeg(seg.id, { angleDeg: String(deg) })}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: 6,
+                              border: `1px solid ${String(seg.angleDeg) === String(deg) ? (t.primary || '#0f766e') : t.border}`,
+                              background: String(seg.angleDeg) === String(deg) ? 'rgba(15,118,110,0.12)' : '#fff',
+                              fontWeight: 700,
+                              fontSize: 'var(--cc-caption)',
+                              cursor: 'pointer',
+                            }}
+                            data-testid={`despiece-turn-preset-${deg}`}
+                          >
+                            {deg}°
+                          </button>
+                        ))}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <input
+                            value={seg.angleDeg ?? ''}
+                            onFocus={() => setActiveSeg(seg.id)}
+                            onChange={(e) => updateSeg(seg.id, { angleDeg: e.target.value })}
+                            placeholder="°"
+                            style={{ ...input, width: 64 }}
+                            inputMode="decimal"
+                            data-testid={`despiece-seg-angle-${seg.id}`}
+                          />
+                          <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>°</span>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 10 }}>
+                        <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
+                          <input
+                            type="radio"
+                            name={`turn-${seg.id}`}
+                            checked={seg.turn !== 'left'}
+                            onChange={() => updateSeg(seg.id, { turn: 'right' })}
+                          />{' '}Derecha
+                        </label>
+                        <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
+                          <input
+                            type="radio"
+                            name={`turn-${seg.id}`}
+                            checked={seg.turn === 'left'}
+                            onChange={() => updateSeg(seg.id, { turn: 'left' })}
+                          />{' '}Izquierda
+                        </label>
+                      </div>
+                    </div>
+                  ) : null}
                   <div style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
                     <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
                       <input
@@ -608,6 +780,24 @@ export function EsquemaDespiecePositionPopup({
                 </div>
               ))
             )}
+            {isSegmented ? (
+              <button
+                type="button"
+                onClick={addSegmentedSeg}
+                data-testid="despiece-add-segment"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  border: `1px dashed ${t.primary || '#0f766e'}`,
+                  background: 'rgba(15,118,110,0.06)',
+                  color: t.primary || '#0f766e',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                + Agregar segmento
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -643,14 +833,48 @@ export function EsquemaDespiecePositionPopup({
           </div>
         </div>
 
-        <details style={{ marginBottom: 12 }}>
-          <summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: 'var(--cc-caption)' }}>Crear forma nueva desde polilínea</summary>
-          <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
-            <div style={{ fontSize: 'var(--cc-caption)', color: ui?.muted || '#64748b' }}>
-              Dibuje una polilínea, selecciónela y asígnele nombre (y nombre a cada segmento). Queda en la biblioteca del contrato para todos los usuarios.
-            </div>
+        {isSegmented ? (
+          <div style={{ display: 'grid', gap: 8, marginBottom: 12 }} data-testid="despiece-save-segmented-form">
+            <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 800 }}>Guardar varilla como forma nueva</div>
             <input
               placeholder="Nombre de la forma"
+              title="Nombre de la forma en la biblioteca del contrato (visible para todos los usuarios)"
+              data-cc-tooltip="Nombre de la forma en la biblioteca del contrato"
+              value={segmentedFormName}
+              onChange={(e) => setSegmentedFormName(e.target.value)}
+              style={input}
+              data-testid="despiece-segmented-form-name"
+            />
+            <button
+              type="button"
+              onClick={saveSegmentedAsLibraryForm}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                border: `1px solid ${t.border}`,
+                background: t.bgCard || '#fff',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+              data-testid="despiece-save-segmented-shape"
+            >
+              Guardar forma en biblioteca
+            </button>
+          </div>
+        ) : null}
+
+        <details style={{ marginBottom: 12 }}>
+          <summary
+            style={{ cursor: 'pointer', fontWeight: 700, fontSize: 'var(--cc-caption)' }}
+            title="Dibuje una polilínea, selecciónela y asígnele nombre. Queda en la biblioteca del contrato."
+            data-cc-tooltip="Dibuje una polilínea, selecciónela y asígnele nombre. Queda en la biblioteca del contrato."
+          >
+            Crear forma nueva desde polilínea
+          </summary>
+          <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
+            <input
+              placeholder="Nombre de la forma"
+              title="Nombre de la forma en la biblioteca del contrato"
               value={customName}
               onChange={(e) => setCustomName(e.target.value)}
               style={input}
@@ -720,9 +944,16 @@ export function EsquemaDespiecePanel({
   /** false en celular (fase 2 solo iPad/portátil). */
   allowDibujarParrilla = true,
   onDibujarParrilla = null,
+  /** Notifica al editor si el popup «Agregar posición» está abierto (para ocultar avisos). */
+  onPopupOpenChange = null,
 }) {
   const [popup, setPopup] = useState(null) // null | { scheduleId, position? }
   const active = schedules.find((s) => s.id === activeId) || schedules[0] || null
+
+  useEffect(() => {
+    onPopupOpenChange?.(!!popup)
+    return () => { onPopupOpenChange?.(false) }
+  }, [popup]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const setActive = (id) => onActiveId?.(id)
 
@@ -771,6 +1002,9 @@ export function EsquemaDespiecePanel({
         <button
           type="button"
           onClick={addSchedule}
+          title="Cree un cuadro de despiece, indique su nombre y agregue posiciones."
+          data-cc-tooltip="Cree un cuadro, indique su nombre y agregue posiciones"
+          data-cc-tooltip-variant="short"
           style={{
             padding: '7px 10px',
             borderRadius: 8,
@@ -971,11 +1205,7 @@ export function EsquemaDespiecePanel({
             Total: {fmt2(totalKg)} kg
           </div>
         </>
-      ) : (
-        <div style={{ fontSize: 'var(--cc-caption)', color: ui?.muted || '#64748b' }}>
-          Cree un cuadro de despiece e indique su nombre. Luego agregue posiciones.
-        </div>
-      )}
+      ) : null}
 
       {popup ? (
         <EsquemaDespiecePositionPopup

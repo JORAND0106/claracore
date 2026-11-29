@@ -7,6 +7,7 @@
  */
 import { resolveContratoId } from './esquemaLibrary.js'
 import { listBuiltinShapes, getBuiltinShape } from './esquemaDespieceShapes.js'
+import { isLegacyDespieceShape } from './esquemaDespieceSegmented.js'
 
 const PREFIX = 'cc_esquema_despiece_formas_v1_'
 
@@ -43,10 +44,23 @@ function persist(contratoId, items) {
   return true
 }
 
-/** Catálogo completo: builtin + custom del contrato (visible a todo usuario del contrato). */
-export function listAllDespieceShapes(contratoId) {
+/**
+ * Catálogo completo: builtin + custom del contrato (visible a todo usuario del contrato).
+ * @param {string} contratoId
+ * @param {{ includeLegacy?: boolean, keepShapeId?: string|null }} [opts]
+ *   includeLegacy=false oculta «Varilla escalonada (Z)» al crear posiciones nuevas.
+ *   keepShapeId conserva una forma legada si la posición editada ya la usa.
+ */
+export function listAllDespieceShapes(contratoId, opts = {}) {
+  const includeLegacy = opts.includeLegacy !== false
+  const keepShapeId = opts.keepShapeId || null
   const custom = loadCustomDespieceShapes(contratoId)
-  return [...listBuiltinShapes(), ...custom]
+  const builtin = listBuiltinShapes({ includeLegacy: true }).filter((s) => {
+    if (includeLegacy) return true
+    if (!isLegacyDespieceShape(s)) return true
+    return keepShapeId && s.id === keepShapeId
+  })
+  return [...builtin, ...custom]
 }
 
 export function findDespieceShape(contratoId, shapeId) {
