@@ -44,8 +44,16 @@ jobs:
             ARGS+=(--restaurar)
           fi
           PYTHONPATH=. python3 scripts/diagnostico_esquemas_vacios.py "${ARGS[@]}"
+      - name: Estado reporte 83
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          OUT: ${{ runner.temp }}/estado_reporte83.json
+        working-directory: ./backend
+        run: PYTHONPATH=. python3 scripts/estado_esquemas_reporte83.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: diagnostico-esquemas-${{ github.run_id }}
-          path: ${{ runner.temp }}/diagnostico_esquemas_vacios.json
+          path: |
+            ${{ runner.temp }}/diagnostico_esquemas_vacios.json
+            ${{ runner.temp }}/estado_reporte83.json
