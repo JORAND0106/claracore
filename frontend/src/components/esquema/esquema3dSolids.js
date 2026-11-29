@@ -7,6 +7,7 @@ import {
   PX_PER_METER,
   closedEntityAreaM2,
   ellipseCenterRadii,
+  findPlantTrapezoidParallelBasesM,
   metersToWorld,
   objectLocalPoint,
   objectWorldPoint,
@@ -88,10 +89,20 @@ export function solidGeomVolumeM3(solid) {
  */
 export function solidVolumeM3(solid) {
   if (!solid?.cells?.length) return 0
+  const trapVol = plantTrapezoidVolumeM3(solid)
+  if (Number.isFinite(trapVol) && trapVol > 0) {
+    // Planta trapezoidal medible: ((B+b)/2)×h⊥×e (acotado), no chaflanes/sectores.
+    if (solid.volumeLocked && Number.isFinite(Number(solid.volumeM3))) {
+      const locked = Number(solid.volumeM3)
+      if (Math.abs(locked - trapVol) / trapVol > 0.02) return trapVol
+      return locked
+    }
+    return trapVol
+  }
   const geom = solidGeomVolumeM3(solid)
   if (solid.volumeLocked && Number.isFinite(Number(solid.volumeM3))) {
     const locked = Number(solid.volumeM3)
-    // No aplicar a tubería/loft/boolean: su geom teselado puede ser < lock exacto.
+    // Anillo auto-solapado: preferir geom sanitizado.
     if (
       !solid.booleanMeta
       && !solid.formMeta
@@ -112,6 +123,33 @@ export function solidVolumeM3(solid) {
     return locked
   }
   return geom
+}
+
+/** Volumen de prisma de planta trapezoidal medible, o null. */
+function plantTrapezoidVolumeM3(solid) {
+  if (
+    !solid
+    || solid.booleanMeta
+    || solid.formMeta
+    || solid.profileDraw
+    || solid.loftDraw
+    || (solid.cells || []).length !== 1
+    || solid.cells[0].analytic
+  ) return null
+  const cell = solid.cells[0]
+  const e = Math.abs((Number(cell.z1) || 0) - (Number(cell.z0) || 0))
+  if (!(e > 1e-9)) return null
+  const ptsM = sanitizeClosedRingPoints(cell.ring || []).map((p) => ({
+    x: worldToMeters(p.x),
+    y: worldToMeters(p.y),
+  }))
+  if (ptsM.length < 4) return null
+  // Solo si no es ya un 4-gon clasificable como rect (evita forzar trap).
+  const trap = findPlantTrapezoidParallelBasesM(ptsM)
+  if (!trap || !(trap.h > 1e-6)) return null
+  // 4-gon casi rectangular: dejar geom.
+  if (ptsM.length === 4 && Math.abs(trap.B - trap.b) <= Math.max(0.02, trap.B * 0.02)) return null
+  return ((trap.B + trap.b) / 2) * trap.h * e
 }
 
 /**
@@ -147,11 +185,34 @@ export function repairSolidFootprint(solid) {
     // Booleanos: no reescribir el neto acumulado; solo limpiar anillos de dibujo.
     return changed
   }
-  const geom = solidGeomVolumeM3(solid)
-  if (Number.isFinite(geom) && geom >= 0) {
+  // Planta trapezoidal medible (B, b, h⊥): volumen = ((B+b)/2)×h×e
+  // aunque el anillo tenga chaflanes (evita sectores t1..tn engañosos).
+  let vol = solidGeomVolumeM3(solid)
+  if (
+    !solid.formMeta
+    && !solid.profileDraw
+    && !solid.loftDraw
+    && (solid.cells || []).length === 1
+    && !solid.cells[0].analytic
+  ) {
+    const cell = solid.cells[0]
+    const e = Math.abs((Number(cell.z1) || 0) - (Number(cell.z0) || 0))
+    if (e > 1e-9) {
+      const ptsM = sanitizeClosedRingPoints(cell.ring || []).map((p) => ({
+        x: worldToMeters(p.x),
+        y: worldToMeters(p.y),
+      }))
+      const trap = findPlantTrapezoidParallelBasesM(ptsM)
+      if (trap && trap.h > 1e-6) {
+        const trapVol = ((trap.B + trap.b) / 2) * trap.h * e
+        if (Number.isFinite(trapVol) && trapVol > 0) vol = trapVol
+      }
+    }
+  }
+  if (Number.isFinite(vol) && vol >= 0) {
     const prev = Number(solid.volumeM3)
-    if (!solid.volumeLocked || !Number.isFinite(prev) || Math.abs(prev - geom) > 1e-9) {
-      lockSolidVolume(solid, geom)
+    if (!solid.volumeLocked || !Number.isFinite(prev) || Math.abs(prev - vol) > 1e-9) {
+      lockSolidVolume(solid, vol)
       changed = true
     }
   }
