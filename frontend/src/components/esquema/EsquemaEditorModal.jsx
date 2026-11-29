@@ -176,8 +176,20 @@ import {
   serializeParrillaDraw,
   worldToMetersPoint,
 } from './esquemaDespieceParrilla.js'
+import {
+  ACERO_SOLIDO_MSG,
+  buildAceroSolidoLink,
+  buildDistributedBars3d,
+  buildLongitudinalBarsFromPoints,
+  collectAceroBarsFromSchedules,
+  drawAceroSolidoBars,
+  polylineOutsideSolid,
+  polylineToSegmentedSegments,
+  recalcAceroSolidoPosition,
+} from './esquemaDespieceAceroSolido.js'
+import { VARILLA_SEGMENTOS_ID } from './esquemaDespieceSegmented.js'
 import { buildDespieceAdjuntos } from './esquemaDespieceExport'
-import { despieceSchedulesIncomplete } from './esquemaDespiece'
+import { despieceSchedulesIncomplete, parseNum } from './esquemaDespiece.js'
 import { EsquemaContextSidebar, EsquemaSidebarSection } from './esquemaContextSidebar'
 import { EsquemaToolbarHoverTips } from './esquemaToolbarHoverTips'
 import { useClaraViewport } from '../../useClaraViewport.js'
@@ -861,6 +873,12 @@ export default function EsquemaEditorModal({
   const parrillaSessionRef = useRef(null)
   parrillaSessionRef.current = parrillaSession
   const commitParrillaPositionAtRef = useRef(null)
+  /** C-DES-12: tomar del dibujo → acero en sólido. */
+  const [aceroSession, setAceroSession] = useState(null)
+  const aceroSessionRef = useRef(null)
+  aceroSessionRef.current = aceroSession
+  const [tomarDibujoPayload, setTomarDibujoPayload] = useState(null)
+  const [aceroCoverInput, setAceroCoverInput] = useState('0,05')
   const [despieceSchedules, setDespieceSchedules] = useState([])
   const [activeDespieceId, setActiveDespieceId] = useState(null)
   const despieceSchedulesRef = useRef([])
@@ -873,6 +891,8 @@ export default function EsquemaEditorModal({
   const esDesarrolladorRef = useRef(esDesarrollador)
   esDesarrolladorRef.current = esDesarrollador
   const allowDibujarParrilla = esDesarrollador && !isPhoneLayout
+  /** C-DES-12: tomar del dibujo solo iPad/portátil en 3D. */
+  const allowTomarDibujo = !isPhoneLayout && !!mode3d
   const [phoneSheetSnap, setPhoneSheetSnap] = useState('collapsed')
   const toolbarRootRef = useRef(null)
   const modalRootRef = useRef(null)
@@ -979,6 +999,31 @@ export default function EsquemaEditorModal({
   volumeCalcsRef.current = volumeCalcs
   despieceSchedulesRef.current = despieceSchedules
   orbitFreeRef.current = orbitFree
+
+  useEffect(() => {
+    const schedules = despieceSchedulesRef.current || []
+    const hasAcero = schedules.some((s) => (s.positions || []).some((p) => p?.aceroSolido?.solidId))
+    if (!hasAcero) return
+    const solids = solids3dRef.current || []
+    let changed = false
+    const next = schedules.map((sch) => {
+      const positions = (sch.positions || []).map((pos) => {
+        if (!pos?.aceroSolido?.solidId) return pos
+        const solid = solids.find((s) => s.id === pos.aceroSolido.solidId)
+        if (!solid) return pos
+        const updated = recalcAceroSolidoPosition(pos, solid, { cotaRefM: 0 })
+        if (updated.pieces !== pos.pieces || (updated.aceroSolido?.bars?.length || 0) !== (pos.aceroSolido?.bars?.length || 0)) {
+          changed = true
+        }
+        return updated
+      })
+      return { ...sch, positions }
+    })
+    if (changed) {
+      setDespieceSchedules(next)
+      despieceSchedulesRef.current = next
+    }
+  }, [solids3d])
 
   useEffect(() => {
     themeRef.current = ui
@@ -1319,6 +1364,17 @@ export default function EsquemaEditorModal({
           solids: solidsList,
           pass: 'edges',
           texturesEnabled: realisticViewRef.current !== false,
+        })
+      }
+      // C-DES-12: varillas de acero dentro de sólidos
+      const aceroBars = collectAceroBarsFromSchedules(despieceSchedulesRef.current || [])
+      for (const item of aceroBars) {
+        drawAceroSolidoBars(ctx, item.bars, {
+          viewId,
+          cotaRefM: 0,
+          orbit,
+          color: item.color,
+          lineWidth: Math.max(2.5, 3.5 / (z || 1)),
         })
       }
       if (cutDraftRef.current?.a && (cutDraftRef.current.b || lastPt.current)) {
@@ -4343,6 +4399,34 @@ export default function EsquemaEditorModal({
       return
     }
 
+    // C-DES-12: tomar del dibujo — seleccionar sólido (tras polilínea/puntos).
+    const aceroSess = aceroSessionRef.current
+    if (aceroSess?.phase === 'pick-solid' && pointersRef.current.size < 2 && mode3dRef.current) {
+      const world = posFromEvent(e)
+      const viewId = view3dRef.current || 'top'
+      const orbit = solidsViewCamera(viewId, solids3dRef.current || [], {
+        orbitFree: !!orbitFreeRef.current,
+        orbitAngles: orbitAnglesRef.current,
+      })
+      let solidId = (selectedSolidIdsRef.current || [])[0] || null
+      for (const s of solids3dRef.current || []) {
+        if (hitSolidAtView(s, world, viewId, 0, orbit)) {
+          solidId = s.id
+          break
+        }
+      }
+      if (solidId) {
+        setAceroSession({ ...aceroSess, phase: 'cover', solidId })
+        setToolHint(ACERO_SOLIDO_MSG.coverPrompt)
+      } else {
+        setToolHint(ACERO_SOLIDO_MSG.pickSolid)
+      }
+      drawing.current = false
+      try { c.releasePointerCapture?.(e.pointerId) } catch { /* ignore */ }
+      pointersRef.current.delete(e.pointerId)
+      return
+    }
+
     // Dos dedos → pellizco (zoom). No iniciar dibujo ni pan con el segundo puntero.
     if (pointersRef.current.size >= 2) {
       beginPinchIfNeeded()
@@ -7199,6 +7283,7 @@ export default function EsquemaEditorModal({
         orbit: exportOrbit,
         drawSolid: solids.length ? drawSolid3d : null,
         calcSnapshots: snapshots,
+        despieceSchedules: despieceSchedulesRef.current || [],
       })
       if (!isEsquemaPngDataUrl(composed)) {
         throw new Error('El esquema debe guardarse como PNG.')
@@ -7378,6 +7463,179 @@ export default function EsquemaEditorModal({
     }
   }
 
+
+  const beginTomarDelDibujo = useCallback((ctx = {}) => {
+    if (isPhoneLayoutRef.current) {
+      setToolHint(ACERO_SOLIDO_MSG.phoneOnly)
+      setTomarDibujoPayload({ error: ACERO_SOLIDO_MSG.phoneOnly, ts: Date.now() })
+      return
+    }
+    if (!mode3dRef.current) {
+      setToolHint('Active el modo 3D para tomar el acero del dibujo')
+      setTomarDibujoPayload({ error: 'Active el modo 3D para tomar el acero del dibujo', ts: Date.now() })
+      return
+    }
+    const viewId = view3dRef.current || 'front'
+    const ids = selectedIds?.length ? selectedIds : (selectedId ? [selectedId] : [])
+    const objs = (ids || []).map((id) => objectsRef.current.find((o) => o.id === id)).filter(Boolean)
+    const polys = objs.filter((o) => (o.type === 'polilinea' || o.type === 'stroke') && Array.isArray(o.points) && o.points.length >= 2)
+    const points = objs.filter((o) => o.type === 'punto' || o.type === 'point' || o.type === 'nodo')
+    // También puntos sueltos: entidades con un solo point
+    const pointLike = objs.filter((o) => {
+      if (Array.isArray(o.points) && o.points.length === 1) return true
+      if (Number.isFinite(o.x) && Number.isFinite(o.y) && !o.points) return true
+      return false
+    })
+    const pts = [
+      ...points.map((o) => (o.points?.[0] ? { x: o.points[0].x, y: o.points[0].y } : { x: o.x, y: o.y })),
+      ...pointLike.filter((o) => !points.includes(o)).map((o) => (
+        o.points?.[0] ? { x: o.points[0].x, y: o.points[0].y } : { x: o.x, y: o.y }
+      )),
+    ].filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y))
+
+    if (pts.length >= 1 && polys.length === 0) {
+      setAceroSession({
+        phase: 'pick-solid',
+        sourceKind: 'points',
+        points: pts,
+        viewId,
+        spacingM: ctx.spacingM || '',
+        name: ctx.name || '',
+        diameter: ctx.diameter || '1/2',
+      })
+      setToolHint(ACERO_SOLIDO_MSG.pickSolid)
+      return
+    }
+    if (polys.length >= 1) {
+      const poly = polys[0]
+      setAceroSession({
+        phase: 'pick-solid',
+        sourceKind: 'polyline',
+        polyline: { points: poly.points.map((p) => ({ x: p.x, y: p.y })), id: poly.id },
+        viewId,
+        spacingM: ctx.spacingM || '',
+        name: ctx.name || '',
+        diameter: ctx.diameter || '1/2',
+      })
+      setToolHint(ACERO_SOLIDO_MSG.pickSolid)
+      return
+    }
+    setToolHint(ACERO_SOLIDO_MSG.pickBar)
+    setTomarDibujoPayload({ error: ACERO_SOLIDO_MSG.pickBar, ts: Date.now() })
+  }, [selectedId, selectedIds])
+
+  const applyAceroCover = useCallback((coverRaw) => {
+    const session = aceroSessionRef.current
+    if (!session || session.phase !== 'cover') return
+    const cover = parseNum(coverRaw)
+    if (!(cover >= 0)) {
+      setToolHint(ACERO_SOLIDO_MSG.coverPrompt)
+      return
+    }
+    const solid = (solids3dRef.current || []).find((s) => s.id === session.solidId)
+    if (!solid) {
+      setTomarDibujoPayload({ error: ACERO_SOLIDO_MSG.needSolid, ts: Date.now() })
+      setAceroSession(null)
+      return
+    }
+    const viewId = session.viewId || view3dRef.current || 'front'
+
+    if (session.sourceKind === 'points') {
+      const built = buildLongitudinalBarsFromPoints({
+        points: session.points,
+        solid,
+        viewId,
+        coverM: cover,
+        cotaRefM: 0,
+      })
+      setTomarDibujoPayload({
+        ts: Date.now(),
+        shapeId: VARILLA_SEGMENTOS_ID,
+        segments: built.segments,
+        pieces: built.pieces,
+        piecesCalculated: true,
+        ubicacion: 'Longitudinal',
+        parrilla: 'Sencilla',
+        headingFromHorizontal: true,
+        aceroSolido: buildAceroSolidoLink({
+          solidId: solid.id,
+          viewId,
+          coverM: cover,
+          sourceKind: 'points',
+          piecesCalculated: true,
+          bars: built.bars,
+        }),
+      })
+      setAceroSession(null)
+      setToolHint('')
+      setDirty(true)
+      redraw()
+      return
+    }
+
+    const spacing = parseNum(session.spacingM)
+    if (!(spacing > 0)) {
+      setTomarDibujoPayload({ error: ACERO_SOLIDO_MSG.needSpacing, ts: Date.now() })
+      setAceroSession(null)
+      return
+    }
+    if (polylineOutsideSolid(session.polyline, solid, viewId, { cotaRefM: 0 })) {
+      setTomarDibujoPayload({ error: ACERO_SOLIDO_MSG.outside, ts: Date.now() })
+      setAceroSession(null)
+      setToolHint(ACERO_SOLIDO_MSG.outside)
+      return
+    }
+    const segs = polylineToSegmentedSegments(session.polyline)
+    const built = buildDistributedBars3d({
+      polyline: session.polyline,
+      solid,
+      viewId,
+      coverM: cover,
+      spacingM: spacing,
+      cotaRefM: 0,
+    })
+    setTomarDibujoPayload({
+      ts: Date.now(),
+      shapeId: VARILLA_SEGMENTOS_ID,
+      segments: segs,
+      pieces: built.pieces,
+      piecesCalculated: true,
+      spacingM: session.spacingM,
+      ubicacion: 'Transversal',
+      parrilla: 'Sencilla',
+      headingFromHorizontal: true,
+      aceroSolido: buildAceroSolidoLink({
+        solidId: solid.id,
+        viewId,
+        coverM: cover,
+        sourceKind: 'polyline',
+        sourceEntityIds: session.polyline?.id ? [session.polyline.id] : [],
+        piecesCalculated: true,
+        bars: built.bars,
+        templatePoints: session.polyline?.points,
+      }),
+    })
+    setAceroSession(null)
+    setToolHint('')
+    setDirty(true)
+    redraw()
+  }, [redraw])
+
+  const recalcAceroAfterSolidChange = useCallback(() => {
+    const solids = solids3dRef.current || []
+    const next = (despieceSchedulesRef.current || []).map((sch) => {
+      const positions = (sch.positions || []).map((pos) => {
+        if (!pos?.aceroSolido?.solidId) return pos
+        const solid = solids.find((s) => s.id === pos.aceroSolido.solidId)
+        if (!solid) return pos
+        return recalcAceroSolidoPosition(pos, solid, { cotaRefM: 0 })
+      })
+      return { ...sch, positions }
+    })
+    setDespieceSchedules(next)
+    despieceSchedulesRef.current = next
+    redraw()
+  }, [redraw])
 
   const finishParrillaSession = useCallback((session) => {
     if (!session?.scheduleId) {
@@ -9090,6 +9348,9 @@ export default function EsquemaEditorModal({
                     phoneFullscreenPopups={isPhoneLayout}
                     allowDibujarParrilla={allowDibujarParrilla}
                     onDibujarParrilla={beginDibujarParrilla}
+                    allowTomarDibujo={allowTomarDibujo}
+                    onTomarDelDibujo={beginTomarDelDibujo}
+                    tomarDibujoPayload={tomarDibujoPayload}
                     contratoId={contratoId}
                     schedules={despieceSchedules}
                     activeId={activeDespieceId}
@@ -9900,6 +10161,9 @@ export default function EsquemaEditorModal({
                     phoneFullscreenPopups={isPhoneLayout}
                     allowDibujarParrilla={allowDibujarParrilla}
                     onDibujarParrilla={beginDibujarParrilla}
+                    allowTomarDibujo={allowTomarDibujo}
+                    onTomarDelDibujo={beginTomarDelDibujo}
+                    tomarDibujoPayload={tomarDibujoPayload}
                     contratoId={contratoId}
                     schedules={despieceSchedules}
                     activeId={activeDespieceId}
@@ -10218,6 +10482,64 @@ export default function EsquemaEditorModal({
                   style={primary(t)}
                 >
                   Sí
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+        {aceroSession && !isPhoneLayout && aceroSession.phase === 'cover' ? (
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="esquema-acero-cover-popup"
+            style={{
+              position: 'absolute',
+              top: 58,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 45,
+              width: 'min(360px, calc(100% - 24px))',
+              pointerEvents: 'auto',
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                background: t.bgCard || '#fff',
+                border: `1px solid ${t.border}`,
+                borderRadius: 12,
+                boxShadow: t.shadow || '0 12px 32px rgba(15,23,42,0.2)',
+                padding: 14,
+              }}
+            >
+              <div style={{ fontWeight: 800, fontSize: 'var(--cc-body)', color: t.text, marginBottom: 10 }}>
+                {ACERO_SOLIDO_MSG.coverPrompt}
+              </div>
+              <input
+                value={aceroCoverInput}
+                onChange={(e) => setAceroCoverInput(e.target.value)}
+                inputMode="decimal"
+                data-testid="esquema-acero-cover-input"
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: `1px solid ${t.border}`,
+                  marginBottom: 12,
+                  fontSize: 'var(--cc-input)',
+                }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" onClick={() => { setAceroSession(null); setToolHint('') }} style={ghost(t)}>Cancelar</button>
+                <button
+                  type="button"
+                  data-testid="esquema-acero-cover-ok"
+                  onClick={() => applyAceroCover(aceroCoverInput)}
+                  style={primary(t)}
+                >
+                  Aplicar
                 </button>
               </div>
             </div>
