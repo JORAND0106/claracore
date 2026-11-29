@@ -1917,14 +1917,28 @@ export function subtractSolids(baseSolid, subtractList) {
 /** Mensajes de Cortar (C-3D-09). «Corte cancelado» solo por Escape / desactivar. */
 export const CUT_SOLID_MSG = Object.freeze({
   pickSolid: 'Seleccione el sólido',
-  firstPoint: 'Primer punto',
+  pickCut: 'Marque dos puntos o seleccione una línea',
+  firstPoint: 'Marque dos puntos o seleccione una línea',
   secondPoint: 'Segundo punto',
   cancelled: 'Corte cancelado.',
   noThrough: 'La línea no atraviesa el sólido',
   tooShort: 'La línea de corte es demasiado corta.',
 })
 
-function solidsFromSplitCells(solid, leftCells, rightCells) {
+/** Extremos de una línea/flecha del lienzo → puntos de corte (o null). */
+export function cutLineEndpointsFromEntity(obj) {
+  if (!obj) return null
+  if (obj.type === 'linea' || obj.type === 'flecha') {
+    const a = { x: Number(obj.x1), y: Number(obj.y1) }
+    const b = { x: Number(obj.x2), y: Number(obj.y2) }
+    if (![a.x, a.y, b.x, b.y].every(Number.isFinite)) return null
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) return null
+    return { a, b }
+  }
+  return null
+}
+
+function solidsFromSplitCells(solid, leftCells, rightCells, exactVolumes = null) {
   if (!leftCells.length || !rightCells.length) {
     return { ok: false, error: CUT_SOLID_MSG.noThrough }
   }
@@ -1944,8 +1958,17 @@ function solidsFromSplitCells(solid, leftCells, rightCells) {
     viewPlane: solid.viewPlane || 'top',
     cells: rightCells,
   }
-  // Volumen: conservar la suma exacta del original (clipping puede perder un hilo).
   const vOrig = solidVolumeM3(solid)
+  if (
+    exactVolumes
+    && Number.isFinite(exactVolumes[0])
+    && Number.isFinite(exactVolumes[1])
+  ) {
+    lockSolidVolume(s1, exactVolumes[0])
+    lockSolidVolume(s2, exactVolumes[1])
+    return { ok: true, solids: [s1, s2] }
+  }
+  // Volumen: conservar la suma exacta del original (clipping puede perder un hilo).
   const g1 = solidGeomVolumeM3(s1)
   const g2 = solidGeomVolumeM3(s2)
   const gSum = g1 + g2
@@ -1958,6 +1981,26 @@ function solidsFromSplitCells(solid, leftCells, rightCells) {
     lockSolidVolume(s2, g2)
   }
   return { ok: true, solids: [s1, s2] }
+}
+
+/** Volumen exacto a un lado del plano de corte en alzado (integración en Z). */
+function integrateElevationSideVolume(solid, alongAtZ, viewId, sign, steps = 80) {
+  let v = 0
+  for (const cell of solid.cells || []) {
+    const lo = Math.min(Number(cell.z0) || 0, Number(cell.z1) || 0)
+    const hi = Math.max(Number(cell.z0) || 0, Number(cell.z1) || 0)
+    if (!(hi > lo + 1e-12)) continue
+    const n = Math.max(steps, Math.ceil((hi - lo) / 0.02))
+    const dz = (hi - lo) / n
+    for (let i = 0; i < n; i += 1) {
+      const z0 = lo + i * dz
+      const z1 = i === n - 1 ? hi : lo + (i + 1) * dz
+      const along = alongAtZ((z0 + z1) / 2)
+      const parts = clipCellByAlong(cloneCellSlice(cell, z0, z1), along, viewId, sign)
+      for (const p of parts) v += solidCellVolumeM3(p)
+    }
+  }
+  return v
 }
 
 /**
@@ -2082,8 +2125,138 @@ function clipCellByAlong(cell, alongCut, viewId, sign) {
   return cellsFromClippingPolys(clipped, cell.z0, cell.z1)
 }
 
+function cloneCellSlice(cell, z0, z1) {
+  return {
+    ring: (cell.ring || []).map((p) => ({ ...p })),
+    holes: (cell.holes || []).map((h) => h.map((p) => ({ ...p }))),
+    z0,
+    z1,
+    analytic: undefined,
+  }
+}
+
+/** Anillo (sin huecos) clipado por along; null si vacío. */
+function clipRingByAlong(cell, alongCut, viewId, sign) {
+  const parts = clipCellByAlong(
+    { ...cell, z0: 0, z1: 1, holes: cell.holes || [] },
+    alongCut,
+    viewId,
+    sign,
+  )
+  if (!parts.length) return null
+  // Unión de anillos resultantes (puede haber varios); tomar el de mayor área.
+  let best = null
+  let bestA = -1
+  for (const c of parts) {
+    const a = Math.abs(ringAreaM2(c.ring))
+    if (a > bestA) {
+      bestA = a
+      best = c.ring
+    }
+  }
+  return best && best.length >= 3 ? best.map((p) => ({ ...p })) : null
+}
+
+function ringCentroidSimple(ring) {
+  let sx = 0
+  let sy = 0
+  const n = (ring || []).length || 1
+  for (const p of ring || []) {
+    sx += p.x
+    sy += p.y
+  }
+  return { x: sx / n, y: sy / n }
+}
+
+/** Anillo degenerado en el plano de corte (cuña / esquina) dentro del bbox de la celda. */
+function edgeRingAtAlong(cell, alongCut, viewId) {
+  const eps = metersToWorld(1e-3)
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const p of cell.ring || []) {
+    minX = Math.min(minX, p.x)
+    minY = Math.min(minY, p.y)
+    maxX = Math.max(maxX, p.x)
+    maxY = Math.max(maxY, p.y)
+  }
+  if (!(maxX > minX) || !(maxY > minY)) return null
+  const t = Number(alongCut) || 0
+  const id = normalizeViewId(viewId)
+  if (id === 'left' || id === 'side' || id === 'right') {
+    const y = id === 'right' ? -t : t
+    const y0 = Math.max(minY, y - eps)
+    const y1 = Math.min(maxY, y + eps)
+    if (!(y1 > y0)) return null
+    return [
+      { x: minX, y: y0 }, { x: maxX, y: y0 },
+      { x: maxX, y: y1 }, { x: minX, y: y1 },
+    ]
+  }
+  const x = id === 'back' ? -t : t
+  const x0 = Math.max(minX, x - eps)
+  const x1 = Math.min(maxX, x + eps)
+  if (!(x1 > x0)) return null
+  return [
+    { x: x0, y: minY }, { x: x1, y: minY },
+    { x: x1, y: maxY }, { x: x0, y: maxY },
+  ]
+}
+
+function clipRingByAlongOrEdge(cell, alongCut, viewId, sign) {
+  const r = clipRingByAlong(cell, alongCut, viewId, sign)
+  if (r && Math.abs(ringAreaM2(r)) > 1e-12) return r
+  return edgeRingAtAlong(cell, alongCut, viewId)
+}
+
+/** Losa entre dos anillos (cuña/esquina): bandas intermedias → volumen de prisma triangular. */
+function loftBandCells(ringA, ringB, z0, z1, bands = 32) {
+  const cells = []
+  if ((!ringA || ringA.length < 3) && (!ringB || ringB.length < 3)) return cells
+  const zLo = Math.min(z0, z1)
+  const zHi = Math.max(z0, z1)
+  if (!(zHi > zLo + 1e-12)) return cells
+  const a = ringA && ringA.length >= 3 ? ringA : ringB
+  const b = ringB && ringB.length >= 3 ? ringB : ringA
+  const n = Math.max(a.length, b.length, 4)
+  const sample = (ring, count) => {
+    const out = []
+    for (let i = 0; i < count; i += 1) {
+      const t = i / count
+      const f = t * ring.length
+      const i0 = Math.floor(f) % ring.length
+      const i1 = (i0 + 1) % ring.length
+      const u = f - Math.floor(f)
+      out.push({
+        x: ring[i0].x + (ring[i1].x - ring[i0].x) * u,
+        y: ring[i0].y + (ring[i1].y - ring[i0].y) * u,
+      })
+    }
+    return out
+  }
+  const ra = sample(a, n)
+  const rb = sample(b, n)
+  for (let i = 0; i < bands; i += 1) {
+    const t0 = i / bands
+    const t1 = (i + 1) / bands
+    const mid = (t0 + t1) / 2
+    const zA = zLo + (zHi - zLo) * t0
+    const zB = zLo + (zHi - zLo) * t1
+    const ring = ra.map((p, idx) => ({
+      x: p.x + (rb[idx].x - p.x) * mid,
+      y: p.y + (rb[idx].y - p.y) * mid,
+    }))
+    if (Math.abs(ringAreaM2(ring)) < 1e-12) continue
+    cells.push({ ring, holes: [], z0: Math.min(zA, zB), z1: Math.max(zA, zB) })
+  }
+  return cells
+}
+
 /**
- * Corte diagonal en alzado: losas en Z, cada una clipada por el along de la línea.
+ * Corte diagonal / en esquina en alzado.
+ * Fuera del tramo Z de la línea: bloque entero a un lado.
+ * En el tramo: loft entre anillos clipados (forma real, no escalera en todo el sólido).
  */
 function sliceSolidDiagonalElevation(solid, a, b, viewId) {
   const leftCells = []
@@ -2094,31 +2267,57 @@ function sliceSolidDiagonalElevation(solid, a, b, viewId) {
     const t = (cy - a.y) / dy
     return a.x + (b.x - a.x) * t
   }
-  // Grosor de losa ~2 cm en cota para conservar volumen con buena precisión.
-  const SLAB_M = 0.02
+  const alongAtZ = (zM) => alongAtCy(cotaToWorldZ(zM, 0))
+
+  const zLineLo = Math.min(worldZToCota(a.y, 0), worldZToCota(b.y, 0))
+  const zLineHi = Math.max(worldZToCota(a.y, 0), worldZToCota(b.y, 0))
+
   for (const cell of solid.cells || []) {
     const lo = Math.min(Number(cell.z0) || 0, Number(cell.z1) || 0)
     const hi = Math.max(Number(cell.z0) || 0, Number(cell.z1) || 0)
     if (!(hi > lo + 1e-12)) continue
-    const n = Math.max(1, Math.ceil((hi - lo) / SLAB_M))
-    const dz = (hi - lo) / n
-    for (let i = 0; i < n; i += 1) {
-      const z0 = lo + i * dz
-      const z1 = i === n - 1 ? hi : lo + (i + 1) * dz
-      const zMid = (z0 + z1) / 2
-      const cy = cotaToWorldZ(zMid, 0)
-      const along = alongAtCy(cy)
-      const slab = {
-        ring: (cell.ring || []).map((p) => ({ ...p })),
-        holes: (cell.holes || []).map((h) => h.map((p) => ({ ...p }))),
-        z0,
-        z1,
-      }
-      leftCells.push(...clipCellByAlong(slab, along, viewId, 1))
-      rightCells.push(...clipCellByAlong(slab, along, viewId, -1))
+
+    const z1c = Math.min(Math.max(zLineLo, lo), hi)
+    const z2c = Math.min(Math.max(zLineHi, lo), hi)
+
+    const pushWhole = (z0, z1) => {
+      if (!(z1 > z0 + 1e-12)) return
+      const along = alongAtZ((z0 + z1) / 2)
+      // Mismo criterio que clipCellByAlong(sign ±1): qué lado conserva el anillo.
+      const keepL = clipRingByAlong(cell, along, viewId, 1)
+      const slab = cloneCellSlice(cell, z0, z1)
+      if (keepL && Math.abs(ringAreaM2(keepL)) > 1e-10) leftCells.push(slab)
+      else rightCells.push(slab)
+    }
+
+    // Bajo el tramo de la línea de corte.
+    if (z1c > lo + 1e-9) pushWhole(lo, z1c)
+    // Sobre el tramo.
+    if (hi > z2c + 1e-9) pushWhole(z2c, hi)
+
+    // Tramo del corte (esquina / diagonal): loft entre anillos (o filo).
+    if (z2c > z1c + 1e-9) {
+      const along1 = alongAtZ(z1c)
+      const along2 = alongAtZ(z2c)
+      const ringL1 = clipRingByAlongOrEdge(cell, along1, viewId, 1)
+      const ringL2 = clipRingByAlongOrEdge(cell, along2, viewId, 1)
+      const ringR1 = clipRingByAlongOrEdge(cell, along1, viewId, -1)
+      const ringR2 = clipRingByAlongOrEdge(cell, along2, viewId, -1)
+      leftCells.push(...loftBandCells(ringL1, ringL2, z1c, z2c))
+      rightCells.push(...loftBandCells(ringR1, ringR2, z1c, z2c))
     }
   }
-  return solidsFromSplitCells(solid, leftCells, rightCells)
+  if (!leftCells.length || !rightCells.length) {
+    return { ok: false, error: CUT_SOLID_MSG.noThrough }
+  }
+  const vOrig = solidVolumeM3(solid)
+  const vL = integrateElevationSideVolume(solid, alongAtZ, viewId, 1)
+  const vR = Math.max(0, vOrig - vL)
+  // Si la integración del otro lado es más estable numéricamente, usar el menor residual.
+  const vR2 = integrateElevationSideVolume(solid, alongAtZ, viewId, -1)
+  const vL2 = Math.max(0, vOrig - vR2)
+  const useL = Math.abs((vL + vR) - vOrig) <= Math.abs((vL2 + vR2) - vOrig) ? vL : vL2
+  return solidsFromSplitCells(solid, leftCells, rightCells, [useL, vOrig - useL])
 }
 
 /**
