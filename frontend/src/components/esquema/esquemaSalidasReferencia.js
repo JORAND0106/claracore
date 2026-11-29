@@ -203,13 +203,29 @@ export const ESQUEMA_SALIDAS_REFERENCIAS = Object.freeze([
   },
   {
     id: 'memoria-recorte-borde',
-    label: 'Memoria: sólido recortado en borde (una fila, altura promedio)',
+    label: 'Memoria: aleta altura variable (una fila, promedio de alturas)',
     requires: {
       header: true,
       iso: true,
       memoriaTable: true,
       edgeTrimSingleRow: true,
       formulaMatchesVolume: true,
+      noLooseAreaOrVolSubtract: true,
+      columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+      exportView: 'iso-ne',
+    },
+  },
+  {
+    id: 'memoria-placa-trapecio',
+    label: 'Memoria: placa de planta trapezoidal ((B+b)÷2)×h×e',
+    requires: {
+      header: true,
+      iso: true,
+      memoriaTable: true,
+      plantTrapezoidFormula: true,
+      formulaMatchesVolume: true,
+      noLooseAreaOrVolSubtract: true,
       columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
       minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
       exportView: 'iso-ne',
@@ -497,6 +513,12 @@ export function verifySalidaAgainstReference(meta, refId) {
   }
   if (req.formulaMatchesVolume && m.formulaMatchesVolume !== true) {
     errors.push('Cada fórmula de memoria debe dar el volumen de su fila')
+  }
+  if (req.noLooseAreaOrVolSubtract && m.noLooseAreaOrVolSubtract !== true) {
+    errors.push('Dimensiones/Fórmula no deben usar áreas sueltas ni restas de volúmenes')
+  }
+  if (req.plantTrapezoidFormula && m.plantTrapezoidFormula !== true) {
+    errors.push('Placa trapezoidal debe usar ((B+b)÷2)×h×e con bases reales')
   }
 
   return { ok: errors.length === 0, errors, refId }
@@ -805,12 +827,20 @@ export function runApprovedSalidasVerification(opts = {}) {
     width: planU.header?.width || 1600,
   }, 'esquema-corte-u-oblicua'))
 
-  // 11) Memoria · recorte de borde (una fila, fórmula = volumen)
+  // 11) Memoria · recorte de borde (una fila, fórmula = volumen, sin resta de V)
+  const checkNoLoose = (rows) => rows.every((r) => {
+    const dims = String(r.detail?.dimensiones || '')
+    const formula = String(r.detail?.formula || '')
+    if (/Área\s*base/i.test(dims) || /Área\s+\d/i.test(dims)) return false
+    if (!r.isNetRow && /^\s*[\d.,]+\s*[−-]\s*[\d.,]+\s*$/.test(formula)) return false
+    return true
+  })
   const aleta = extrudeClosedEntity(
-    { type: 'rect', id: 'aleta-ref', x1: 0, y1: 0, x2: mw(1.25), y2: mw(0.25) },
+    { type: 'rect', id: 'aleta-ref', x1: 0, y1: 0, x2: mw(1.25), y2: mw(0.309) },
     { viewId: 'top', cotaSuperior: 2.43, cotaInferior: 0, color: '#0f766e' },
   ).solid
   aleta.id = 'aleta-ref'
+  const h2Edge = 2.43 - 0.11 / (0.5 * 1.25 * 0.309)
   const triEdge = {
     type: 'polilinea',
     closed: true,
@@ -818,14 +848,15 @@ export function runApprovedSalidasVerification(opts = {}) {
     points: [
       { x: 0, y: cotaToWorldZ(2.43, 0) },
       { x: mw(1.25), y: cotaToWorldZ(2.43, 0) },
-      { x: mw(1.25), y: cotaToWorldZ(0.8, 0) },
+      { x: mw(1.25), y: cotaToWorldZ(h2Edge, 0) },
     ],
   }
   const wedgeEdge = extrudeClosedEntity(triEdge, {
-    viewId: 'front', lengthM: 0.5, faceDepthWorld: -mw(0.1),
+    viewId: 'front', lengthM: 0.5, faceDepthWorld: -mw(0.05),
   })
   let edgeTrimSingleRow = false
   let edgeFormulaOk = false
+  let edgeNoLoose = false
   let edgeSnap = snap
   if (wedgeEdge.ok) {
     const edgeSub = subtractSolids(aleta, [wedgeEdge.solid])
@@ -833,15 +864,17 @@ export function runApprovedSalidasVerification(opts = {}) {
       edgeSub.solid.id = 'aleta-ref'
       edgeTrimSingleRow = isEdgeTrimBooleanSolid(edgeSub.solid)
       const calcEdge = createVolumeCalc('Recorte borde')
-      calcEdge.lines = [createCalcLine({ solidId: 'aleta-ref', nombre: 'Aleta muro', op: 'sum' })]
+      calcEdge.lines = [createCalcLine({ solidId: 'aleta-ref', nombre: 'Muro aleta', op: 'sum' })]
       edgeSnap = freezeCalcSnapshot(calcEdge, [edgeSub.solid])
       const edgeRows = memoriaDisplayRows(edgeSnap)
       edgeTrimSingleRow = edgeTrimSingleRow && edgeRows.length === 1
         && !String(edgeRows[0]?.nombre || '').includes('(exterior)')
+        && /÷ 2/.test(String(edgeRows[0]?.detail?.formula || ''))
       edgeFormulaOk = edgeRows.every((r) => (
         r.isNetRow || !r.detail?.formula
         || formulaMatchesRowVolume(r.detail.formula, r.volumeM3)
       ))
+      edgeNoLoose = checkNoLoose(edgeRows)
     }
   }
   const planEdge = planEsquemaExportSalida({
@@ -857,9 +890,55 @@ export function runApprovedSalidasVerification(opts = {}) {
     columns: planEdge.columnsRequired,
     edgeTrimSingleRow,
     formulaMatchesVolume: edgeFormulaOk,
+    noLooseAreaOrVolSubtract: edgeNoLoose,
     cellFontPx: Math.max(1, (planEdge.header?.width || 1600) / 55),
     width: planEdge.header?.width || 1600,
   }, 'memoria-recorte-borde'))
+
+  // 11b) Memoria · placa planta trapezoidal
+  const placaPoly = {
+    type: 'polilinea',
+    closed: true,
+    id: 'placa-ref',
+    points: [
+      { x: mw(0), y: mw(0) },
+      { x: mw(3.5), y: mw(0) },
+      { x: mw(3.0), y: mw(1.8) },
+      { x: mw(0.2), y: mw(1.8) },
+    ],
+  }
+  const placaSolid = extrudeClosedEntity(placaPoly, {
+    viewId: 'top', cotaSuperior: 0.20, cotaInferior: 0, color: '#a16207',
+  }).solid
+  placaSolid.id = 'placa-ref'
+  const calcPlaca = createVolumeCalc('Placa trapecio')
+  calcPlaca.lines = [createCalcLine({ solidId: 'placa-ref', nombre: 'Concreto placa fondo', op: 'sum' })]
+  const placaSnap = freezeCalcSnapshot(calcPlaca, [placaSolid])
+  const placaRows = memoriaDisplayRows(placaSnap)
+  const plantTrapezoidFormula = placaRows.some((r) => (
+    /B \d/.test(String(r.detail?.dimensiones || ''))
+    && /\(\(.+ \+ .+\) ÷ 2\)/.test(String(r.detail?.formula || ''))
+  ))
+  const placaFormulaOk = placaRows.every((r) => (
+    !r.detail?.formula || formulaMatchesRowVolume(r.detail.formula, r.volumeM3)
+  ))
+  const planPlaca = planEsquemaExportSalida({
+    title: 'Memoria placa trapezoidal',
+    solids3d: solidFixture,
+    calcSnapshots: [placaSnap],
+  })
+  results.push(verifySalidaAgainstReference({
+    ...planPlaca,
+    hasHeader: true,
+    hasIso: true,
+    hasMemoriaTable: true,
+    columns: planPlaca.columnsRequired,
+    plantTrapezoidFormula,
+    formulaMatchesVolume: placaFormulaOk,
+    noLooseAreaOrVolSubtract: checkNoLoose(placaRows),
+    cellFontPx: Math.max(1, (planPlaca.header?.width || 1600) / 55),
+    width: planPlaca.header?.width || 1600,
+  }, 'memoria-placa-trapecio'))
 
   // 12) Memoria · hueco interior (desglose + fórmulas que cuadran)
   const boxHole = extrudeClosedEntity(
