@@ -15,6 +15,13 @@ import {
 } from './esquemaExport.js'
 import { planEsquemaSalidaHeader } from './esquemaSalidaHeader.js'
 import { memoriaDisplayRows } from './esquema3dCalcExport.js'
+import {
+  createCalcLine,
+  createVolumeCalc,
+  formulaMatchesRowVolume,
+  freezeCalcSnapshot,
+  isEdgeTrimBooleanSolid,
+} from './esquema3dCalc.js'
 import { metersToWorld } from './esquemaGeometry.js'
 import { cotaToWorldZ } from './esquema3dViews.js'
 import {
@@ -192,6 +199,34 @@ export const ESQUEMA_SALIDAS_REFERENCIAS = Object.freeze([
       hasSolids: true,
       cleanCutFace: true,
       minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+    },
+  },
+  {
+    id: 'memoria-recorte-borde',
+    label: 'Memoria: sólido recortado en borde (una fila, altura promedio)',
+    requires: {
+      header: true,
+      iso: true,
+      memoriaTable: true,
+      edgeTrimSingleRow: true,
+      formulaMatchesVolume: true,
+      columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+      exportView: 'iso-ne',
+    },
+  },
+  {
+    id: 'memoria-hueco-interior',
+    label: 'Memoria: hueco interior (exterior / descuento / neto)',
+    requires: {
+      header: true,
+      iso: true,
+      memoriaTable: true,
+      interiorHoleBreakdown: true,
+      formulaMatchesVolume: true,
+      columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+      exportView: 'iso-ne',
     },
   },
 ])
@@ -453,6 +488,15 @@ export function verifySalidaAgainstReference(meta, refId) {
     if (m.knifeCutPngOk === false) {
       errors.push(`Falta o es inválida la fixture PNG: ${req.knifeCutPngFixture}`)
     }
+  }
+  if (req.edgeTrimSingleRow && m.edgeTrimSingleRow !== true) {
+    errors.push('Recorte de borde debe mostrarse en una sola fila (sin exterior/descuento/neto)')
+  }
+  if (req.interiorHoleBreakdown && m.interiorHoleBreakdown !== true) {
+    errors.push('Hueco interior debe conservar desglose exterior / descuento / neto')
+  }
+  if (req.formulaMatchesVolume && m.formulaMatchesVolume !== true) {
+    errors.push('Cada fórmula de memoria debe dar el volumen de su fila')
   }
 
   return { ok: errors.length === 0, errors, refId }
@@ -760,6 +804,108 @@ export function runApprovedSalidasVerification(opts = {}) {
     cellFontPx: Math.max(1, (planU.header?.width || 1600) / 55),
     width: planU.header?.width || 1600,
   }, 'esquema-corte-u-oblicua'))
+
+  // 11) Memoria · recorte de borde (una fila, fórmula = volumen)
+  const aleta = extrudeClosedEntity(
+    { type: 'rect', id: 'aleta-ref', x1: 0, y1: 0, x2: mw(1.25), y2: mw(0.25) },
+    { viewId: 'top', cotaSuperior: 2.43, cotaInferior: 0, color: '#0f766e' },
+  ).solid
+  aleta.id = 'aleta-ref'
+  const triEdge = {
+    type: 'polilinea',
+    closed: true,
+    id: 'tri-edge',
+    points: [
+      { x: 0, y: cotaToWorldZ(2.43, 0) },
+      { x: mw(1.25), y: cotaToWorldZ(2.43, 0) },
+      { x: mw(1.25), y: cotaToWorldZ(0.8, 0) },
+    ],
+  }
+  const wedgeEdge = extrudeClosedEntity(triEdge, {
+    viewId: 'front', lengthM: 0.5, faceDepthWorld: -mw(0.1),
+  })
+  let edgeTrimSingleRow = false
+  let edgeFormulaOk = false
+  let edgeSnap = snap
+  if (wedgeEdge.ok) {
+    const edgeSub = subtractSolids(aleta, [wedgeEdge.solid])
+    if (edgeSub.ok) {
+      edgeSub.solid.id = 'aleta-ref'
+      edgeTrimSingleRow = isEdgeTrimBooleanSolid(edgeSub.solid)
+      const calcEdge = createVolumeCalc('Recorte borde')
+      calcEdge.lines = [createCalcLine({ solidId: 'aleta-ref', nombre: 'Aleta muro', op: 'sum' })]
+      edgeSnap = freezeCalcSnapshot(calcEdge, [edgeSub.solid])
+      const edgeRows = memoriaDisplayRows(edgeSnap)
+      edgeTrimSingleRow = edgeTrimSingleRow && edgeRows.length === 1
+        && !String(edgeRows[0]?.nombre || '').includes('(exterior)')
+      edgeFormulaOk = edgeRows.every((r) => (
+        r.isNetRow || !r.detail?.formula
+        || formulaMatchesRowVolume(r.detail.formula, r.volumeM3)
+      ))
+    }
+  }
+  const planEdge = planEsquemaExportSalida({
+    title: 'Memoria recorte de borde',
+    solids3d: solidFixture,
+    calcSnapshots: [edgeSnap],
+  })
+  results.push(verifySalidaAgainstReference({
+    ...planEdge,
+    hasHeader: true,
+    hasIso: true,
+    hasMemoriaTable: true,
+    columns: planEdge.columnsRequired,
+    edgeTrimSingleRow,
+    formulaMatchesVolume: edgeFormulaOk,
+    cellFontPx: Math.max(1, (planEdge.header?.width || 1600) / 55),
+    width: planEdge.header?.width || 1600,
+  }, 'memoria-recorte-borde'))
+
+  // 12) Memoria · hueco interior (desglose + fórmulas que cuadran)
+  const boxHole = extrudeClosedEntity(
+    { type: 'rect', id: 'box-h', x1: 0, y1: 0, x2: mw(1.5), y2: mw(1.5) },
+    { viewId: 'top', cotaSuperior: 1.5, cotaInferior: 0, color: '#2563eb' },
+  ).solid
+  boxHole.id = 'box-h'
+  const innerHole = extrudeClosedEntity(
+    { type: 'rect', id: 'in-h', x1: mw(0.2), y1: mw(0.2), x2: mw(1.3), y2: mw(1.3) },
+    { viewId: 'top', cotaSuperior: 1.5, cotaInferior: 0.2, color: '#7c3aed' },
+  ).solid
+  innerHole.id = 'in-h'
+  const pocHole = subtractSolids(boxHole, [innerHole])
+  let interiorHoleBreakdown = false
+  let holeFormulaOk = false
+  let holeSnap = snap
+  if (pocHole.ok) {
+    pocHole.solid.id = 'poc-h'
+    const calcHole = createVolumeCalc('Hueco interior')
+    calcHole.lines = [createCalcLine({ solidId: 'poc-h', nombre: 'Poceta', op: 'sum' })]
+    holeSnap = freezeCalcSnapshot(calcHole, [pocHole.solid])
+    const holeRows = memoriaDisplayRows(holeSnap)
+    interiorHoleBreakdown = holeRows.some((r) => String(r.nombre || '').includes('(exterior)'))
+      && holeRows.some((r) => r.isNetRow || String(r.nombre || '').includes('(neto)'))
+      && holeRows.some((r) => r.op === 'subtract')
+    holeFormulaOk = holeRows.every((r) => (
+      r.isNetRow || !r.detail?.formula
+      || formulaMatchesRowVolume(r.detail.formula, r.volumeM3)
+    ))
+  }
+  const planHole = planEsquemaExportSalida({
+    title: 'Memoria hueco interior',
+    solids3d: solidFixture,
+    calcSnapshots: [holeSnap],
+  })
+  results.push(verifySalidaAgainstReference({
+    ...planHole,
+    hasHeader: true,
+    hasIso: true,
+    hasMemoriaTable: true,
+    columns: planHole.columnsRequired,
+    interiorHoleBreakdown,
+    formulaMatchesVolume: holeFormulaOk,
+    cellFontPx: Math.max(1, (planHole.header?.width || 1600) / 55),
+    width: planHole.header?.width || 1600,
+  }, 'memoria-hueco-interior'))
 
   const failed = results.filter((r) => !r.ok)
   return {
