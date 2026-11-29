@@ -14,7 +14,11 @@ import {
   planEsquemaExportSalida,
 } from './esquemaExport.js'
 import { planEsquemaSalidaHeader } from './esquemaSalidaHeader.js'
-import { memoriaDisplayRows } from './esquema3dCalcExport.js'
+import {
+  MEMORIA_TABLE_WIDTH_FACTOR,
+  memoriaDisplayRows,
+  memoriaFormulaOrDimsLooksTruncated,
+} from './esquema3dCalcExport.js'
 import {
   createCalcLine,
   createVolumeCalc,
@@ -275,6 +279,21 @@ export const ESQUEMA_SALIDAS_REFERENCIAS = Object.freeze([
       noVolumenIgual: true,
       formulaMatchesVolume: true,
       noLooseAreaOrVolSubtract: true,
+      columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+      exportView: 'iso-ne',
+    },
+  },
+  {
+    id: 'memoria-cuadro-ancho',
+    label: 'Memoria: cuadro +50 % ancho; fórmulas/dims completas; 2→3 dec si hace falta',
+    requires: {
+      header: true,
+      iso: true,
+      memoriaTable: true,
+      tableWidthFactor: 1.5,
+      formulasDimsCompletas: true,
+      formulaMatchesVolume: true,
       columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
       minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
       exportView: 'iso-ne',
@@ -560,6 +579,15 @@ export function verifySalidaAgainstReference(meta, refId) {
   }
   if (req.noVolumenIgual && m.noVolumenIgual !== true) {
     errors.push('Ninguna fila de memoria puede mostrar «Volumen = X» ni quedar sin medidas')
+  }
+  if (req.tableWidthFactor != null) {
+    const got = Number(m.tableWidthFactor)
+    if (!(Math.abs(got - req.tableWidthFactor) < 1e-9)) {
+      errors.push(`El cuadro de memoria debe ser ×${req.tableWidthFactor} el ancho útil (got ${got})`)
+    }
+  }
+  if (req.formulasDimsCompletas && m.formulasDimsCompletas !== true) {
+    errors.push('Fórmulas o dimensiones aparecen cortadas en la memoria')
   }
 
   return { ok: errors.length === 0, errors, refId }
@@ -1141,6 +1169,37 @@ export function runApprovedSalidasVerification(opts = {}) {
     cellFontPx: Math.max(1, (planNoVol.header?.width || 1600) / 55),
     width: planNoVol.header?.width || 1600,
   }, 'memoria-sin-volumen-igual'))
+
+  // 15) Memoria · cuadro +50 %; fórmulas/dims completas; calculadora = volumen
+  const anchoRows = noVolRows
+  const formulasDimsCompletas = anchoRows.every((r) => {
+    if (r.isNetRow) return true
+    const dims = String(r.detail?.dimensiones || '')
+    const formula = String(r.detail?.formula || '')
+    return !memoriaFormulaOrDimsLooksTruncated(dims)
+      && !memoriaFormulaOrDimsLooksTruncated(formula)
+  })
+  const anchoFormulaOk = anchoRows.every((r) => (
+    r.isNetRow || !r.detail?.formula
+    || formulaMatchesRowVolume(r.detail.formula, r.volumeM3)
+  ))
+  const planAncho = planEsquemaExportSalida({
+    title: 'Memoria cuadro ancho',
+    solids3d: solidFixture,
+    calcSnapshots: [edgeSnap || yawSnap, placaSnap].filter(Boolean),
+  })
+  results.push(verifySalidaAgainstReference({
+    ...planAncho,
+    hasHeader: true,
+    hasIso: true,
+    hasMemoriaTable: true,
+    columns: planAncho.columnsRequired,
+    tableWidthFactor: MEMORIA_TABLE_WIDTH_FACTOR,
+    formulasDimsCompletas,
+    formulaMatchesVolume: anchoFormulaOk,
+    cellFontPx: Math.max(1, (planAncho.header?.width || 1600) / 55),
+    width: planAncho.header?.width || 1600,
+  }, 'memoria-cuadro-ancho'))
 
   const failed = results.filter((r) => !r.ok)
   return {

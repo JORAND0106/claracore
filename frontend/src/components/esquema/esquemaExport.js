@@ -31,6 +31,7 @@ import {
   labelsFromSnapshot,
   memoriaDisplayRows,
   renderMemoriaColorTableCanvas,
+  MEMORIA_TABLE_WIDTH_FACTOR,
 } from './esquema3dCalcExport.js'
 
 /** Columnas aprobadas de la tabla de memoria (referencia). */
@@ -548,11 +549,12 @@ export async function composeEsquemaExport({
   })
   const headerH = headerPlan.height
 
-  // Tablas de memoria (una por cálculo, con título) a ancho útil. Sin total general.
+  // Tablas de memoria (una por cálculo, con título): 50 % más anchas (C-OUT-06). Sin total general.
   const memoriaCanvases = []
+  const tableTargetW = Math.round((w - margin * 2) * MEMORIA_TABLE_WIDTH_FACTOR)
   for (const snap of snaps) {
     const table = renderMemoriaColorTableCanvas(snap, {
-      width: w - margin * 2,
+      width: tableTargetW,
       fontScale: textScale * 1.05,
     })
     if (table) memoriaCanvases.push({ snap, table })
@@ -561,6 +563,11 @@ export async function composeEsquemaExport({
     (s, m) => s + m.table.height + Math.round(18 * textScale),
     0,
   )
+  // Ensancha el canvas si el cuadro supera el ancho del dibujo.
+  const maxMemoriaTableW = memoriaCanvases.reduce((m, x) => Math.max(m, x.table.width), 0)
+  if (maxMemoriaTableW + margin * 2 > w) {
+    w = maxMemoriaTableW + margin * 2
+  }
 
   let coordsBlock = 0
   if (!snaps.length && rows.length) {

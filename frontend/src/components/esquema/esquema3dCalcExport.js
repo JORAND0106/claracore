@@ -27,6 +27,30 @@ export const MEMORIA_COLORS = Object.freeze({
   subtract: '#b91c1c',
 })
 
+/**
+ * El cuadro de cada cálculo es 50 % más ancho que el ancho útil del isométrico
+ * (C-OUT-03 / C-OUT-06): fórmulas y dimensiones caben completas.
+ */
+export const MEMORIA_TABLE_WIDTH_FACTOR = 1.5
+
+/**
+ * True si el texto de Fórmula/Dimensiones parece cortado (operador final,
+ * paréntesis desbalanceados, ellipsis). Bloquea despliegue vía C-OUT-19.
+ */
+export function memoriaFormulaOrDimsLooksTruncated(text) {
+  const s = String(text ?? '').trim()
+  if (!s || s === '—') return false
+  if (/…|\.\.\.$/.test(s)) return true
+  if (/[×÷+\−\-–(]\s*$/.test(s)) return true
+  let depth = 0
+  for (const ch of s) {
+    if (ch === '(') depth += 1
+    if (ch === ')') depth -= 1
+    if (depth < 0) return true
+  }
+  return depth !== 0
+}
+
 function projectSolidPoints(solid, viewId, orbit) {
   const pts = []
   for (const cell of solid?.cells || []) {
@@ -310,7 +334,7 @@ export function wrapMemoriaText(ctx, text, maxW, maxLines = 2) {
   if (!raw) return ['']
   if (ctx.measureText(raw).width <= maxW) return [raw]
   // Solo cortes entre palabras / separadores — jamás por carácter.
-  const tokens = raw.split(/(\s+|·|×|−)/).filter((t) => t.length)
+  const tokens = raw.split(/(\s+|·|×|÷|−)/).filter((t) => t.length)
   const lines = []
   let cur = ''
   const push = () => {
@@ -358,7 +382,7 @@ export function memoriaTextHasWordBreak(original, lines) {
  * Soporta desglose N / N.1 / N.2 y columna "Descuenta de".
  * Columnas Dimensiones + Fórmula (fórmulas naturales por figura).
  * Filas netas: Dimensiones/Fórmula = "—"; Operación = "1 − 1.1 − …".
- * Textos completos: anchos generosos + hasta 2 líneas por celda (sin ellipsis).
+ * Textos completos: anchos generosos; Dimensiones/Fórmula en 1 línea si caben (sin ellipsis ni corte).
  */
 export function renderMemoriaColorTableCanvas(snapshot, {
   width = 880,
@@ -379,12 +403,13 @@ export function renderMemoriaColorTableCanvas(snapshot, {
   const baseCols = [
     { key: 'num', label: '#', w: 36 },
     // Anchos base generosos: encabezados «Descuenta de» / «Operación» / «Color» en 1 línea.
+    // Dimensiones/Fórmula llevan más peso para no cortar fórmulas largas.
     { key: 'color', label: 'Color', w: 64 },
     { key: 'nombre', label: 'Nombre', w: 118 },
     { key: 'op', label: 'Operación', w: 110 },
     { key: 'from', label: 'Descuenta de', w: 130 },
-    { key: 'dims', label: 'Dimensiones', w: 160 },
-    { key: 'formula', label: 'Fórmula', w: 160 },
+    { key: 'dims', label: 'Dimensiones', w: 220 },
+    { key: 'formula', label: 'Fórmula', w: 280 },
     { key: 'vol', label: 'Volumen (m³)', w: 110 },
   ]
   const baseW = baseCols.reduce((s, c) => s + c.w, 0)
@@ -439,8 +464,6 @@ export function renderMemoriaColorTableCanvas(snapshot, {
       for (const m of mustFitBody) grow(m.key, m.text, bodyFont)
     }
   }
-  const tableW = cols.reduce((s, c) => s + c.w, 0)
-  const canvasW = tableW + margin * 2
   const baseRowH = Math.round(36 * fs)
   const lineGap = Math.round(14 * fs)
   const colHeaderH = Math.round(44 * fs)
@@ -450,28 +473,54 @@ export function renderMemoriaColorTableCanvas(snapshot, {
   const titleH = calcTitle ? Math.round(40 * fs) : 0
   const rows = memoriaDisplayRows(snapshot)
 
-  // Medir filas (2 líneas máx) antes de fijar altura del canvas.
+  // Medir filas; Dimensiones/Fórmula preferentemente en 1 línea (ensanchar si hace falta).
   const measureCanvas = typeof document !== 'undefined'
     ? document.createElement('canvas')
     : null
   const mctx = measureCanvas ? measureCanvas.getContext('2d') : null
-  const rowPlans = rows.map((row) => {
+  const cellPlans = rows.map((row) => {
     const d = row.detail || {}
     const isSub = row.op === 'subtract'
     const isNet = !!(row.isNetRow || String(row.nombre || '').includes('(neto)'))
     let opLabel = isSub ? 'Descuenta' : 'Suma'
     if (row.subIndex === 0 && String(row.nombre || '').includes('(exterior)')) opLabel = 'Exterior'
     if (isNet) opLabel = row.netOpLabel || d.formaCalculo?.split('=')[0]?.trim() || 'Neto'
-    const cells = {
-      nombre: row.nombre || 'Elemento',
-      op: opLabel,
-      from: row.discountFromNombre || '—',
-      dims: isNet ? '—' : (d.dimensiones || d.formula || '—'),
-      formula: isNet
-        ? '—'
-        : (d.formula || (d.formaCalculo ? String(d.formaCalculo).split('=')[0].trim() : '—')),
-      vol: fmtMemoria(row.volumeM3 || 0),
+    return {
+      row,
+      d,
+      isSub,
+      isNet,
+      cells: {
+        nombre: row.nombre || 'Elemento',
+        op: opLabel,
+        from: row.discountFromNombre || '—',
+        dims: isNet ? '—' : (d.dimensiones || d.formula || '—'),
+        formula: isNet
+          ? '—'
+          : (d.formula || (d.formaCalculo ? String(d.formaCalculo).split('=')[0].trim() : '—')),
+        vol: fmtMemoria(row.volumeM3 || 0),
+      },
     }
+  })
+  // Ensancha Dimensiones/Fórmula para que quepan en una sola línea (nunca cortar).
+  if (mctx) {
+    mctx.font = `${Math.round(11 * fs)}px "Segoe UI", system-ui, sans-serif`
+    for (const key of ['dims', 'formula']) {
+      const col = cols.find((c) => c.key === key)
+      if (!col) continue
+      let need = col.w
+      for (const plan of cellPlans) {
+        const text = String(plan.cells[key] || '')
+        if (!text || text === '—') continue
+        need = Math.max(need, Math.ceil(mctx.measureText(text).width) + 16)
+      }
+      if (need > col.w) col.w = need
+    }
+  }
+  const tableW = cols.reduce((s, c) => s + c.w, 0)
+  const canvasW = tableW + margin * 2
+  const rowPlans = cellPlans.map((plan) => {
+    const { cells, isNet } = plan
     const keys = ['nombre', 'op', 'from', 'dims', 'formula', 'vol']
     let maxLines = 1
     const wrapped = {}
@@ -482,7 +531,14 @@ export function renderMemoriaColorTableCanvas(snapshot, {
         mctx.font = bold
           ? `bold ${Math.round(12 * fs)}px "Segoe UI", system-ui, sans-serif`
           : `${Math.round(11 * fs)}px "Segoe UI", system-ui, sans-serif`
-        const lines = wrapMemoriaText(mctx, cells[key], Math.max(8, col.w - 10), 2)
+        // Dimensiones/Fórmula: 1 línea completa (ya ensanchadas; nunca cortar).
+        const maxL = (key === 'dims' || key === 'formula') ? 1 : 2
+        let lines = wrapMemoriaText(mctx, cells[key], Math.max(8, col.w - 10), maxL)
+        if (key === 'dims' || key === 'formula') {
+          const joined = lines.join('').replace(/\s+/g, '')
+          const src = String(cells[key] || '').replace(/\s+/g, '')
+          if (joined !== src) lines = [String(cells[key])]
+        }
         wrapped[key] = lines
         maxLines = Math.max(maxLines, lines.length)
       })
@@ -490,7 +546,7 @@ export function renderMemoriaColorTableCanvas(snapshot, {
       keys.forEach((key) => { wrapped[key] = [String(cells[key])] })
     }
     const h = Math.max(baseRowH, Math.round((maxLines * lineGap) + 12 * fs))
-    return { row, d, isSub, isNet, cells, wrapped, h }
+    return { ...plan, wrapped, h }
   })
   const bodyH = Math.max(baseRowH, rowPlans.reduce((s, p) => s + p.h, 0))
   const canvasH = titleH + colHeaderH + bodyH + totalH + margin
@@ -640,8 +696,8 @@ export async function composeCalcMemoriaPng({
   const gap = Math.round(14 * textScale)
 
   const contentW = baseW - margin * 2
-  // Tabla a todo el ancho útil: tipografía grande sin cortar ni forzar muchas líneas.
-  const tableTargetW = Math.round(contentW * 1.0)
+  // Cuadro 50 % más ancho que el ancho útil del isométrico (C-OUT-06); Dimensiones/Fórmula completas.
+  const tableTargetW = Math.round(contentW * MEMORIA_TABLE_WIDTH_FACTOR)
   const tableFontScale = textScale * (nRows <= 5 ? 1.12 : (nRows <= 9 ? 1.05 : 0.98))
   const table = renderMemoriaColorTableCanvas(snapshot, {
     width: tableTargetW,
@@ -649,8 +705,9 @@ export async function composeCalcMemoriaPng({
   })
   const tableW = table ? table.width : tableTargetW
   const tableH = table ? table.height : Math.round(140 * textScale)
-  const imgW = Math.max(baseW, contentW + margin * 2)
-  const isoW = imgW - margin * 2
+  // Imagen crece para albergar el cuadro; el isométrico conserva el ancho útil original.
+  const imgW = Math.max(baseW, tableW + margin * 2)
+  const isoW = contentW
 
   // Iso ≤ ~½ de la altura final: isoH ≤ header + table + footer + gaps
   const maxIsoH = headerH + tableH + footerH + gap * 2
@@ -683,16 +740,17 @@ export async function composeCalcMemoriaPng({
     fechaIso: snapshot.frozenAt || new Date().toISOString(),
   })
 
+  const fullContentW = imgW - margin * 2
   let y = headerH + gap
   if (iso) {
-    const ix = margin + Math.max(0, (isoW - iso.width) / 2)
+    const ix = margin + Math.max(0, (fullContentW - iso.width) / 2)
     ctx.drawImage(iso, ix, y)
     y += isoH + gap
   }
 
   if (table) {
-    // Tabla a ancho completo (o centrada si midiera menos).
-    const tx = margin + Math.max(0, (isoW - table.width) / 2)
+    // Cuadro centrado; ≥ 50 % más ancho que el isométrico útil.
+    const tx = margin + Math.max(0, (fullContentW - table.width) / 2)
     ctx.drawImage(table, tx, y)
     y += tableH
   }
@@ -724,6 +782,7 @@ export async function composeCalcMemoriaPng({
       textScale,
       docTypeScale: ESQUEMA_DOC_TYPE_SCALE,
       tableWidthRatio: tableW / Math.max(1, isoW),
+      tableWidthFactor: MEMORIA_TABLE_WIDTH_FACTOR,
       isoRatio: isoH / height,
       header: headerMeta,
       hasHeader: true,
