@@ -369,10 +369,16 @@ export function computePositionMetrics(rawPos) {
   const diam = despieceResolverDiametro(pos?.diameter ?? pos?.diametro)
   const pesoKgM = diam ? despiecePesoKgM(diam) : null
   if (!diam || pesoKgM == null) {
-    return { ok: false, error: 'Indique un diámetro de la tabla NTC 2289.', partialM: 0, totalM: 0, pesoKg: 0, pesoKgM: null, pieces: 0 }
-  }
-  if (!Number.isFinite(pieces) || pieces <= 0) {
-    return { ok: false, error: 'Indique el N° de piezas.', partialM: 0, totalM: 0, pesoKg: 0, pesoKgM, pieces: 0 }
+    return {
+      ok: false,
+      partialOk: false,
+      error: 'Indique un diámetro de la tabla NTC 2289.',
+      partialM: 0,
+      totalM: null,
+      pesoKg: null,
+      pesoKgM: null,
+      pieces: 0,
+    }
   }
 
   let sumM = 0
@@ -385,17 +391,44 @@ export function computePositionMetrics(rawPos) {
       if (Number.isFinite(Lm)) Lm /= 100
     }
     if (!Number.isFinite(Lm)) {
-      return { ok: false, error: 'Espiral: indique diámetro, paso y vueltas.', partialM: 0, totalM: 0, pesoKg: 0, pesoKgM, pieces }
+      return {
+        ok: false,
+        partialOk: false,
+        error: 'Espiral: indique diámetro, paso y vueltas.',
+        partialM: 0,
+        totalM: null,
+        pesoKg: null,
+        pesoKgM,
+        pieces: Number.isFinite(pieces) ? pieces : 0,
+      }
     }
     sumM = Lm
   } else {
     if (!segs.length) {
-      return { ok: false, error: 'Indique las longitudes de cada segmento.', partialM: 0, totalM: 0, pesoKg: 0, pesoKgM, pieces }
+      return {
+        ok: false,
+        partialOk: false,
+        error: 'Indique las longitudes de cada segmento.',
+        partialM: 0,
+        totalM: null,
+        pesoKg: null,
+        pesoKgM,
+        pieces: Number.isFinite(pieces) ? pieces : 0,
+      }
     }
     for (const seg of segs) {
       const L = segmentLengthM(seg)
       if (!Number.isFinite(L) || L < 0) {
-        return { ok: false, error: `Revise el segmento «${seg?.name || seg?.id || ''}».`, partialM: 0, totalM: 0, pesoKg: 0, pesoKgM, pieces }
+        return {
+          ok: false,
+          partialOk: false,
+          error: `Revise el segmento «${seg?.name || seg?.id || ''}».`,
+          partialM: 0,
+          totalM: null,
+          pesoKg: null,
+          pesoKgM,
+          pieces: Number.isFinite(pieces) ? pieces : 0,
+        }
       }
       const contrib = Number(seg.contrib) > 0 ? Number(seg.contrib) : 1
       sumM += L * contrib
@@ -403,11 +436,29 @@ export function computePositionMetrics(rawPos) {
   }
 
   const partialM = round2(sumM)
+  const hasPieces = Number.isFinite(pieces) && pieces > 0
+  if (!hasPieces) {
+    // Longitud parcial en vivo sin N° piezas; total y peso muestran "—".
+    return {
+      ok: false,
+      partialOk: true,
+      error: 'Indique el N° de piezas.',
+      partialM,
+      totalM: null,
+      pesoKg: null,
+      pesoKgM,
+      pesoKgMLabel: despieceFmtPesoKgM(pesoKgM),
+      pieces: 0,
+      sumM,
+    }
+  }
+
   const totalM = round2(partialM * pieces)
   // Peso = longitud total mostrada × kg/m mostrado → coincide exactamente a 2 decimales.
   const pesoExact = totalM * pesoKgM
   return {
     ok: true,
+    partialOk: true,
     partialM,
     totalM,
     pesoKg: round2(pesoExact),
