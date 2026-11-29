@@ -31,7 +31,10 @@ import { shapeCotaOverlays } from './esquemaDespieceDraw.js'
 import {
   blankSegmentedSegment,
   buildCustomShapeFromSegmented,
-  DESPIECE_TURN_PRESETS,
+  DESPIECE_SEG_KIND_GANCHO,
+  DESPIECE_SEG_KIND_RECTO,
+  migrateSegmentedSegments,
+  needsAngleField,
   resolveShapeForDraw,
   VARILLA_SEGMENTOS_ID,
 } from './esquemaDespieceSegmented.js'
@@ -143,7 +146,12 @@ export function EsquemaDespiecePositionPopup({
   const [shapeId, setShapeId] = useState(initialNorm?.shapeId || initial?.shapeId || 'doble_gancho')
   const [segments, setSegments] = useState(() => {
     const src = initialNorm || initial
-    if (src?.segments?.length) return src.segments.map((s) => ({ ...s }))
+    if (src?.segments?.length) {
+      const mapped = src.segments.map((s) => ({ ...s }))
+      return (src?.shapeId === VARILLA_SEGMENTOS_ID || mapped.some((s) => s?.kind === 'gancho' || s?.turn))
+        ? migrateSegmentedSegments(mapped)
+        : mapped
+    }
     const sh = findDespieceShape(contratoId, src?.shapeId || 'doble_gancho')
     return blankSegmentsForShape(sh)
   })
@@ -213,24 +221,26 @@ export function EsquemaDespiecePositionPopup({
     if (next) setActiveSeg(next)
   }
 
+  const renameSegmented = (s, i) => {
+    const isHook = s.kind === DESPIECE_SEG_KIND_GANCHO
+    return {
+      ...s,
+      name: isHook ? `Gancho ${i + 1}` : `Segmento ${i + 1}`,
+    }
+  }
+
   const addSegmentedSeg = () => {
     setSegments((prev) => {
       const next = [...(prev || []), blankSegmentedSegment(prev?.length || 0)]
       setActiveSeg(next[next.length - 1].id)
-      return next.map((s, i) => ({ ...s, name: s.name || `Segmento ${i + 1}` }))
+      return next.map(renameSegmented)
     })
   }
 
   const removeSegmentedSeg = (id) => {
     setSegments((prev) => {
       if ((prev || []).length <= 1) return prev
-      const next = prev.filter((s) => s.id !== id)
-      return next.map((s, i) => ({
-        ...s,
-        name: `Segmento ${i + 1}`,
-        angleDeg: i === 0 ? '' : (s.angleDeg || '90'),
-        turn: i === 0 ? 'right' : (s.turn || 'right'),
-      }))
+      return prev.filter((s) => s.id !== id).map(renameSegmented)
     })
   }
 
@@ -243,12 +253,7 @@ export function EsquemaDespiecePositionPopup({
       const tmp = list[i]
       list[i] = list[j]
       list[j] = tmp
-      return list.map((s, idx) => ({
-        ...s,
-        name: `Segmento ${idx + 1}`,
-        angleDeg: idx === 0 ? '' : (s.angleDeg || '90'),
-        turn: idx === 0 ? 'right' : (s.turn || 'right'),
-      }))
+      return list.map(renameSegmented)
     })
   }
 
@@ -648,59 +653,52 @@ export function EsquemaDespiecePositionPopup({
                       </div>
                     ) : null}
                   </div>
-                  {isSegmented && segIdx > 0 ? (
-                    <div style={{ display: 'grid', gap: 6, marginBottom: 8 }} data-testid={`despiece-seg-turn-${seg.id}`}>
-                      <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 700 }}>Giro respecto al anterior</div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                        {DESPIECE_TURN_PRESETS.map((deg) => (
-                          <button
-                            key={deg}
-                            type="button"
-                            onClick={() => updateSeg(seg.id, { angleDeg: String(deg) })}
-                            style={{
-                              padding: '4px 8px',
-                              borderRadius: 6,
-                              border: `1px solid ${String(seg.angleDeg) === String(deg) ? (t.primary || '#0f766e') : t.border}`,
-                              background: String(seg.angleDeg) === String(deg) ? 'rgba(15,118,110,0.12)' : '#fff',
-                              fontWeight: 700,
-                              fontSize: 'var(--cc-caption)',
-                              cursor: 'pointer',
-                            }}
-                            data-testid={`despiece-turn-preset-${deg}`}
-                          >
-                            {deg}°
-                          </button>
-                        ))}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                          <input
-                            value={seg.angleDeg ?? ''}
-                            onFocus={() => setActiveSeg(seg.id)}
-                            onChange={(e) => updateSeg(seg.id, { angleDeg: e.target.value })}
-                            placeholder="°"
-                            style={{ ...input, width: 64 }}
-                            inputMode="decimal"
-                            data-testid={`despiece-seg-angle-${seg.id}`}
-                          />
-                          <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>°</span>
-                        </div>
+                  {isSegmented ? (
+                    <div style={{ display: 'flex', gap: 10, marginBottom: 8 }} data-testid={`despiece-seg-kind-${seg.id}`}>
+                      <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
+                        <input
+                          type="radio"
+                          name={`kind-${seg.id}`}
+                          checked={(seg.kind || DESPIECE_SEG_KIND_RECTO) !== DESPIECE_SEG_KIND_GANCHO}
+                          onChange={() => updateSeg(seg.id, {
+                            kind: DESPIECE_SEG_KIND_RECTO,
+                            name: `Segmento ${segIdx + 1}`,
+                            angleDeg: segIdx === 0 ? '' : (seg.angleDeg ?? ''),
+                          })}
+                        />{' '}Recto
+                      </label>
+                      <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
+                        <input
+                          type="radio"
+                          name={`kind-${seg.id}`}
+                          checked={seg.kind === DESPIECE_SEG_KIND_GANCHO}
+                          onChange={() => updateSeg(seg.id, {
+                            kind: DESPIECE_SEG_KIND_GANCHO,
+                            name: `Gancho ${segIdx + 1}`,
+                          })}
+                        />{' '}Gancho
+                      </label>
+                    </div>
+                  ) : null}
+                  {isSegmented && needsAngleField(seg, segIdx) ? (
+                    <div style={{ display: 'grid', gap: 4, marginBottom: 8 }} data-testid={`despiece-seg-angle-wrap-${seg.id}`}>
+                      <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 700 }}>
+                        {seg.kind === DESPIECE_SEG_KIND_GANCHO ? 'Ángulo del gancho (°)' : 'Ángulo de giro (°)'}
                       </div>
-                      <div style={{ display: 'flex', gap: 10 }}>
-                        <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
-                          <input
-                            type="radio"
-                            name={`turn-${seg.id}`}
-                            checked={seg.turn !== 'left'}
-                            onChange={() => updateSeg(seg.id, { turn: 'right' })}
-                          />{' '}Derecha
-                        </label>
-                        <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
-                          <input
-                            type="radio"
-                            name={`turn-${seg.id}`}
-                            checked={seg.turn === 'left'}
-                            onChange={() => updateSeg(seg.id, { turn: 'left' })}
-                          />{' '}Izquierda
-                        </label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <input
+                          value={seg.angleDeg ?? ''}
+                          onFocus={() => setActiveSeg(seg.id)}
+                          onChange={(e) => updateSeg(seg.id, { angleDeg: e.target.value, turn: undefined })}
+                          placeholder="90 o −45"
+                          title="Ángulo en grados. Positivo = horario; negativo = antihorario. Decimales permitidos."
+                          data-cc-tooltip="Positivo = horario; negativo = antihorario. Decimales OK."
+                          data-cc-tooltip-variant="short"
+                          style={{ ...input, width: 120 }}
+                          inputMode="decimal"
+                          data-testid={`despiece-seg-angle-${seg.id}`}
+                        />
+                        <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>°</span>
                       </div>
                     </div>
                   ) : null}
