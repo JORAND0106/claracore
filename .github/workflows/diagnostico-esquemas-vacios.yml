@@ -37,11 +37,9 @@ jobs:
           set -euo pipefail
           ARGS=(--out "$RUNNER_TEMP/diagnostico_esquemas_vacios.json")
           NUM="${{ github.event.inputs.numero }}"
-          if [ -z "${NUM}" ] && [ "${{ github.event_name }}" = "push" ]; then
-            NUM=164
-          fi
           if [ -n "${NUM}" ]; then ARGS+=(--numero "$NUM"); fi
           REST="${{ github.event.inputs.restaurar }}"
+          # En push: diagnostica TODOS y restaura los que estén vacíos/peores.
           if [ "${REST}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
             ARGS+=(--restaurar)
           fi

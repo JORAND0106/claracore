@@ -125,7 +125,13 @@ def diagnose(sb, *, numero: Optional[int] = None) -> dict:
                 "nombre": v.get("nombre"),
                 "created_at": v.get("created_at"),
                 "url": v.get("url"),
-                **st,
+                "has": st["has"],
+                "objects": st["objects"],
+                "solids": st["solids"],
+                "calcs": st["calcs"],
+                "empty": st["empty"],
+                "scene_version": st.get("version"),
+                "title": st.get("title"),
                 "score": sc,
             })
             if sc > best_score:
@@ -153,11 +159,22 @@ def diagnose(sb, *, numero: Optional[int] = None) -> dict:
             "needs_restore": needs,
         })
 
+    empty_versions = []
+    for r in out_rows:
+        for v in r.get("versions") or []:
+            if v.get("empty") and (v.get("version") is not None):
+                empty_versions.append({
+                    "numero": r.get("numero"),
+                    "esquema_id": r.get("esquema_id"),
+                    "version": v.get("version"),
+                    "created_at": v.get("created_at"),
+                })
     return {
         "ok": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "count": len(out_rows),
         "needs_restore": [r for r in out_rows if r["needs_restore"]],
+        "empty_versions": empty_versions,
         "rows": out_rows,
     }
 
