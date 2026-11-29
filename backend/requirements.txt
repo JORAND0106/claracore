@@ -17,6 +17,8 @@ xhtml2pdf
 qrcode[pil]>=7.4
 pypdf>=4.0
 python-docx>=1.1.0
+# Preferir wheel de lxml (xhtml2pdf/docx); evita fallo de build en CI sin libs.
+lxml>=5.0.0
 anthropic>=0.25.0
 pdf2image>=1.16.0
 pymupdf>=1.24.0
