@@ -1,0 +1,120 @@
+# Regenera PNG de memoria del Esquema #235 (Cabezal de Descole) y del muro
+# de preliminares girado, con medidas en ejes propios (C-OUT-03).
+name: Regen PNG memoria ejes sólido
+
+on:
+  push:
+    branches:
+      - cursor/regen-memoria-ejes-235-4315
+      - cursor/esquema-memoria-ejes-solido-4315
+    paths:
+      - "frontend/src/components/esquema/**"
+      - "backend/scripts/regenerar_png_memoria_ejes_solido.py"
+      - ".github/workflows/regen-png-memoria-ejes-solido.yml"
+  workflow_dispatch:
+
+jobs:
+  regen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Python deps
+        run: |
+          python -m pip install -q azure-identity azure-mgmt-web azure-storage-blob
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxml2-dev libxslt1-dev
+          python -m pip install -q -r backend/requirements.txt
+      - name: Install Node deps (canvas)
+        working-directory: ./frontend
+        run: |
+          npm ci --ignore-scripts 2>/dev/null || npm install --ignore-scripts
+          npm install --no-save canvas
+      - name: Fetch scenes + compose PNGs
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          OUT: ${{ runner.temp }}/regen-ejes
+        working-directory: ./backend
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          if [ -z "${AZURE_CREDENTIALS}" ]; then echo "AZURE_CREDENTIALS ausente"; exit 1; fi
+          PYTHONPATH=. python3 scripts/regenerar_png_memoria_ejes_solido.py --fetch-only
+          cd ../frontend
+          node --input-type=module <<'EOF'
+          import { createRequire } from 'module'
+          import { readFileSync, writeFileSync, existsSync } from 'fs'
+          import { freezeCalcSnapshot, describeSolidForMemoria, formulaMatchesRowVolume } from './src/components/esquema/esquema3dCalc.js'
+          import { drawSolid3d, solidVolumeM3, round2 } from './src/components/esquema/esquema3dSolids.js'
+          import { memoriaDisplayRows } from './src/components/esquema/esquema3dCalcExport.js'
+          const require = createRequire(import.meta.url)
+          const { createCanvas, Image } = require('canvas')
+          globalThis.document = { createElement(tag) { return tag === 'canvas' ? createCanvas(10, 10) : { style: {} } } }
+          globalThis.Image = Image
+          const { composeEsquemaExport } = await import('./src/components/esquema/esquemaExport.js')
+          const out = process.env.OUT
+
+          async function composeScene(scenePath, pngName, title) {
+            const scene = JSON.parse(readFileSync(scenePath, 'utf8'))
+            const solids = (scene.solids3d || []).filter((s) => s?.type === 'solid3d')
+            const snaps = (scene.volumeCalcs || []).map((c) => freezeCalcSnapshot(c, solids))
+            const rows = snaps.flatMap((s) => memoriaDisplayRows(s))
+            const summary = rows.map((r) => ({
+              nombre: r.nombre,
+              dims: r.detail?.dimensiones,
+              formula: r.detail?.formula,
+              V: round2(r.volumeM3),
+              match: r.isNetRow || !r.detail?.formula
+                || formulaMatchesRowVolume(r.detail.formula, r.volumeM3),
+            }))
+            writeFileSync(`${out}/${pngName}.meta.json`, JSON.stringify({ title, rows: summary }, null, 2))
+            for (const s of solids) {
+              const d = describeSolidForMemoria(s)
+              if (d?.dimensiones && /0,3[0-9]/.test(String(d.dimensiones)) && /e 0,3/.test(String(d.dimensiones))) {
+                console.error('AABB thickness still present', d.dimensiones)
+                process.exit(3)
+              }
+            }
+            const result = await composeEsquemaExport({
+              title: title || scene.title || scene.nombre || 'Esquema',
+              objects: scene.objects || [],
+              nodes: [],
+              drawObject: () => {},
+              solids3d: solids,
+              drawSolid: drawSolid3d,
+              calcSnapshots: snaps,
+              returnMeta: true,
+            })
+            writeFileSync(`${out}/${pngName}.png`, Buffer.from(result.dataUrl.split(',')[1], 'base64'))
+            console.log('PNG', pngName, result.meta.width, 'x', result.meta.height, 'rows', summary.length)
+            return summary
+          }
+
+          if (!existsSync(`${out}/scene_235.json`)) {
+            console.error('scene_235.json missing')
+            process.exit(2)
+          }
+          await composeScene(`${out}/scene_235.json`, 'memoria_esquema_235', 'Cabezal de Descole')
+          if (existsSync(`${out}/scene_preliminares.json`)) {
+            await composeScene(`${out}/scene_preliminares.json`, 'memoria_preliminares', 'Preliminares')
+          }
+          EOF
+      - name: Upload PNGs to production + update registros
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          OUT: ${{ runner.temp }}/regen-ejes
+        working-directory: ./backend
+        run: |
+          PYTHONPATH=. python3 scripts/regenerar_png_memoria_ejes_solido.py --upload
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regen-memoria-ejes-${{ github.run_id }}
+          path: ${{ runner.temp }}/regen-ejes/
+          if-no-files-found: warn
