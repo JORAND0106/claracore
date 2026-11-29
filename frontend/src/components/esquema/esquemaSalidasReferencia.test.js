@@ -40,6 +40,7 @@ describe('esquemaSalidasReferencia · catálogo aprobado', () => {
     assert.ok(ids.includes('memoria-volúmenes'))
     assert.ok(ids.includes('cuadro-despiece'))
     assert.ok(ids.includes('tabla-coordenadas'))
+    assert.ok(ids.includes('esquema-corte-cara-limpia'))
   })
 
   it('fixture poceta: desglose 1 / 1.1…1.4 y total 2,27', () => {

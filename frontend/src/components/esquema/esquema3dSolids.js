@@ -731,15 +731,17 @@ export function translateSolid3d(solid, { dx = 0, dy = 0, dzCota = 0 } = {}) {
   const ddy = Number(dy) || 0
   const ddz = Number(dzCota) || 0
   if (!ddx && !ddy && !ddz) return solid
-  const loftDraw = solid.loftDraw
-    ? {
-      ...solid.loftDraw,
-      z0: (Number(solid.loftDraw.z0) || 0) + ddz,
-      z1: (Number(solid.loftDraw.z1) || 0) + ddz,
-      ringBase: (solid.loftDraw.ringBase || []).map((p) => ({ x: p.x + ddx, y: p.y + ddy })),
-      ringTop: (solid.loftDraw.ringTop || []).map((p) => ({ x: p.x + ddx, y: p.y + ddy })),
-    }
-    : solid.loftDraw
+  const shiftLoftSeg = (seg) => (seg ? {
+    ...seg,
+    z0: (Number(seg.z0) || 0) + ddz,
+    z1: (Number(seg.z1) || 0) + ddz,
+    ringBase: (seg.ringBase || []).map((p) => ({ x: p.x + ddx, y: p.y + ddy })),
+    ringTop: (seg.ringTop || []).map((p) => ({ x: p.x + ddx, y: p.y + ddy })),
+  } : seg)
+  const loftDraw = solid.loftDraw ? shiftLoftSeg(solid.loftDraw) : solid.loftDraw
+  const cutDraw = solid.cutDraw?.segments?.length
+    ? { ...solid.cutDraw, segments: solid.cutDraw.segments.map(shiftLoftSeg) }
+    : solid.cutDraw
   const profileDraw = solid.profileDraw
     ? translateProfileDraw(solid.profileDraw, { dx: ddx, dy: ddy, dzCota: ddz })
     : solid.profileDraw
@@ -751,6 +753,7 @@ export function translateSolid3d(solid, { dx = 0, dy = 0, dzCota = 0 } = {}) {
     volumeM3: solid.volumeM3,
     volumeLocked: !!solid.volumeLocked,
     loftDraw,
+    cutDraw,
     profileDraw,
     curveHoles,
     cells: (solid.cells || []).map((cell) => ({
@@ -1938,7 +1941,187 @@ export function cutLineEndpointsFromEntity(obj) {
   return null
 }
 
-function solidsFromSplitCells(solid, leftCells, rightCells, exactVolumes = null) {
+function ringsAlmostEqual(a, b, eps = 1e-6) {
+  if (!a || !b || a.length < 3 || b.length < 3) return false
+  if (a.length !== b.length) {
+    // Comparar por bbox + área (prismas con distinto muestreo).
+    const aa = Math.abs(ringAreaM2(a))
+    const ab = Math.abs(ringAreaM2(b))
+    if (Math.abs(aa - ab) > eps * (aa + ab + 1)) return false
+  }
+  let minXa = Infinity
+  let minYa = Infinity
+  let maxXa = -Infinity
+  let maxYa = -Infinity
+  let minXb = Infinity
+  let minYb = Infinity
+  let maxXb = -Infinity
+  let maxYb = -Infinity
+  for (const p of a) {
+    minXa = Math.min(minXa, p.x); minYa = Math.min(minYa, p.y)
+    maxXa = Math.max(maxXa, p.x); maxYa = Math.max(maxYa, p.y)
+  }
+  for (const p of b) {
+    minXb = Math.min(minXb, p.x); minYb = Math.min(minYb, p.y)
+    maxXb = Math.max(maxXb, p.x); maxYb = Math.max(maxYb, p.y)
+  }
+  return Math.abs(minXa - minXb) < eps
+    && Math.abs(minYa - minYb) < eps
+    && Math.abs(maxXa - maxXb) < eps
+    && Math.abs(maxYa - maxYb) < eps
+}
+
+function isPrismSeg(s, eps = 1e-6) {
+  return !!(s?.ringBase && s?.ringTop && ringsAlmostEqual(s.ringBase, s.ringTop, eps))
+}
+
+/**
+ * Fusiona segmentos de dibujo de corte: evita que las losas Z internas
+ * (hit-test) reaparezcan como abanico al encadenar cortes.
+ * Queda prisma(s) + a lo sumo un loft por tramo continuo.
+ */
+function coalesceKnifeDrawSegs(segments) {
+  const raw = (segments || []).filter((s) => (
+    s?.ringBase?.length >= 3 && s?.ringTop?.length >= 3
+    && Number.isFinite(Number(s.z0)) && Number.isFinite(Number(s.z1))
+    && Math.abs(Number(s.z1) - Number(s.z0)) > 1e-12
+  ))
+  if (raw.length <= 1) return raw
+  const sorted = [...raw].sort((a, b) => Number(a.z0) - Number(b.z0) || Number(a.z1) - Number(b.z1))
+  const out = []
+  for (const s of sorted) {
+    const cur = {
+      ringBase: s.ringBase.map((p) => ({ ...p })),
+      ringTop: s.ringTop.map((p) => ({ ...p })),
+      z0: Number(s.z0),
+      z1: Number(s.z1),
+    }
+    const last = out[out.length - 1]
+    if (!last) {
+      out.push(cur)
+      continue
+    }
+    const gap = Math.abs(last.z1 - cur.z0)
+    if (gap > 1e-6) {
+      out.push(cur)
+      continue
+    }
+    const lastPrism = isPrismSeg(last)
+    const curPrism = isPrismSeg(cur)
+    if (lastPrism && curPrism && ringsAlmostEqual(last.ringBase, cur.ringBase)) {
+      last.z1 = Math.max(last.z1, cur.z1)
+      continue
+    }
+    if (!lastPrism && !curPrism) {
+      // Tapers consecutivos (bandas): un solo loft base→tapa final.
+      last.ringTop = cur.ringTop.map((p) => ({ ...p }))
+      last.z1 = Math.max(last.z1, cur.z1)
+      continue
+    }
+    out.push(cur)
+  }
+  return out
+}
+
+function attachCutDraw(solid, segments) {
+  const segs = coalesceKnifeDrawSegs(segments)
+  if (!segs.length) return solid
+  if (segs.length === 1) {
+    solid.loftDraw = {
+      ringBase: segs[0].ringBase,
+      ringTop: segs[0].ringTop,
+      z0: segs[0].z0,
+      z1: segs[0].z1,
+      curved: false,
+      knifeCut: true,
+    }
+    delete solid.cutDraw
+  } else {
+    solid.cutDraw = {
+      segments: segs.map((s) => ({
+        ringBase: s.ringBase,
+        ringTop: s.ringTop,
+        z0: s.z0,
+        z1: s.z1,
+        curved: false,
+        knifeCut: true,
+      })),
+    }
+    delete solid.loftDraw
+  }
+  return solid
+}
+
+/** Segmentos loft/cutDraw usados para pintar (sin recorrer celdas teseladas). */
+export function knifeLoftSegments(solid) {
+  if (solid?.cutDraw?.segments?.length) return solid.cutDraw.segments
+  if (solid?.loftDraw?.ringBase?.length && solid?.loftDraw?.ringTop?.length) {
+    return [solid.loftDraw]
+  }
+  return null
+}
+
+/** true en vértices con cambio de dirección (esquinas reales del anillo). */
+function ringCornerFlags(ring, edgeCount, eps = 1e-9) {
+  const n = edgeCount || (ring || []).length
+  const flags = new Array(n).fill(true)
+  if (!ring || n < 3) return flags
+  for (let i = 0; i < n; i += 1) {
+    const prev = ring[(i - 1 + n) % n]
+    const cur = ring[i]
+    const next = ring[(i + 1) % n]
+    if (!prev || !cur || !next) continue
+    const ax = cur.x - prev.x
+    const ay = cur.y - prev.y
+    const bx = next.x - cur.x
+    const by = next.y - cur.y
+    const cross = ax * by - ay * bx
+    const scale = Math.hypot(ax, ay) + Math.hypot(bx, by) + eps
+    flags[i] = Math.abs(cross) > eps * scale
+  }
+  return flags
+}
+
+/**
+ * Estadística de aristas de dibujo de un sólido cortado (sin canvas).
+ * Verifica cara de corte limpia: pocos verticales, sin abanico de bandas Z.
+ */
+export function solidKnifeCutDrawStats(solid) {
+  const segs = knifeLoftSegments(solid) || []
+  let verticalEdges = 0
+  let ringEdges = 0
+  let maxRingVerts = 0
+  let knifeSegs = 0
+  for (const seg of segs) {
+    if (!seg?.ringBase?.length || !seg?.ringTop?.length) continue
+    if (seg.knifeCut) knifeSegs += 1
+    const n = Math.min(seg.ringBase.length, seg.ringTop.length)
+    maxRingVerts = Math.max(maxRingVerts, n)
+    ringEdges += n * 2
+    if (seg.curved) continue
+    if (seg.knifeCut) {
+      const cb = ringCornerFlags(seg.ringBase, n)
+      const ct = ringCornerFlags(seg.ringTop, n)
+      for (let i = 0; i < n; i += 1) {
+        if (cb[i] || ct[i]) verticalEdges += 1
+      }
+    } else {
+      verticalEdges += n
+    }
+  }
+  return {
+    hasKnifeDraw: knifeSegs > 0 || segs.some((s) => s?.knifeCut),
+    segmentCount: segs.length,
+    knifeSegs,
+    verticalEdges,
+    ringEdges,
+    maxRingVerts,
+    /** Abanico típico: ≥32 losas × ≥4 verticales. Umbral de cara limpia. */
+    cleanCutFace: segs.length > 0 && verticalEdges < 48 && maxRingVerts < 48,
+  }
+}
+
+function solidsFromSplitCells(solid, leftCells, rightCells, exactVolumes = null, leftSegs = null, rightSegs = null) {
   if (!leftCells.length || !rightCells.length) {
     return { ok: false, error: CUT_SOLID_MSG.noThrough }
   }
@@ -1948,7 +2131,7 @@ function solidsFromSplitCells(solid, leftCells, rightCells, exactVolumes = null)
     color: solid.color,
     extrudeAxis: solid.extrudeAxis || 'z',
     viewPlane: solid.viewPlane || 'top',
-    cells: leftCells,
+    cells: coalesceStackedCells(leftCells),
   }
   const s2 = {
     type: 'solid3d',
@@ -1956,8 +2139,10 @@ function solidsFromSplitCells(solid, leftCells, rightCells, exactVolumes = null)
     color: solid.color,
     extrudeAxis: solid.extrudeAxis || 'z',
     viewPlane: solid.viewPlane || 'top',
-    cells: rightCells,
+    cells: coalesceStackedCells(rightCells),
   }
+  attachCutDraw(s1, leftSegs)
+  attachCutDraw(s2, rightSegs)
   const vOrig = solidVolumeM3(solid)
   if (
     exactVolumes
@@ -2210,7 +2395,98 @@ function clipRingByAlongOrEdge(cell, alongCut, viewId, sign) {
   return edgeRingAtAlong(cell, alongCut, viewId)
 }
 
-/** Losa entre dos anillos (cuña/esquina): bandas intermedias → volumen de prisma triangular. */
+/** Quita vértices colineales / duplicados (evita abanico en la cara de corte). */
+function simplifyRingXY(ring, eps = 1e-9) {
+  const src = (ring || []).filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+  if (src.length < 3) return src.length ? src.map((p) => ({ ...p })) : null
+  const out = []
+  const n = src.length
+  for (let i = 0; i < n; i += 1) {
+    const prev = src[(i - 1 + n) % n]
+    const cur = src[i]
+    const next = src[(i + 1) % n]
+    const ax = cur.x - prev.x
+    const ay = cur.y - prev.y
+    const bx = next.x - cur.x
+    const by = next.y - cur.y
+    if (Math.hypot(ax, ay) < eps) continue
+    if (Math.abs(ax * by - ay * bx) < eps * (Math.hypot(ax, ay) + Math.hypot(bx, by) + eps)) continue
+    out.push({ x: cur.x, y: cur.y })
+  }
+  return out.length >= 3 ? out : src.map((p) => ({ x: p.x, y: p.y }))
+}
+
+/** Remuestrea un anillo a N vértices (correspondencia base↔tapa; solo geom. de celdas). */
+function resampleRingN(ring, count) {
+  const src = ring || []
+  if (src.length < 3 || count < 3) return null
+  const out = []
+  for (let i = 0; i < count; i += 1) {
+    const t = i / count
+    const f = t * src.length
+    const i0 = Math.floor(f) % src.length
+    const i1 = (i0 + 1) % src.length
+    const u = f - Math.floor(f)
+    out.push({
+      x: src[i0].x + (src[i1].x - src[i0].x) * u,
+      y: src[i0].y + (src[i1].y - src[i0].y) * u,
+    })
+  }
+  return out
+}
+
+function rotateRingBestMatch(ring, target) {
+  const a = ring || []
+  const b = target || []
+  if (a.length < 3 || b.length < 3 || a.length !== b.length) return a.map((p) => ({ ...p }))
+  let best = 0
+  let bestScore = Infinity
+  for (let rot = 0; rot < a.length; rot += 1) {
+    let score = 0
+    for (let i = 0; i < a.length; i += 1) {
+      const p = a[(i + rot) % a.length]
+      const q = b[i]
+      score += (p.x - q.x) ** 2 + (p.y - q.y) ** 2
+    }
+    if (score < bestScore) {
+      bestScore = score
+      best = rot
+    }
+  }
+  return a.map((_, i) => {
+    const p = a[(i + best) % a.length]
+    return { x: p.x, y: p.y }
+  })
+}
+
+/**
+ * Alinea anillos base/tapa para loft de corte tipo cuchillo.
+ * Conserva esquinas reales (sin remuestreo denso → sin abanico).
+ */
+function alignCutRings(ringA, ringB) {
+  const a0 = simplifyRingXY(ringA)
+  const b0 = simplifyRingXY(ringB)
+  if (!a0 && !b0) return null
+  if (!a0) {
+    return { ringBase: b0.map((p) => ({ ...p })), ringTop: b0.map((p) => ({ ...p })) }
+  }
+  if (!b0) {
+    return { ringBase: a0.map((p) => ({ ...p })), ringTop: a0.map((p) => ({ ...p })) }
+  }
+  if (a0.length === b0.length) {
+    return { ringBase: rotateRingBestMatch(a0, b0), ringTop: b0.map((p) => ({ ...p })) }
+  }
+  // Longitudes distintas (cuña→filo): remuestrear al máximo nativo, luego rotar.
+  const n = Math.max(a0.length, b0.length)
+  const ra = resampleRingN(a0, n)
+  const rb = resampleRingN(b0, n)
+  if (!ra || !rb) return null
+  return { ringBase: rotateRingBestMatch(ra, rb), ringTop: rb }
+}
+
+/**
+ * Losas Z solo para hit-test / booleanos. El dibujo usa cutDraw/loftDraw (sin abanico).
+ */
 function loftBandCells(ringA, ringB, z0, z1, bands = 32) {
   const cells = []
   if ((!ringA || ringA.length < 3) && (!ringB || ringB.length < 3)) return cells
@@ -2220,23 +2496,9 @@ function loftBandCells(ringA, ringB, z0, z1, bands = 32) {
   const a = ringA && ringA.length >= 3 ? ringA : ringB
   const b = ringB && ringB.length >= 3 ? ringB : ringA
   const n = Math.max(a.length, b.length, 4)
-  const sample = (ring, count) => {
-    const out = []
-    for (let i = 0; i < count; i += 1) {
-      const t = i / count
-      const f = t * ring.length
-      const i0 = Math.floor(f) % ring.length
-      const i1 = (i0 + 1) % ring.length
-      const u = f - Math.floor(f)
-      out.push({
-        x: ring[i0].x + (ring[i1].x - ring[i0].x) * u,
-        y: ring[i0].y + (ring[i1].y - ring[i0].y) * u,
-      })
-    }
-    return out
-  }
-  const ra = sample(a, n)
-  const rb = sample(b, n)
+  const ra = resampleRingN(a, n)
+  const rb = resampleRingN(b, n)
+  if (!ra || !rb) return cells
   for (let i = 0; i < bands; i += 1) {
     const t0 = i / bands
     const t1 = (i + 1) / bands
@@ -2254,13 +2516,48 @@ function loftBandCells(ringA, ringB, z0, z1, bands = 32) {
 }
 
 /**
- * Corte diagonal / en esquina en alzado.
- * Fuera del tramo Z de la línea: bloque entero a un lado.
- * En el tramo: loft entre anillos clipados (forma real, no escalera en todo el sólido).
+ * Celdas de trabajo para Cortar: si el sólido ya tiene cutDraw/loftDraw
+ * tipo cuchillo, usar esos segmentos (pocos) en lugar de las losas Z densas.
+ */
+function cellsForKnifeCut(solid) {
+  const knifeOnly = (knifeLoftSegments(solid) || []).filter((s) => s?.knifeCut)
+  const segs = coalesceKnifeDrawSegs(knifeOnly)
+  if (!segs.length) return solid.cells || []
+  return segs.map((s) => ({
+    ring: (s.ringBase || []).map((p) => ({ ...p })),
+    ringLoftTop: (s.ringTop || []).map((p) => ({ ...p })),
+    holes: [],
+    z0: Number(s.z0),
+    z1: Number(s.z1),
+  }))
+}
+
+function cellRingAtZ(cell, z) {
+  const lo = Math.min(Number(cell.z0) || 0, Number(cell.z1) || 0)
+  const hi = Math.max(Number(cell.z0) || 0, Number(cell.z1) || 0)
+  const top = cell.ringLoftTop
+  if (!top || !cell.ring || ringsAlmostEqual(cell.ring, top)) {
+    return (cell.ring || []).map((p) => ({ ...p }))
+  }
+  const t = hi > lo + 1e-12 ? (z - lo) / (hi - lo) : 0
+  const aligned = alignCutRings(cell.ring, top)
+  if (!aligned) return (cell.ring || []).map((p) => ({ ...p }))
+  return aligned.ringBase.map((p, i) => ({
+    x: p.x + (aligned.ringTop[i].x - p.x) * t,
+    y: p.y + (aligned.ringTop[i].y - p.y) * t,
+  }))
+}
+
+/**
+ * Corte diagonal / en esquina en alzado — plano tipo cuchillo.
+ * Fuera del tramo Z: prisma entero. En el tramo: un solo segmento loft (cara plana),
+ * dibujado vía cutDraw/loftDraw; celdas en bandas solo para geom. interna.
  */
 function sliceSolidDiagonalElevation(solid, a, b, viewId) {
   const leftCells = []
   const rightCells = []
+  const leftSegs = []
+  const rightSegs = []
   const dy = b.y - a.y
   const alongAtCy = (cy) => {
     if (Math.abs(dy) < 1e-12) return a.x
@@ -2272,7 +2569,8 @@ function sliceSolidDiagonalElevation(solid, a, b, viewId) {
   const zLineLo = Math.min(worldZToCota(a.y, 0), worldZToCota(b.y, 0))
   const zLineHi = Math.max(worldZToCota(a.y, 0), worldZToCota(b.y, 0))
 
-  for (const cell of solid.cells || []) {
+  const workCells = cellsForKnifeCut(solid)
+  for (const cell of workCells) {
     const lo = Math.min(Number(cell.z0) || 0, Number(cell.z1) || 0)
     const hi = Math.max(Number(cell.z0) || 0, Number(cell.z1) || 0)
     if (!(hi > lo + 1e-12)) continue
@@ -2283,28 +2581,54 @@ function sliceSolidDiagonalElevation(solid, a, b, viewId) {
     const pushWhole = (z0, z1) => {
       if (!(z1 > z0 + 1e-12)) return
       const along = alongAtZ((z0 + z1) / 2)
-      // Mismo criterio que clipCellByAlong(sign ±1): qué lado conserva el anillo.
-      const keepL = clipRingByAlong(cell, along, viewId, 1)
-      const slab = cloneCellSlice(cell, z0, z1)
-      if (keepL && Math.abs(ringAreaM2(keepL)) > 1e-10) leftCells.push(slab)
-      else rightCells.push(slab)
+      const ringAt = cellRingAtZ(cell, (z0 + z1) / 2)
+      const probe = { ring: ringAt, holes: cell.holes || [], z0: 0, z1: 1 }
+      const keepL = clipRingByAlong(probe, along, viewId, 1)
+      const slab = {
+        ring: ringAt.map((p) => ({ ...p })),
+        holes: (cell.holes || []).map((h) => h.map((p) => ({ ...p }))),
+        z0,
+        z1,
+      }
+      const ring = simplifyRingXY(ringAt) || ringAt.map((p) => ({ ...p }))
+      const seg = { ringBase: ring, ringTop: ring.map((p) => ({ ...p })), z0, z1 }
+      if (keepL && Math.abs(ringAreaM2(keepL)) > 1e-10) {
+        leftCells.push(slab)
+        leftSegs.push(seg)
+      } else {
+        rightCells.push(slab)
+        rightSegs.push({
+          ringBase: ring.map((p) => ({ ...p })),
+          ringTop: ring.map((p) => ({ ...p })),
+          z0,
+          z1,
+        })
+      }
     }
 
-    // Bajo el tramo de la línea de corte.
     if (z1c > lo + 1e-9) pushWhole(lo, z1c)
-    // Sobre el tramo.
     if (hi > z2c + 1e-9) pushWhole(z2c, hi)
 
-    // Tramo del corte (esquina / diagonal): loft entre anillos (o filo).
+    // Tramo del corte: un segmento loft = una cara de corte plana (sin bandas en dibujo).
     if (z2c > z1c + 1e-9) {
       const along1 = alongAtZ(z1c)
       const along2 = alongAtZ(z2c)
-      const ringL1 = clipRingByAlongOrEdge(cell, along1, viewId, 1)
-      const ringL2 = clipRingByAlongOrEdge(cell, along2, viewId, 1)
-      const ringR1 = clipRingByAlongOrEdge(cell, along1, viewId, -1)
-      const ringR2 = clipRingByAlongOrEdge(cell, along2, viewId, -1)
-      leftCells.push(...loftBandCells(ringL1, ringL2, z1c, z2c))
-      rightCells.push(...loftBandCells(ringR1, ringR2, z1c, z2c))
+      const probe1 = { ring: cellRingAtZ(cell, z1c), holes: cell.holes || [], z0: 0, z1: 1 }
+      const probe2 = { ring: cellRingAtZ(cell, z2c), holes: cell.holes || [], z0: 0, z1: 1 }
+      const ringL1 = clipRingByAlongOrEdge(probe1, along1, viewId, 1)
+      const ringL2 = clipRingByAlongOrEdge(probe2, along2, viewId, 1)
+      const ringR1 = clipRingByAlongOrEdge(probe1, along1, viewId, -1)
+      const ringR2 = clipRingByAlongOrEdge(probe2, along2, viewId, -1)
+      const alignedL = alignCutRings(ringL1, ringL2)
+      const alignedR = alignCutRings(ringR1, ringR2)
+      if (alignedL) {
+        leftSegs.push({ ...alignedL, z0: z1c, z1: z2c })
+        leftCells.push(...loftBandCells(ringL1, ringL2, z1c, z2c))
+      }
+      if (alignedR) {
+        rightSegs.push({ ...alignedR, z0: z1c, z1: z2c })
+        rightCells.push(...loftBandCells(ringR1, ringR2, z1c, z2c))
+      }
     }
   }
   if (!leftCells.length || !rightCells.length) {
@@ -2312,12 +2636,18 @@ function sliceSolidDiagonalElevation(solid, a, b, viewId) {
   }
   const vOrig = solidVolumeM3(solid)
   const vL = integrateElevationSideVolume(solid, alongAtZ, viewId, 1)
-  const vR = Math.max(0, vOrig - vL)
-  // Si la integración del otro lado es más estable numéricamente, usar el menor residual.
   const vR2 = integrateElevationSideVolume(solid, alongAtZ, viewId, -1)
-  const vL2 = Math.max(0, vOrig - vR2)
-  const useL = Math.abs((vL + vR) - vOrig) <= Math.abs((vL2 + vR2) - vOrig) ? vL : vL2
-  return solidsFromSplitCells(solid, leftCells, rightCells, [useL, vOrig - useL])
+  const useL = Math.abs(vL + (vOrig - vL) - vOrig) <= Math.abs((vOrig - vR2) + vR2 - vOrig)
+    ? vL
+    : (vOrig - vR2)
+  return solidsFromSplitCells(
+    solid,
+    leftCells,
+    rightCells,
+    [useL, vOrig - useL],
+    leftSegs,
+    rightSegs,
+  )
 }
 
 /**
@@ -2928,38 +3258,39 @@ export function drawSolid3d(ctx, solid, {
   if (flatTop || flatBottom) {
     const planeTone = flatTop ? FACE_TONE_FACTOR.top : FACE_TONE_FACTOR.bottom
     const fill = solidFaceFillStyle(ctx, solid, planeTone, fillAlpha, { baseColor: base, texturesEnabled })
-    // Solevado: dibujar solo anillos base y tapa (no bandas internas).
-    const loftFlat = solid.loftDraw
-    const ringsToDraw = loftFlat?.ringBase?.length
-      ? [
-        flatTop ? (loftFlat.ringTop || loftFlat.ringBase) : loftFlat.ringBase,
-        flatTop ? loftFlat.ringBase : (loftFlat.ringTop || loftFlat.ringBase),
-      ].filter((r, i, arr) => r && (i === 0 || r !== arr[0]))
-      : null
-    if (ringsToDraw) {
-      const zPlane = flatTop
-        ? Math.max(Number(loftFlat.z0) || 0, Number(loftFlat.z1) || 0)
-        : Math.min(Number(loftFlat.z0) || 0, Number(loftFlat.z1) || 0)
-      for (const worldRing of ringsToDraw) {
-        const ring = worldRing.map((p) => projectPt(p, zPlane, viewId, cotaRefM, orbit))
-        if (doFills) {
-          pathRing(ctx, ring)
-          ctx.fillStyle = fill
-          ctx.fill()
-        }
-        if (doEdgesVis) {
-          if (glowColor && lwGlow) {
+    // Solevado / corte cuchillo: anillos base/tapa (no bandas internas).
+    const loftSegsFlat = knifeLoftSegments(solid)
+    if (loftSegsFlat?.length) {
+      for (const loftFlat of loftSegsFlat) {
+        if (!loftFlat?.ringBase?.length) continue
+        const ringsToDraw = [
+          flatTop ? (loftFlat.ringTop || loftFlat.ringBase) : loftFlat.ringBase,
+          flatTop ? loftFlat.ringBase : (loftFlat.ringTop || loftFlat.ringBase),
+        ].filter((r, i, arr) => r && (i === 0 || r !== arr[0]))
+        const zPlane = flatTop
+          ? Math.max(Number(loftFlat.z0) || 0, Number(loftFlat.z1) || 0)
+          : Math.min(Number(loftFlat.z0) || 0, Number(loftFlat.z1) || 0)
+        for (const worldRing of ringsToDraw) {
+          const ring = worldRing.map((p) => projectPt(p, zPlane, viewId, cotaRefM, orbit))
+          if (doFills) {
             pathRing(ctx, ring)
-            ctx.strokeStyle = glowColor
-            ctx.lineWidth = lwGlow
+            ctx.fillStyle = fill
+            ctx.fill()
+          }
+          if (doEdgesVis) {
+            if (glowColor && lwGlow) {
+              pathRing(ctx, ring)
+              ctx.strokeStyle = glowColor
+              ctx.lineWidth = lwGlow
+              ctx.setLineDash([])
+              ctx.stroke()
+            }
+            pathRing(ctx, ring)
+            ctx.strokeStyle = strokeVis
+            ctx.lineWidth = lwVis
             ctx.setLineDash([])
             ctx.stroke()
           }
-          pathRing(ctx, ring)
-          ctx.strokeStyle = strokeVis
-          ctx.lineWidth = lwVis
-          ctx.setLineDash([])
-          ctx.stroke()
         }
       }
       ctx.setLineDash([])
@@ -3016,15 +3347,9 @@ export function drawSolid3d(ctx, solid, {
   const edgeMap = new Map()
   const smoothHoleRings = smoothHolesForDraw(solid, viewId, cotaRefM, orbit)
 
-  // Solevado: dibujar un solo prisma base→tapa (sin trama de bandas Z).
-  const loftDraw = solid.loftDraw
-  if (loftDraw?.ringBase?.length && loftDraw?.ringTop?.length) {
-    const zBottom = Math.min(Number(loftDraw.z0) || 0, Number(loftDraw.z1) || 0)
-    const zTop = Math.max(Number(loftDraw.z0) || 0, Number(loftDraw.z1) || 0)
-    const ringBot = loftDraw.ringBase.map((p) => projectPt(p, zBottom, viewId, cotaRefM, orbit))
-    const ringTop = loftDraw.ringTop.map((p) => projectPt(p, zTop, viewId, cotaRefM, orbit))
-    const skipVert = !!loftDraw.curved
-    // Reutilizar el bucle de aristas más abajo vía emit local.
+  // Solevado / corte tipo cuchillo: prisma(s) base→tapa sin trama de bandas Z.
+  const loftSegments = knifeLoftSegments(solid)
+  if (loftSegments?.length) {
     const addEdgeLoft = (pa, pb, front) => {
       const k = edgeKey(pa, pb)
       let e = edgeMap.get(k)
@@ -3035,50 +3360,67 @@ export function drawSolid3d(ctx, solid, {
       if (front) e.frontVotes += 1
       else e.backVotes += 1
     }
-    const n = ringBot.length
-    const lastDup = n > 1
-      && Math.hypot(ringBot[0].x - ringBot[n - 1].x, ringBot[0].y - ringBot[n - 1].y) < 1e-6
-    const edgeCount = lastDup ? n - 1 : n
-    const wr = loftDraw.ringBase
-    for (let i = 0; i < edgeCount; i += 1) {
-      const j = (i + 1) % edgeCount
-      if (!ringBot[i] || !ringTop[i] || !ringBot[j] || !ringTop[j]) continue
-      const pts = [ringBot[i], ringBot[j], ringTop[j], ringTop[i]]
-      const depth = pts.reduce((s, q) => s + (q.depth || 0), 0) / 4
-      const front = signedProjectedArea(pts) < 0
-      let tone = FACE_TONE_FACTOR.front
-      if (wr[i] && wr[j]) {
-        const ax = wr[j].x - wr[i].x
-        const ay = wr[j].y - wr[i].y
-        tone = faceToneFactorFromNormal(ay, -ax, 0)
-      }
-      facePolys.push({ pts, depth, front, tone })
-      addEdgeLoft(ringBot[i], ringBot[j], front)
-      addEdgeLoft(ringTop[j], ringTop[i], front)
-      if (!skipVert) {
-        addEdgeLoft(ringBot[i], ringTop[i], front)
-        addEdgeLoft(ringBot[j], ringTop[j], front)
-      }
-    }
-    const topPts = ringTop.slice(0, edgeCount)
-    const botPts = ringBot.slice(0, edgeCount)
-    if (topPts.length >= 3) {
-      const depth = topPts.reduce((s, q) => s + (q.depth || 0), 0) / topPts.length
-      const front = signedProjectedArea(topPts) < 0
-      facePolys.push({ pts: topPts, depth, front, tone: FACE_TONE_FACTOR.top })
+    for (const loftDraw of loftSegments) {
+      if (!loftDraw?.ringBase?.length || !loftDraw?.ringTop?.length) continue
+      const zBottom = Math.min(Number(loftDraw.z0) || 0, Number(loftDraw.z1) || 0)
+      const zTop = Math.max(Number(loftDraw.z0) || 0, Number(loftDraw.z1) || 0)
+      const ringBot = loftDraw.ringBase.map((p) => projectPt(p, zBottom, viewId, cotaRefM, orbit))
+      const ringTop = loftDraw.ringTop.map((p) => projectPt(p, zTop, viewId, cotaRefM, orbit))
+      const skipVert = !!loftDraw.curved
+      const knife = !!loftDraw.knifeCut
+      const n = ringBot.length
+      const lastDup = n > 1
+        && Math.hypot(ringBot[0].x - ringBot[n - 1].x, ringBot[0].y - ringBot[n - 1].y) < 1e-6
+      const edgeCount = lastDup ? n - 1 : n
+      const wr = loftDraw.ringBase
+      const cornerBot = knife ? ringCornerFlags(wr, edgeCount) : null
+      const cornerTop = knife ? ringCornerFlags(loftDraw.ringTop, edgeCount) : null
       for (let i = 0; i < edgeCount; i += 1) {
-        addEdgeLoft(topPts[i], topPts[(i + 1) % edgeCount], front)
+        const j = (i + 1) % edgeCount
+        if (!ringBot[i] || !ringTop[i] || !ringBot[j] || !ringTop[j]) continue
+        const pts = [ringBot[i], ringBot[j], ringTop[j], ringTop[i]]
+        const depth = pts.reduce((s, q) => s + (q.depth || 0), 0) / 4
+        const front = signedProjectedArea(pts) < 0
+        let tone = FACE_TONE_FACTOR.front
+        if (wr[i] && wr[j]) {
+          const ax = wr[j].x - wr[i].x
+          const ay = wr[j].y - wr[i].y
+          tone = faceToneFactorFromNormal(ay, -ax, 0)
+        }
+        facePolys.push({ pts, depth, front, tone })
+        addEdgeLoft(ringBot[i], ringBot[j], front)
+        addEdgeLoft(ringTop[j], ringTop[i], front)
+        if (!skipVert) {
+          // Corte cuchillo: verticales solo en esquinas reales (no en puntos
+          // colineales del filo → evita abanico en la cara de corte).
+          if (!knife || cornerBot?.[i] || cornerTop?.[i]) {
+            addEdgeLoft(ringBot[i], ringTop[i], front)
+          }
+          if (!knife || cornerBot?.[j] || cornerTop?.[j]) {
+            addEdgeLoft(ringBot[j], ringTop[j], front)
+          }
+        }
+      }
+      const topPts = ringTop.slice(0, edgeCount)
+      const botPts = ringBot.slice(0, edgeCount)
+      if (topPts.length >= 3) {
+        const depth = topPts.reduce((s, q) => s + (q.depth || 0), 0) / topPts.length
+        const front = signedProjectedArea(topPts) < 0
+        facePolys.push({ pts: topPts, depth, front, tone: FACE_TONE_FACTOR.top })
+        for (let i = 0; i < edgeCount; i += 1) {
+          addEdgeLoft(topPts[i], topPts[(i + 1) % edgeCount], front)
+        }
+      }
+      if (botPts.length >= 3) {
+        const depth = botPts.reduce((s, q) => s + (q.depth || 0), 0) / botPts.length
+        const front = signedProjectedArea(botPts) < 0
+        facePolys.push({ pts: botPts, depth, front, tone: FACE_TONE_FACTOR.bottom })
+        for (let i = 0; i < edgeCount; i += 1) {
+          addEdgeLoft(botPts[i], botPts[(i + 1) % edgeCount], front)
+        }
       }
     }
-    if (botPts.length >= 3) {
-      const depth = botPts.reduce((s, q) => s + (q.depth || 0), 0) / botPts.length
-      const front = signedProjectedArea(botPts) < 0
-      facePolys.push({ pts: botPts, depth, front, tone: FACE_TONE_FACTOR.bottom })
-      for (let i = 0; i < edgeCount; i += 1) {
-        addEdgeLoft(botPts[i], botPts[(i + 1) % edgeCount], front)
-      }
-    }
-    // Pintar y salir (no recorrer celdas teseladas).
+    // Pintar y salir (no recorrer celdas teseladas → sin abanico).
     if (doFills) {
       const allFaces = facePolys
         .map((f) => ({ ...f, kind: 'solid' }))
