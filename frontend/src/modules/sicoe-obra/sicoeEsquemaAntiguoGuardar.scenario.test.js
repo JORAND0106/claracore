@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url'
 import {
   buildEsquemaHistorialEntrada,
   esEntradaEsquema,
+  esNombreArchivoEsquema,
   listarEsquemasDelReporte,
+  nombreEsquemaParaEditor,
   planificarActualizacionVersionEsquema,
 } from './sicoeEsquemasReporte.js'
 import { resolverEscenaGuardado } from './sicoeEsquemasFlujo.js'
@@ -136,11 +138,32 @@ describe('caso · esquema antiguo editar + renombrar + guardar', () => {
     assert.equal(patches[0].body.grafico_descripcion, 'Nombre nuevo')
   })
 
-  it('modal Sicoe: extras.title prevalece; migra escena; esquemaNombre al editor', () => {
+  it('nombreEsquemaParaEditor prefiere scene.title y evita esquema_*.png', () => {
+    assert.equal(esNombreArchivoEsquema('esquema_1793043566410.png'), true)
+    assert.equal(
+      nombreEsquemaParaEditor({
+        nombre: 'esquema_1793043566410.png',
+        scene: { title: 'Cabezal de descole', version: 1 },
+      }),
+      'Cabezal de descole',
+    )
+    assert.equal(
+      nombreEsquemaParaEditor({ nombre: 'esquema_1793043566410.png', scene: null }),
+      '',
+    )
+    assert.equal(
+      nombreEsquemaParaEditor({ nombre: 'Bases placa', scene: null }),
+      'Bases placa',
+    )
+  })
+
+  it('modal Sicoe: extras.title prevalece; migra; PNG fondo; nombre legible', () => {
     const modal = read('SicoeEsquemasReporteModal.jsx')
     assert.match(modal, /nombreIn:\s*extras\?\.title\s*\|\|\s*target\?\.nombre/)
     assert.match(modal, /migrateEsquemaSceneToCurrent/)
-    assert.match(modal, /esquemaNombre=\{editTarget\?\.nombre/)
+    assert.match(modal, /nombreEsquemaParaEditor/)
+    assert.match(modal, /urlADataUriParaEsquema/)
+    assert.match(modal, /editInitialDataUri/)
     assert.match(modal, /editTargetRef/)
   })
 

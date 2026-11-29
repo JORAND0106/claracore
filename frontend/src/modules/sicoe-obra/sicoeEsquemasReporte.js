@@ -15,6 +15,27 @@ export function nuevoEsquemaId() {
   return `esq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`
 }
 
+/**
+ * Título legible para el editor / popup Guardar.
+ * Prefiere scene.title; evita nombres tipo archivo (esquema_*.png).
+ */
+export function nombreEsquemaParaEditor(row) {
+  const scene = row?.scene || row?.esquema_scene
+  const sceneTitle = String(scene?.title || '').trim()
+  if (sceneTitle && !esNombreArchivoEsquema(sceneTitle)) return sceneTitle
+  const n = String(row?.nombre || row?.descripcion || '').trim()
+  if (!n || esNombreArchivoEsquema(n)) return sceneTitle || ''
+  return n.replace(/\.png$/i, '').trim()
+}
+
+export function esNombreArchivoEsquema(nombre) {
+  const n = String(nombre || '').trim()
+  if (!n) return false
+  if (/\.(png|jpe?g|webp|gif)$/i.test(n)) return true
+  if (/^esquema[_-][0-9]+/i.test(n)) return true
+  return false
+}
+
 export function esEntradaEsquema(g) {
   if (!g?.url) return false
   const origen = String(g.origen || '').toLowerCase()
