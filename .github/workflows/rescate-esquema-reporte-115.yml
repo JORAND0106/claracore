@@ -45,9 +45,9 @@ jobs:
         env:
           AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
           RESCATE_OUT_DIR: ${{ runner.temp }}/rescate_esquema_115
-          # Push inicial: inventario. Restaurar vía workflow_dispatch con dry_run=0.
-          RESCATE_DRY_RUN: ${{ github.event.inputs.dry_run || '1' }}
-          RESCATE_FORCE_REG_IDS: ${{ github.event.inputs.force_reg_ids || '' }}
+          # Restaurar #115: IDs del inventario dry-run (log 2026-11-29).
+          RESCATE_DRY_RUN: ${{ github.event.inputs.dry_run || '0' }}
+          RESCATE_FORCE_REG_IDS: ${{ github.event.inputs.force_reg_ids || '61581,61582,61583,61585,61586,61587' }}
           RESCATE_ASSIGN_ALL: ${{ github.event.inputs.assign_all || '0' }}
         working-directory: ./backend
         run: |
