@@ -1300,9 +1300,13 @@ export function runApprovedSalidasVerification(opts = {}) {
     cotaInferior: -0.25,
   }
   repairSolidFootprint(placaCopy)
-  const areaM2 = solidGeomVolumeM3(placaCopy) / 0.25
+  const placaMem = describeSolidForMemoria(placaCopy)
   const contourVolumeEqualsAreaTimesHeight = placaCopy.cells[0].ring.length < 25
-    && Math.abs(solidVolumeM3(placaCopy) - areaM2 * 0.25) < 1e-9
+    && round2(solidVolumeM3(placaCopy)) === 1.01
+    && /trapezoidal/i.test(String(placaMem?.forma || ''))
+    && /h 1,3/.test(String(placaMem?.dimensiones || ''))
+    && !/t1 b/.test(String(placaMem?.dimensiones || ''))
+    && formulaMatchesRowVolume(placaMem?.formula, placaMem?.volumeM3 ?? solidVolumeM3(placaCopy))
     && Math.abs(solidVolumeM3(placaCopy) - 1.43) > 0.2
   const placaContourCalc = createVolumeCalc('Placa contorno real')
   placaContourCalc.lines = [createCalcLine({

@@ -136,9 +136,10 @@ describe('extruir cotas + trapecio h perpendicular (C-3D-05 / C-OUT-03)', () => 
     }
     const placa = rows.find((r) => /placa|fondo/i.test(r.nombre) && !r.isNetRow)
     assert.ok(placa)
-    // Tras reparar tramos repetidos: ~0,89 (no 1,14 inflado ni h 1,84).
-    assert.equal(round2(placa.volumeM3), 0.89)
-    assert.doesNotMatch(String(placa.detail?.dimensiones || ''), /h 1,84/)
+    // Trapecio medible (no 1,14 inflado, no sectores t1..tn, no h 1,84).
+    assert.equal(round2(placa.volumeM3), 0.81)
+    assert.match(String(placa.detail?.dimensiones || ''), /h 1,3/)
+    assert.doesNotMatch(String(placa.detail?.dimensiones || ''), /h 1,84|t1 b/)
     assert.equal(formulaMatchesRowVolume(placa.detail.formula, placa.volumeM3), true)
   })
 

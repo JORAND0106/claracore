@@ -159,7 +159,10 @@ describe('memoria · sin Volumen= (C-OUT-03)', () => {
     assert.ok(String(placa.detail?.dimensiones || '').length > 8)
     assert.ok(!/Volumen\s*=/i.test(String(placa.detail?.formula || '')))
     assert.doesNotMatch(String(placa.detail?.dimensiones || ''), /h 1,84/)
-    assert.equal(round2(placa.volumeM3), 0.89)
+    // Trapecio medible e=0,20: ((4,07+2,12)/2)×1,30×0,20 ≈ 0,81
+    assert.equal(round2(placa.volumeM3), 0.81)
+    assert.match(String(placa.detail?.dimensiones || ''), /h 1,3/)
+    assert.doesNotMatch(String(placa.detail?.dimensiones || ''), /t1 b/)
     assert.equal(formulaMatchesRowVolume(placa.detail.formula, placa.volumeM3), true)
 
     const cab = rows.filter((r) => /cabezal/i.test(r.nombre))

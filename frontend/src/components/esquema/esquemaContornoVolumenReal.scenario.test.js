@@ -22,6 +22,7 @@ import {
   solidVolumeM3,
 } from './esquema3dSolids.js'
 import {
+  describeSolidForMemoria,
   freezeCalcSnapshot,
   formulaMatchesRowVolume,
   createCalcLine,
@@ -87,13 +88,17 @@ describe('contorno real · volumen = área × altura (C-OUT / C-3D)', () => {
       y: worldToMeters(p.y),
     }))
     assert.equal(after.length, 11)
-    const area = shoelaceM2(after)
     const peri = periM(after)
     assert.ok(peri < 12 && peri > 8, `peri after ${peri}`)
-    const Vhand = area * 0.25
-    assert.ok(Math.abs(solidVolumeM3(placa) - Vhand) < 1e-9)
-    assert.equal(round2(solidVolumeM3(placa)), round2(Vhand))
+    // Trapecio medible (acotado): B 4,07 · b 2,12 · h⊥ 1,30 · e 0,25 → 1,01 m³
+    // (no 1,43 del anillo inflado ni 1,11 de chaflanes/sectores t1..tn).
+    assert.equal(round2(solidVolumeM3(placa)), 1.01)
     assert.ok(Math.abs(solidVolumeM3(placa) - 1.43) > 0.2)
+    const d = describeSolidForMemoria(placa)
+    assert.match(String(d.forma || ''), /trapezoidal/i)
+    assert.match(String(d.dimensiones || ''), /h 1,3/)
+    assert.doesNotMatch(String(d.dimensiones || ''), /t1 b/)
+    assert.equal(formulaMatchesRowVolume(d.formula, d.volumeM3 ?? solidVolumeM3(placa)), true)
   })
 
   it('trapecio B3 b2 h1,32 e0,25 → peri coherente y V 0,825', () => {
@@ -146,7 +151,7 @@ describe('contorno real · volumen = área × altura (C-OUT / C-3D)', () => {
     })
     const placa = snap.solids3d.find((s) => s.id === 's3dmx21x23hnxtyr')
     assert.ok(placa.cells[0].ring.length < 25)
-    assert.equal(round2(solidVolumeM3(placa)), round2(solidGeomVolumeM3(placa)))
+    assert.equal(round2(solidVolumeM3(placa)), 0.81)
   })
 
   it('refs + contrato + test:esquema', () => {

@@ -15,7 +15,11 @@ import {
   solidPlantLocalAxesM,
   solidVolumeM3,
 } from './esquema3dSolids.js'
-import { polygonAreaM2, worldToMeters } from './esquemaGeometry.js'
+import {
+  findPlantTrapezoidParallelBasesM,
+  polygonAreaM2,
+  worldToMeters,
+} from './esquemaGeometry.js'
 import { naturalFormulaPipeFormMeta } from './esquema3dPipeTemplates.js'
 
 const SHARED_VOL_EPS = 1e-6
@@ -577,6 +581,8 @@ function shoelaceAreaM2(verts) {
   return Math.abs(acc) / 2
 }
 
+export { findPlantTrapezoidParallelBasesM }
+
 /**
  * Clasifica un anillo 2D en metros como trapecio: bases paralelas B≥b y distancia h.
  * @param {Array<{x:number,y:number}>} vertsM vértices ya en metros
@@ -1023,42 +1029,14 @@ export function describePlantPrismFace(solid, volumeM3) {
   }
 
   // Polígono >4: trapecio por dos aristas paralelas dominantes.
-  // h = distancia perpendicular entre las bases (nunca lado inclinado ni 2·área/(B+b)).
+  // h = distancia perpendicular entre las bases (nunca lado inclinado).
+  // Preferir siempre el trapecio medible (acotado) frente a descomponer en
+  // triángulos/sectores t1..tn (h engañosa, p. ej. igual al espesor).
   if (pts.length > 4) {
-    const area = shoelaceAreaM2(pts)
-    const edges = []
-    for (let i = 0; i < pts.length; i += 1) {
-      const a = pts[i]
-      const b = pts[(i + 1) % pts.length]
-      const dx = b.x - a.x
-      const dy = b.y - a.y
-      const len = Math.hypot(dx, dy)
-      if (len > 0.15) edges.push({ a, b, dx, dy, len })
-    }
-    let best = null
-    for (let i = 0; i < edges.length; i += 1) {
-      for (let j = i + 1; j < edges.length; j += 1) {
-        const u = edges[i]
-        const v = edges[j]
-        const cross = u.dx * v.dy - u.dy * v.dx
-        if (Math.abs(cross) > 1e-3 * (u.len * v.len + 1)) continue
-        const nlen = Math.hypot(u.dx, u.dy) || 1
-        const nx = -u.dy / nlen
-        const ny = u.dx / nlen
-        const hGeom = Math.abs((v.a.x - u.a.x) * nx + (v.a.y - u.a.y) * ny)
-        if (!(hGeom > 0.1)) continue
-        const B = Math.max(u.len, v.len)
-        const b = Math.min(u.len, v.len)
-        if (Math.abs(B - b) <= Math.max(0.02, B * 0.02)) continue // casi rect → dejar rect/tri
-        const score = B + b + hGeom
-        if (!best || score > best.score) best = { B, b, h: hGeom, score, u, v }
-      }
-    }
-    if (best && best.h > 1e-6) {
+    const best = findPlantTrapezoidParallelBasesM(pts)
+    if (best && best.h > 1e-6 && Number.isFinite(e) && e > 0) {
       const trapArea = ((best.B + best.b) / 2) * best.h
-      // Anillo auto-solapado: el área shoelace no es la del trapecio medible (acotado).
-      const inflated = area > trapArea * 1.12
-      const Vuse = (inflated && Number.isFinite(e) && e > 0) ? (trapArea * e) : V
+      const Vuse = trapArea * e
       const built = buildMemoriaFormulaMatchingVolume((f) => ({
         formula: `((${f(best.B)} + ${f(best.b)}) ÷ 2) × ${f(best.h)} × ${f(e)}`,
         dimensiones: `B ${f(best.B)} · b ${f(best.b)} · h ${f(best.h)} · e ${f(e)}`,
@@ -1074,8 +1052,7 @@ export function describePlantPrismFace(solid, volumeM3) {
           anchM: best.h,
           espesorM: e,
           altura: e,
-          // Si el anillo estaba inflado, el volumen de fila = trapecio medible.
-          volumeM3Override: inflated ? shownVol : undefined,
+          volumeM3Override: shownVol,
         }
       }
     }

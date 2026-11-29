@@ -92,6 +92,90 @@ export function polygonAreaM2(points) {
 }
 
 /**
+ * Fusiona vértices casi colineales (anillo en metros) para unir bases partidas.
+ * @param {Array<{x:number,y:number}>} vertsM
+ * @param {number} [angTolDeg=4]
+ */
+export function mergeCollinearPtsM(vertsM, angTolDeg = 4) {
+  const pts = (vertsM || []).filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y))
+  if (pts.length < 3) return pts.map((p) => ({ x: p.x, y: p.y }))
+  const tol = Math.max(1e-4, Number(angTolDeg) || 4) * (Math.PI / 180)
+  let cur = pts.map((p) => ({ x: p.x, y: p.y }))
+  let guard = 0
+  while (cur.length > 3 && guard < 64) {
+    guard += 1
+    let drop = -1
+    const n = cur.length
+    for (let i = 0; i < n; i += 1) {
+      const a = cur[(i - 1 + n) % n]
+      const b = cur[i]
+      const c = cur[(i + 1) % n]
+      const dx1 = b.x - a.x
+      const dy1 = b.y - a.y
+      const dx2 = c.x - b.x
+      const dy2 = c.y - b.y
+      const len1 = Math.hypot(dx1, dy1)
+      const len2 = Math.hypot(dx2, dy2)
+      if (!(len1 > 1e-9) || !(len2 > 1e-9)) {
+        drop = i
+        break
+      }
+      const cross = Math.abs(dx1 * dy2 - dy1 * dx2) / (len1 * len2)
+      if (cross <= Math.sin(tol) + 1e-9) {
+        drop = i
+        break
+      }
+    }
+    if (drop < 0) break
+    cur = cur.filter((_, i) => i !== drop)
+  }
+  return cur
+}
+
+/**
+ * Par de bases paralelas dominantes en un anillo en metros (planta trapecio).
+ * h = distancia perpendicular entre las dos bases.
+ * @param {Array<{x:number,y:number}>} ptsM
+ * @returns {{ B:number, b:number, h:number, score:number } | null}
+ */
+export function findPlantTrapezoidParallelBasesM(ptsM) {
+  const pts = mergeCollinearPtsM(
+    (ptsM || []).filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y)),
+    4,
+  )
+  if (pts.length < 4) return null
+  const edges = []
+  for (let i = 0; i < pts.length; i += 1) {
+    const a = pts[i]
+    const b = pts[(i + 1) % pts.length]
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const len = Math.hypot(dx, dy)
+    if (len > 0.15) edges.push({ a, b, dx, dy, len })
+  }
+  let best = null
+  for (let i = 0; i < edges.length; i += 1) {
+    for (let j = i + 1; j < edges.length; j += 1) {
+      const u = edges[i]
+      const v = edges[j]
+      const cross = u.dx * v.dy - u.dy * v.dx
+      if (Math.abs(cross) > 1e-3 * (u.len * v.len + 1)) continue
+      const nlen = Math.hypot(u.dx, u.dy) || 1
+      const nx = -u.dy / nlen
+      const ny = u.dx / nlen
+      const hGeom = Math.abs((v.a.x - u.a.x) * nx + (v.a.y - u.a.y) * ny)
+      if (!(hGeom > 0.1)) continue
+      const B = Math.max(u.len, v.len)
+      const b = Math.min(u.len, v.len)
+      if (Math.abs(B - b) <= Math.max(0.02, B * 0.02)) continue
+      const score = B + b + hGeom
+      if (!best || score > best.score) best = { B, b, h: hGeom, score }
+    }
+  }
+  return best
+}
+
+/**
  * Contorno cerrado limpio: sin vértices consecutivos duplicados y, si el
  * recorrido se cierra a mitad de camino (tramos repetidos / auto-solapado),
  * conserva el bucle simple de mayor área (= contorno visible).
