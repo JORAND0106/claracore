@@ -29,10 +29,11 @@ describe('caso 30 · tipografía ×2 y legible en formato', () => {
     assert.equal(EXPORT_TABLE_MIN_SCREEN_PX, ESQUEMA_DOC_MIN_SCREEN_PX)
   })
 
-  it('caso a · memoria: tipografía ×2 y tabla a ancho completo', () => {
+  it('caso a · memoria: tipografía ×2 y cuadro 50 % más ancho', () => {
     const src = readFileSync(join(__dirname, 'esquema3dCalcExport.js'), 'utf8')
     assert.match(src, /ESQUEMA_DOC_TYPE_SCALE/)
-    assert.match(src, /contentW \* 1\.0/)
+    assert.match(src, /MEMORIA_TABLE_WIDTH_FACTOR\s*=\s*1\.5/)
+    assert.match(src, /contentW \* MEMORIA_TABLE_WIDTH_FACTOR/)
     assert.match(src, /docTypeScale:\s*ESQUEMA_DOC_TYPE_SCALE/)
     assert.doesNotMatch(src, /contentW \* 0\.52/)
   })
@@ -79,7 +80,7 @@ describe('caso 30 · tipografía ×2 y legible en formato', () => {
   it('caso d · sin cortes: columnas/valores y contrato actualizados', () => {
     const md = readFileSync(join(__dirname, 'CONTRATO_ESQUEMA.md'), 'utf8')
     assert.match(md, /C-OUT-06/)
-    assert.match(md, /todo el ancho útil/i)
+    assert.match(md, /50\s*% más ancho|MEMORIA_TABLE_WIDTH_FACTOR|ancho útil/i)
     assert.match(md, /30\.\s*\*\*Tablas PNG legibles/)
     assert.match(md, /esquemaTablasLegiblesFormato/)
     assert.match(md, /C-DES-06[\s\S]*Tipografía de tablas ≈×2/)

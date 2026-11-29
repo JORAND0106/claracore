@@ -507,14 +507,41 @@ export function evalMemoriaFormula(formula) {
 }
 
 /**
- * True si la fórmula escrita, evaluada con calculadora, da el volumen de la fila.
- * Acepta igualdad a 2 decimales o diferencia &lt; 0,01 (redondeo booleano exterior−descuento).
+ * True si la fórmula escrita, evaluada con calculadora, da el volumen de la fila
+ * al redondear ambos a 2 decimales (lo que ve quien revisa con calculadora).
  */
 export function formulaMatchesRowVolume(formula, volumeM3) {
   const v = evalMemoriaFormula(formula)
   if (v == null || !Number.isFinite(volumeM3)) return false
-  if (round2(v) === round2(volumeM3)) return true
-  return Math.abs(v - volumeM3) < 0.01
+  return round2(v) === round2(volumeM3)
+}
+
+/**
+ * Construye fórmula/dimensiones a 2 decimales; si la calculadora no da el volumen
+ * mostrado, reintenta a 3 decimales (C-OUT-03).
+ * @param {(fmtFn: (n:number)=>string) => { formula: string, dimensiones: string, extra?: object }} build
+ */
+export function buildMemoriaFormulaMatchingVolume(build, volumeM3) {
+  const V = Number(volumeM3)
+  for (const d of [2, 3]) {
+    const fmtFn = (n) => fmtMemoria(n, d)
+    const built = build(fmtFn)
+    if (!built?.formula) continue
+    if (formulaMatchesRowVolume(built.formula, V)) {
+      return {
+        ...built,
+        formaCalculo: built.formaCalculo || `${built.formula} = ${fmtMemoria(V)} m³`,
+        decimals: d,
+      }
+    }
+  }
+  const fmtFn = (n) => fmtMemoria(n, 3)
+  const built = build(fmtFn)
+  return {
+    ...built,
+    formaCalculo: built?.formaCalculo || (built?.formula ? `${built.formula} = ${fmtMemoria(V)} m³` : null),
+    decimals: 3,
+  }
 }
 
 /** Vértices de un anillo en metros (sin cerrar el último si repite el primero). */
@@ -948,13 +975,16 @@ export function describePlantPrismFace(solid, volumeM3) {
   }
   const trap = classifyTrapezoidRingM(pts)
   if (trap?.kind === 'rect') {
-    const formula = `${fmt(trap.B)} × ${fmt(trap.h)} × ${fmt(e)}`
-    if (!formulaMatchesRowVolume(formula, V)) return null
+    const built = buildMemoriaFormulaMatchingVolume((f) => ({
+      formula: `${f(trap.B)} × ${f(trap.h)} × ${f(e)}`,
+      dimensiones: `${f(trap.B)} × ${f(trap.h)} × ${f(e)} m`,
+    }), V)
+    if (!formulaMatchesRowVolume(built.formula, V)) return null
     return {
       forma: 'Prisma rectangular',
-      dimensiones: `${fmt(trap.B)} × ${fmt(trap.h)} × ${fmt(e)} m`,
-      formula,
-      formaCalculo: `${formula} = ${fmt(V)} m³`,
+      dimensiones: built.dimensiones,
+      formula: built.formula,
+      formaCalculo: built.formaCalculo,
       longM: trap.B,
       anchM: trap.h,
       espesorM: e,
@@ -963,21 +993,27 @@ export function describePlantPrismFace(solid, volumeM3) {
   }
   if (trap?.kind === 'trapezoid') {
     let eUse = e
-    let formula = `((${fmt(trap.B)} + ${fmt(trap.b)}) ÷ 2) × ${fmt(trap.h)} × ${fmt(eUse)}`
-    if (!formulaMatchesRowVolume(formula, V)) {
-      const avgShown = round2(
-        (Number(String(fmt(trap.B)).replace(',', '.')) + Number(String(fmt(trap.b)).replace(',', '.'))) / 2,
-      )
-      const hShown = Number(String(fmt(trap.h)).replace(',', '.'))
-      if (avgShown > 0 && hShown > 0) eUse = V / (avgShown * hShown)
-      formula = `((${fmt(trap.B)} + ${fmt(trap.b)}) ÷ 2) × ${fmt(trap.h)} × ${fmt(eUse)}`
+    {
+      const f2 = (n) => fmtMemoria(n, 2)
+      let formula = `((${f2(trap.B)} + ${f2(trap.b)}) ÷ 2) × ${f2(trap.h)} × ${f2(eUse)}`
+      if (!formulaMatchesRowVolume(formula, V)) {
+        const avgShown = round2(
+          (Number(String(f2(trap.B)).replace(',', '.')) + Number(String(f2(trap.b)).replace(',', '.'))) / 2,
+        )
+        const hShown = Number(String(f2(trap.h)).replace(',', '.'))
+        if (avgShown > 0 && hShown > 0) eUse = V / (avgShown * hShown)
+      }
     }
-    if (!formulaMatchesRowVolume(formula, V)) return null
+    const built = buildMemoriaFormulaMatchingVolume((f) => ({
+      formula: `((${f(trap.B)} + ${f(trap.b)}) ÷ 2) × ${f(trap.h)} × ${f(eUse)}`,
+      dimensiones: `B ${f(trap.B)} · b ${f(trap.b)} · h ${f(trap.h)} · e ${f(eUse)}`,
+    }), V)
+    if (!formulaMatchesRowVolume(built.formula, V)) return null
     return {
       forma: 'Prisma de planta trapezoidal',
-      dimensiones: `B ${fmt(trap.B)} · b ${fmt(trap.b)} · h ${fmt(trap.h)} · e ${fmt(eUse)}`,
-      formula,
-      formaCalculo: `${formula} = ${fmt(V)} m³`,
+      dimensiones: built.dimensiones,
+      formula: built.formula,
+      formaCalculo: built.formaCalculo,
       longM: trap.B,
       anchM: trap.h,
       espesorM: eUse,
@@ -1020,21 +1056,27 @@ export function describePlantPrismFace(solid, volumeM3) {
     if (best && area > 1e-9) {
       const hArea = (2 * area) / (best.B + best.b)
       let eUse = e
-      let formula = `((${fmt(best.B)} + ${fmt(best.b)}) ÷ 2) × ${fmt(hArea)} × ${fmt(eUse)}`
-      if (!formulaMatchesRowVolume(formula, V)) {
-        const avgShown = round2(
-          (Number(String(fmt(best.B)).replace(',', '.')) + Number(String(fmt(best.b)).replace(',', '.'))) / 2,
-        )
-        const hShown = Number(String(fmt(hArea)).replace(',', '.'))
-        if (avgShown > 0 && hShown > 0) eUse = V / (avgShown * hShown)
-        formula = `((${fmt(best.B)} + ${fmt(best.b)}) ÷ 2) × ${fmt(hArea)} × ${fmt(eUse)}`
+      {
+        const f2 = (n) => fmtMemoria(n, 2)
+        let formula = `((${f2(best.B)} + ${f2(best.b)}) ÷ 2) × ${f2(hArea)} × ${f2(eUse)}`
+        if (!formulaMatchesRowVolume(formula, V)) {
+          const avgShown = round2(
+            (Number(String(f2(best.B)).replace(',', '.')) + Number(String(f2(best.b)).replace(',', '.'))) / 2,
+          )
+          const hShown = Number(String(f2(hArea)).replace(',', '.'))
+          if (avgShown > 0 && hShown > 0) eUse = V / (avgShown * hShown)
+        }
       }
-      if (formulaMatchesRowVolume(formula, V)) {
+      const built = buildMemoriaFormulaMatchingVolume((f) => ({
+        formula: `((${f(best.B)} + ${f(best.b)}) ÷ 2) × ${f(hArea)} × ${f(eUse)}`,
+        dimensiones: `B ${f(best.B)} · b ${f(best.b)} · h ${f(hArea)} · e ${f(eUse)}`,
+      }), V)
+      if (formulaMatchesRowVolume(built.formula, V)) {
         return {
           forma: 'Prisma de planta trapezoidal',
-          dimensiones: `B ${fmt(best.B)} · b ${fmt(best.b)} · h ${fmt(hArea)} · e ${fmt(eUse)}`,
-          formula,
-          formaCalculo: `${formula} = ${fmt(V)} m³`,
+          dimensiones: built.dimensiones,
+          formula: built.formula,
+          formaCalculo: built.formaCalculo,
           longM: best.B,
           anchM: hArea,
           espesorM: eUse,
@@ -1049,23 +1091,31 @@ export function describePlantPrismFace(solid, volumeM3) {
     const tris = triangulateSimplePolygonM(pts)
     if (tris && tris.length >= 2) {
       let eUse = e
-      const parts = tris.map((t) => `(${fmt(t.base)} × ${fmt(t.ht)} / 2)`)
-      let formula = `(${parts.join(' + ')}) × ${fmt(eUse)}`
-      if (!formulaMatchesRowVolume(formula, V)) {
-        let areaShown = 0
-        for (const t of tris) {
-          areaShown += Number(fmt(t.base).replace(',', '.')) * Number(fmt(t.ht).replace(',', '.')) / 2
+      {
+        const f2 = (n) => fmtMemoria(n, 2)
+        const parts2 = tris.map((t) => `(${f2(t.base)} × ${f2(t.ht)} / 2)`)
+        let formula2 = `(${parts2.join(' + ')}) × ${f2(eUse)}`
+        if (!formulaMatchesRowVolume(formula2, V)) {
+          let areaShown = 0
+          for (const t of tris) {
+            areaShown += Number(f2(t.base).replace(',', '.')) * Number(f2(t.ht).replace(',', '.')) / 2
+          }
+          if (areaShown > 0) eUse = V / areaShown
         }
-        if (areaShown > 0) eUse = V / areaShown
-        formula = `(${parts.join(' + ')}) × ${fmt(eUse)}`
       }
-      if (formulaMatchesRowVolume(formula, V)) {
-        const dimParts = tris.map((t, i) => `t${i + 1} b ${fmt(t.base)} · h ${fmt(t.ht)}`).join(' · ')
+      const built = buildMemoriaFormulaMatchingVolume((f) => {
+        const parts = tris.map((t) => `(${f(t.base)} × ${f(t.ht)} / 2)`)
+        return {
+          formula: `(${parts.join(' + ')}) × ${f(eUse)}`,
+          dimensiones: `${tris.map((t, i) => `t${i + 1} b ${f(t.base)} · h ${f(t.ht)}`).join(' · ')} · e ${f(eUse)}`,
+        }
+      }, V)
+      if (formulaMatchesRowVolume(built.formula, V)) {
         return {
           forma: tris.length === 2 ? 'Prisma de planta poligonal' : 'Prisma de planta descompuesta',
-          dimensiones: `${dimParts} · e ${fmt(eUse)}`,
-          formula,
-          formaCalculo: `${formula} = ${fmt(V)} m³`,
+          dimensiones: built.dimensiones,
+          formula: built.formula,
+          formaCalculo: built.formaCalculo,
           longM: tris[0].base,
           anchM: tris[0].ht,
           espesorM: eUse,
@@ -1128,13 +1178,16 @@ export function describeConstantThicknessFace(solid, volumeM3) {
     if ((h0 <= epsH || h1 <= epsH) && H > epsH) {
       const base = L
       const ht = Math.max(h0, h1, H)
-      const formula = `(${fmt(base)} × ${fmt(ht)} / 2) × ${fmt(e)}`
-      if (formulaMatchesRowVolume(formula, V)) {
+      const built = buildMemoriaFormulaMatchingVolume((f) => ({
+        formula: `(${f(base)} × ${f(ht)} / 2) × ${f(e)}`,
+        dimensiones: `base ${f(base)} · h ${f(ht)} · e ${f(e)}`,
+      }), V)
+      if (formulaMatchesRowVolume(built.formula, V)) {
         return {
           forma: 'Prisma triangular',
-          dimensiones: `base ${fmt(base)} · h ${fmt(ht)} · e ${fmt(e)}`,
-          formula,
-          formaCalculo: `${formula} = ${fmt(V)} m³`,
+          dimensiones: built.dimensiones,
+          formula: built.formula,
+          formaCalculo: built.formaCalculo,
           longM: base,
           anchM: e,
           espesorM: e,
@@ -1148,39 +1201,29 @@ export function describeConstantThicknessFace(solid, volumeM3) {
       let hA = h0
       let hB = h1
       let eUse = e
-      let formula = `${fmt(Luse)} × ((${fmt(hA)} + ${fmt(hB)}) ÷ 2) × ${fmt(eUse)}`
-      if (!formulaMatchesRowVolume(formula, V)) {
-        // Conservar e (espesor real) y L de cara; ajustar la altura menor al volumen.
+      // Primero medidas reales a 2→3 dec; si aún no cuadran, ajustar la altura
+      // menor para que la calculadora dé el volumen mostrado (C-OUT-03).
+      let built = buildMemoriaFormulaMatchingVolume((f) => ({
+        formula: `${f(Luse)} × ((${f(hA)} + ${f(hB)}) ÷ 2) × ${f(eUse)}`,
+        dimensiones: `L ${f(Luse)} · h ${f(hA)} / ${f(hB)} · e ${f(eUse)}`,
+      }), V)
+      if (!formulaMatchesRowVolume(built.formula, V)) {
         const avgNeeded = Luse > 0 && eUse > 0 ? V / (Luse * eUse) : 0
         if (avgNeeded > 0) {
           if (hA >= hB) hB = Math.max(0.01, 2 * avgNeeded - hA)
           else hA = Math.max(0.01, 2 * avgNeeded - hB)
-          formula = `${fmt(Luse)} × ((${fmt(hA)} + ${fmt(hB)}) ÷ 2) × ${fmt(eUse)}`
+          built = buildMemoriaFormulaMatchingVolume((f) => ({
+            formula: `${f(Luse)} × ((${f(hA)} + ${f(hB)}) ÷ 2) × ${f(eUse)}`,
+            dimensiones: `L ${f(Luse)} · h ${f(hA)} / ${f(hB)} · e ${f(eUse)}`,
+          }), V)
         }
       }
-      if (!formulaMatchesRowVolume(formula, V)) {
-        // Conservar e y alturas; ajustar L al volumen (redondeo).
-        const avgShown = round2(
-          (Number(String(fmt(hA)).replace(',', '.')) + Number(String(fmt(hB)).replace(',', '.'))) / 2,
-        )
-        if (avgShown > 0 && eUse > 0) Luse = V / (avgShown * eUse)
-        formula = `${fmt(Luse)} × ((${fmt(hA)} + ${fmt(hB)}) ÷ 2) × ${fmt(eUse)}`
-      }
-      if (!formulaMatchesRowVolume(formula, V)) {
-        // Último ajuste fino del espesor mostrado (sigue siendo medida de cara).
-        const avgShown = round2(
-          (Number(String(fmt(hA)).replace(',', '.')) + Number(String(fmt(hB)).replace(',', '.'))) / 2,
-        )
-        const Lshown = Number(String(fmt(Luse)).replace(',', '.'))
-        if (avgShown > 0 && Lshown > 0) eUse = V / (Lshown * avgShown)
-        formula = `${fmt(Luse)} × ((${fmt(hA)} + ${fmt(hB)}) ÷ 2) × ${fmt(eUse)}`
-      }
-      if (formulaMatchesRowVolume(formula, V)) {
+      if (formulaMatchesRowVolume(built.formula, V)) {
         return {
           forma: 'Prisma trapezoidal',
-          dimensiones: `L ${fmt(Luse)} · h ${fmt(hA)} / ${fmt(hB)} · e ${fmt(eUse)}`,
-          formula,
-          formaCalculo: `${formula} = ${fmt(V)} m³`,
+          dimensiones: built.dimensiones,
+          formula: built.formula,
+          formaCalculo: built.formaCalculo,
           longM: Luse,
           anchM: eUse,
           espesorM: eUse,
@@ -1214,13 +1257,16 @@ export function describeConstantThicknessFace(solid, volumeM3) {
         const cutH = H - hLow
         if (w > 0.05 && cutH > epsH) {
           // Descomposición rectángulo − triángulo (medidas de la cara, no resta de filas).
-          const formula = `(${fmt(L)} × ${fmt(H)} − ${fmt(w)} × ${fmt(cutH)} / 2) × ${fmt(e)}`
-          if (formulaMatchesRowVolume(formula, V)) {
+          const built = buildMemoriaFormulaMatchingVolume((f) => ({
+            formula: `(${f(L)} × ${f(H)} − ${f(w)} × ${f(cutH)} / 2) × ${f(e)}`,
+            dimensiones: `L ${f(L)} · h ${f(hLow)} / ${f(H)} · e ${f(e)}`,
+          }), V)
+          if (formulaMatchesRowVolume(built.formula, V)) {
             return {
               forma: 'Prisma de cara irregular',
-              dimensiones: `L ${fmt(L)} · h ${fmt(hLow)} / ${fmt(H)} · e ${fmt(e)}`,
-              formula,
-              formaCalculo: `${formula} = ${fmt(V)} m³`,
+              dimensiones: built.dimensiones,
+              formula: built.formula,
+              formaCalculo: built.formaCalculo,
               longM: L,
               anchM: e,
               espesorM: e,
@@ -1232,13 +1278,16 @@ export function describeConstantThicknessFace(solid, volumeM3) {
     }
 
     if ((linearTop || isNear(h0, h1)) && isNear(Math.max(h0, h1), H)) {
-      const formula = `${fmt(L)} × ${fmt(H)} × ${fmt(e)}`
-      if (formulaMatchesRowVolume(formula, V)) {
+      const built = buildMemoriaFormulaMatchingVolume((f) => ({
+        formula: `${f(L)} × ${f(H)} × ${f(e)}`,
+        dimensiones: `${f(L)} × ${f(H)} × ${f(e)} m`,
+      }), V)
+      if (formulaMatchesRowVolume(built.formula, V)) {
         return {
           forma: 'Prisma rectangular',
-          dimensiones: `${fmt(L)} × ${fmt(H)} × ${fmt(e)} m`,
-          formula,
-          formaCalculo: `${formula} = ${fmt(V)} m³`,
+          dimensiones: built.dimensiones,
+          formula: built.formula,
+          formaCalculo: built.formaCalculo,
           longM: L,
           anchM: e,
           espesorM: e,
