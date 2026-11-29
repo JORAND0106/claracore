@@ -153,3 +153,38 @@ export function canShowEditarEsquema({
   if (!canEdit) return false
   return !!(hasScene || hasDraft)
 }
+
+/**
+ * Convierte una escena de versión antigua (o ausente) al formato actual
+ * sin perder geometría/cálculos/cuadros/coords. Asigna título si faltaba.
+ * @param {object|null|undefined} scene
+ * @param {{ nombre?: string }} [opts]
+ * @returns {object|null}
+ */
+export function migrateEsquemaSceneToCurrent(scene, opts = {}) {
+  const nombre = String(opts?.nombre || '').trim()
+  const n = normalizeEsquemaScene(scene)
+  if (!n) {
+    if (!nombre) return null
+    return normalizeEsquemaScene({
+      version: ESQUEMA_SCENE_VERSION,
+      title: nombre,
+      objects: [],
+      solids3d: [],
+      volumeCalcs: [],
+      despieceSchedules: [],
+      coordRows: [],
+    })
+  }
+  if (nombre && !String(n.title || '').trim()) n.title = nombre
+  n.version = ESQUEMA_SCENE_VERSION
+  return n
+}
+
+/** ¿La escena carece de version actual o de título estable? (legacy). */
+export function isLegacyEsquemaScene(scene) {
+  if (!scene || typeof scene !== 'object') return true
+  const ver = Number(scene.version)
+  if (!Number.isFinite(ver) || ver < ESQUEMA_SCENE_VERSION) return true
+  return false
+}

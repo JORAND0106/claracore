@@ -495,6 +495,9 @@ export default function BitacoraAdjuntos({
         <EsquemaEditorModal
           t={t}
           title="Esquema · Bitácora"
+          esquemaNombre={
+            String(editScene?.title || list[editTargetIdx]?.nombre || list[editTargetIdx]?.name || '').trim()
+          }
           contratoId={contratoId}
           mapLocation={mapLocation}
           iaDoc={{ ambito: 'bitacora', docKey: `bitacora-${entradaId != null ? entradaId : 'draft'}` }}

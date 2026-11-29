@@ -22,6 +22,15 @@ export function esEntradaEsquema(g) {
   if (kind === 'esquema-pdf' || kind === 'esquema-dxf' || kind === 'esquema-scene') return false
   if (kind === 'memoria-calculo' || kind === 'grafico-isometrico') return false
   if (origen === 'esquema' || kind === 'esquema') return true
+  // Legacy / versiones antiguas: id estable o escena editable aunque falte origen/kind.
+  if (g.esquema_id) return true
+  const scene = g.scene || g.esquema_scene
+  if (scene && typeof scene === 'object') {
+    const hasSolids = Array.isArray(scene.solids3d) && scene.solids3d.length > 0
+    const hasCalcs = Array.isArray(scene.volumeCalcs) && scene.volumeCalcs.length > 0
+    const hasObjects = Array.isArray(scene.objects) && scene.objects.length > 0
+    if (hasSolids || hasCalcs || hasObjects) return true
+  }
   return false
 }
 

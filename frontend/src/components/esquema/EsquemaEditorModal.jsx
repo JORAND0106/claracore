@@ -554,6 +554,11 @@ const LINE_STYLE_TYPES = new Set(['linea', 'flecha', 'rect', 'elipse', 'triangul
 export default function EsquemaEditorModal({
   t,
   title = 'Crear esquema',
+  /**
+   * Nombre del esquema (lista / galería). Prefija el popup «Título del esquema»
+   * y se guarda en extras.title. Independiente del título de ventana del modal.
+   */
+  esquemaNombre = '',
   initialDataUri = null,
   contratoId: contratoIdProp = null,
   iaDoc = null,
@@ -837,7 +842,11 @@ export default function EsquemaEditorModal({
   const draftSaveStatusTimerRef = useRef(null)
   /** Huella del último contenido guardado con salidas (C-OUT-20). */
   const lastSavedFingerprintRef = useRef('')
+  /** Último nombre persistido (para no omitir Guardar solo por renombrar). */
+  const lastSavedTitleRef = useRef('')
   const assetsGeneratingRef = useRef(false)
+  const esquemaNombreRef = useRef(esquemaNombre)
+  esquemaNombreRef.current = esquemaNombre
   /**
    * Ventana iPad/portátil: tamaño preferido del usuario (bordes/esquina),
    * acotado al viewport; celular = pantalla completa.
@@ -3031,7 +3040,7 @@ export default function EsquemaEditorModal({
         ? ` Escala real: ${span.widthM.toFixed(1)} m × ${span.heightM.toFixed(1)} m.`
         : ''
       setToolHint(`Mapa insertado como fondo.${scaleHint} Puede dibujar encima y guardar el esquema.`)
-      setSavePrompt({ title: '' })
+      setSavePrompt({ title: String(esquemaNombreRef.current || '').trim() })
     } finally {
       setBusy(false)
       setPanTick((n) => n + 1)
@@ -7033,7 +7042,15 @@ export default function EsquemaEditorModal({
       return
     }
     if (!dirty) return
-    setSavePrompt({ title: '' })
+    const snapTitle = String(
+      collectDraftSnapshot()?.title
+      || esquemaNombreRef.current
+      || '',
+    ).trim()
+    // No usar el título de ventana («Editar esquema · …») como nombre.
+    const prefill = /^(Editar|Nuevo)\s+esquema/i.test(snapTitle) ? '' : snapTitle
+    const fromProp = String(esquemaNombreRef.current || '').trim()
+    setSavePrompt({ title: fromProp || prefill || '' })
   }
 
   const buildVolumeCalcAdjuntos = async () => {
@@ -7166,8 +7183,9 @@ export default function EsquemaEditorModal({
     mapBasemap,
     mapGeoOrigin: mapGeoOriginRef.current,
     originLngLat: mapGeoOriginRef.current,
-    title: title || '',
-  }), [activeCalcId, activeDespieceId, mapOpacity, mapBasemap, title])
+    // Nombre del esquema (no el título de ventana «Editar esquema · …»).
+    title: String(esquemaNombreRef.current || '').trim() || '',
+  }), [activeCalcId, activeDespieceId, mapOpacity, mapBasemap])
 
   const saveEsquemaDraft = useCallback(async ({ silent = false } = {}) => {
     const key = resolvedDraftKeyRef.current
@@ -7317,6 +7335,9 @@ export default function EsquemaEditorModal({
     applyDraftSnapshot(snap)
     setDirty(false)
     lastSavedFingerprintRef.current = fingerprintEsquemaScene(snap)
+    lastSavedTitleRef.current = String(
+      snap.title || esquemaNombreRef.current || '',
+    ).trim()
     setToolHint('Esquema editable restaurado. Puede modificar y guardar de nuevo.')
     return undefined
   }, [initialSceneSnapshot, applyDraftSnapshot])
@@ -7401,8 +7422,12 @@ export default function EsquemaEditorModal({
     })
     const nextFp = fingerprintEsquemaScene(sceneSnap)
 
-    // Sin cambios de contenido → no regenerar nada; control inmediato (C-OUT-20).
-    if (shouldSkipEsquemaRegen(nextFp, lastSavedFingerprintRef.current)) {
+    // Sin cambios de contenido NI de nombre → no regenerar; control inmediato (C-OUT-20).
+    const titleChanged = titleTxt !== String(lastSavedTitleRef.current || '').trim()
+    if (
+      shouldSkipEsquemaRegen(nextFp, lastSavedFingerprintRef.current)
+      && !titleChanged
+    ) {
       setDirty(false)
       setDraftSaveStatus('saved')
       setBusy(false)
@@ -7642,6 +7667,7 @@ export default function EsquemaEditorModal({
             })
           }
           lastSavedFingerprintRef.current = nextFp
+          lastSavedTitleRef.current = titleTxt
         }
 
         try {
