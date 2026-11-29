@@ -2121,28 +2121,12 @@ export function solidKnifeCutDrawStats(solid) {
   }
 }
 
-function solidsFromSplitCells(solid, leftCells, rightCells, exactVolumes = null, leftSegs = null, rightSegs = null) {
+function solidsFromSplitCells(solid, leftCells, rightCells, exactVolumes = null) {
   if (!leftCells.length || !rightCells.length) {
     return { ok: false, error: CUT_SOLID_MSG.noThrough }
   }
-  const s1 = {
-    type: 'solid3d',
-    id: uid(),
-    color: solid.color,
-    extrudeAxis: solid.extrudeAxis || 'z',
-    viewPlane: solid.viewPlane || 'top',
-    cells: coalesceStackedCells(leftCells),
-  }
-  const s2 = {
-    type: 'solid3d',
-    id: uid(),
-    color: solid.color,
-    extrudeAxis: solid.extrudeAxis || 'z',
-    viewPlane: solid.viewPlane || 'top',
-    cells: coalesceStackedCells(rightCells),
-  }
-  attachCutDraw(s1, leftSegs)
-  attachCutDraw(s2, rightSegs)
+  const s1 = finalizeCutPiece(solid, { cells: leftCells })
+  const s2 = finalizeCutPiece(solid, { cells: rightCells })
   const vOrig = solidVolumeM3(solid)
   if (
     exactVolumes
@@ -2153,9 +2137,251 @@ function solidsFromSplitCells(solid, leftCells, rightCells, exactVolumes = null,
     lockSolidVolume(s2, exactVolumes[1])
     return { ok: true, solids: [s1, s2] }
   }
-  // Volumen: conservar la suma exacta del original (clipping puede perder un hilo).
   const g1 = solidGeomVolumeM3(s1)
   const g2 = solidGeomVolumeM3(s2)
+  const gSum = g1 + g2
+  if (gSum > 1e-12 && Number.isFinite(vOrig) && vOrig > 0) {
+    const v1 = vOrig * (g1 / gSum)
+    lockSolidVolume(s1, v1)
+    lockSolidVolume(s2, vOrig - v1)
+  } else {
+    lockSolidVolume(s1, g1)
+    lockSolidVolume(s2, g2)
+  }
+  return { ok: true, solids: [s1, s2] }
+}
+
+/** Copia geométrica para booleanos (solo celdas; sin loft/cutDraw que deforman el dibujo). */
+function cloneSolidForBoolean(solid) {
+  return {
+    type: 'solid3d',
+    id: solid?.id || uid(),
+    color: solid?.color,
+    extrudeAxis: solid?.extrudeAxis || 'z',
+    viewPlane: solid?.viewPlane || 'top',
+    cells: (solid?.cells || []).map((c) => ({
+      ring: (c.ring || []).map((p) => ({ ...p })),
+      holes: (c.holes || []).map((h) => h.map((p) => ({ ...p }))),
+      z0: Number(c.z0) || 0,
+      z1: Number(c.z1) || 0,
+    })),
+  }
+}
+
+/** Pieza de corte = resultado de booleano tipo Sustraer (sin knifeCut/cutDraw). */
+function finalizeCutPiece(base, piece) {
+  return {
+    type: 'solid3d',
+    id: uid(),
+    color: base.color,
+    extrudeAxis: base.extrudeAxis || 'z',
+    viewPlane: base.viewPlane || 'top',
+    cells: coalesceStackedCells(piece?.cells || []),
+  }
+}
+
+/** Clip 2D de un anillo por el semiplano de la línea a→b (sign ±1). */
+function clipRingByHalfPlane(ring, a, b, sign) {
+  const src = ring || []
+  if (src.length < 3) return null
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  if (Math.hypot(dx, dy) < 1e-12) return null
+  const nx = -dy
+  const ny = dx
+  const len = Math.hypot(nx, ny) || 1
+  const ux = (nx / len) * sign
+  const uy = (ny / len) * sign
+  const BIG = 1e7
+  const hp = [[[
+    [a.x - dx * BIG, a.y - dy * BIG],
+    [b.x + dx * BIG, b.y + dy * BIG],
+    [b.x + dx * BIG + ux * BIG, b.y + dy * BIG + uy * BIG],
+    [a.x - dx * BIG + ux * BIG, a.y - dy * BIG + uy * BIG],
+    [a.x - dx * BIG, a.y - dy * BIG],
+  ]]]
+  const poly = polygonsFromCell({ ring: src, holes: [] })
+  if (!poly) return null
+  const clipped = polygonClipping.intersection(poly, hp)
+  const cells = cellsFromClippingPolys(clipped, 0, 1)
+  if (!cells.length) return null
+  let best = cells[0]
+  let bestA = Math.abs(ringAreaM2(best.ring))
+  for (let i = 1; i < cells.length; i += 1) {
+    const ar = Math.abs(ringAreaM2(cells[i].ring))
+    if (ar > bestA) {
+      bestA = ar
+      best = cells[i]
+    }
+  }
+  return bestA > 1e-12 ? best.ring : null
+}
+
+/** AABB del sólido proyectada al lienzo de la vista plana. */
+function solidCanvasAabb(solid, viewId) {
+  const bb = solidAabbWorld(solid)
+  if (!bb) return null
+  const id = normalizeViewId(viewId)
+  const corners = [
+    { x: bb.minX, y: bb.minY, zCota: bb.minZ },
+    { x: bb.maxX, y: bb.minY, zCota: bb.minZ },
+    { x: bb.maxX, y: bb.maxY, zCota: bb.minZ },
+    { x: bb.minX, y: bb.maxY, zCota: bb.minZ },
+    { x: bb.minX, y: bb.minY, zCota: bb.maxZ },
+    { x: bb.maxX, y: bb.minY, zCota: bb.maxZ },
+    { x: bb.maxX, y: bb.maxY, zCota: bb.maxZ },
+    { x: bb.minX, y: bb.maxY, zCota: bb.maxZ },
+  ]
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const c of corners) {
+    const p = projectWorld3dToCanvas(c, id, 0, null)
+    if (!p) continue
+    minX = Math.min(minX, p.x)
+    maxX = Math.max(maxX, p.x)
+    minY = Math.min(minY, p.y)
+    maxY = Math.max(maxY, p.y)
+  }
+  if (!Number.isFinite(minX)) return null
+  return { minX, maxX, minY, maxY, world: bb }
+}
+
+/**
+ * Sólido-cortador = región de un lado del plano de corte, extruida a través
+ * del sólido (mismo camino geométrico que usa Sustraer con un prisma/cuña).
+ */
+function buildCutHalfCutter(solid, a, b, viewId, sign) {
+  const id = normalizeViewId(viewId)
+  const margin = metersToWorld(0.05)
+  const mode = extrudeModeForView(id)
+
+  if (mode === 'cotas') {
+    const bb = solidAabbWorld(solid)
+    if (!bb) return null
+    const rect = [
+      { x: bb.minX - margin, y: bb.minY - margin },
+      { x: bb.maxX + margin, y: bb.minY - margin },
+      { x: bb.maxX + margin, y: bb.maxY + margin },
+      { x: bb.minX - margin, y: bb.maxY + margin },
+    ]
+    const lineA = id === 'bottom' ? { x: a.x, y: -a.y } : a
+    const lineB = id === 'bottom' ? { x: b.x, y: -b.y } : b
+    const ring = clipRingByHalfPlane(rect, lineA, lineB, sign)
+    if (!ring || ring.length < 3) return null
+    return {
+      type: 'solid3d',
+      id: uid(),
+      cells: [{
+        ring,
+        holes: [],
+        z0: bb.minZ - 0.05,
+        z1: bb.maxZ + 0.05,
+      }],
+    }
+  }
+
+  // Alzados: polígono en el plano de la vista → extruir en profundidad (> espesor).
+  const cab = solidCanvasAabb(solid, id)
+  if (!cab) return null
+  const rect = [
+    { x: cab.minX - margin, y: cab.minY - margin },
+    { x: cab.maxX + margin, y: cab.minY - margin },
+    { x: cab.maxX + margin, y: cab.maxY + margin },
+    { x: cab.minX - margin, y: cab.maxY + margin },
+  ]
+  const ring = clipRingByHalfPlane(rect, a, b, sign)
+  if (!ring || ring.length < 3) return null
+  const meta = viewProfileMeta(id)
+  const bb = cab.world
+  let depthMin
+  let depthMax
+  if (meta.depthAxis === 'y') {
+    depthMin = bb.minY
+    depthMax = bb.maxY
+  } else {
+    depthMin = bb.minX
+    depthMax = bb.maxX
+  }
+  const depthSpan = Math.abs(depthMax - depthMin) + margin * 2
+  const lengthM = Math.max(worldToMeters(depthSpan), 0.05)
+  // faceDepth: empezar antes del sólido en el eje de profundidad.
+  const faceDepthWorld = meta.depthSign >= 0
+    ? depthMin - margin
+    : depthMax + margin
+  const entity = {
+    type: 'polilinea',
+    id: `cut-half-${sign}`,
+    closed: true,
+    points: ring.map((p) => ({ x: p.x, y: p.y })),
+  }
+  const built = extrudeClosedEntity(entity, {
+    viewId: id,
+    lengthM,
+    faceDepthWorld,
+  })
+  if (!built.ok || !built.solid?.cells?.length) return null
+  // Cortador solo geométrico (sin volumeLocked / loft).
+  return cloneSolidForBoolean(built.solid)
+}
+
+/**
+ * Cortar ≡ sustraer del sólido, por separado, cada región del otro lado del plano.
+ * Misma calidad/exactitud que Sustraer (booleanSolids difference).
+ */
+function sliceSolidViaSubtract(solid, a, b, viewId) {
+  const id = normalizeViewId(viewId)
+  const cutterL = buildCutHalfCutter(solid, a, b, id, 1)
+  const cutterR = buildCutHalfCutter(solid, a, b, id, -1)
+  if (!cutterL || !cutterR) {
+    return { ok: false, error: CUT_SOLID_MSG.noThrough }
+  }
+  // Pieza de un lado = sólido − cortador del otro (igual que Sustraer).
+  const leftRaw = booleanSolids([cloneSolidForBoolean(solid), cutterR], 'difference')
+  const rightRaw = booleanSolids([cloneSolidForBoolean(solid), cutterL], 'difference')
+  if (!leftRaw?.cells?.length || !rightRaw?.cells?.length) {
+    return { ok: false, error: CUT_SOLID_MSG.noThrough }
+  }
+  const s1 = finalizeCutPiece(solid, leftRaw)
+  const s2 = finalizeCutPiece(solid, rightRaw)
+  const g1 = solidGeomVolumeM3(s1)
+  const g2 = solidGeomVolumeM3(s2)
+  if (!(g1 > VOL_EPS) || !(g2 > VOL_EPS)) {
+    return { ok: false, error: CUT_SOLID_MSG.noThrough }
+  }
+  const vOrig = solidVolumeM3(solid)
+  // En alzado con pendiente (diagonal/esquina): integración exacta del plano.
+  // Horizontal (Δy≈0) o vertical: la geom. booleana ya es fiable → escalar.
+  if (extrudeModeForView(id) === 'length') {
+    const dy = b.y - a.y
+    const dAlong = b.x - a.x
+    const len = Math.hypot(dAlong, dy) || 1
+    if (Math.abs(dy) > len * 1e-3 && Math.abs(dAlong) > len * 1e-3) {
+      const alongAtCy = (cy) => {
+        const t = (cy - a.y) / dy
+        return a.x + (b.x - a.x) * t
+      }
+      const alongAtZ = (zM) => alongAtCy(cotaToWorldZ(zM, 0))
+      const vL = integrateElevationSideVolume(solid, alongAtZ, id, 1)
+      const vR2 = integrateElevationSideVolume(solid, alongAtZ, id, -1)
+      const useL = Math.abs(vL + (vOrig - vL) - vOrig) <= Math.abs((vOrig - vR2) + vR2 - vOrig)
+        ? vL
+        : (vOrig - vR2)
+      const vSideL = useL
+      const vSideR = vOrig - useL
+      const d1L = Math.abs(g1 - vSideL)
+      const d1R = Math.abs(g1 - vSideR)
+      if (d1L <= d1R) {
+        lockSolidVolume(s1, vSideL)
+        lockSolidVolume(s2, vSideR)
+      } else {
+        lockSolidVolume(s1, vSideR)
+        lockSolidVolume(s2, vSideL)
+      }
+      return { ok: true, solids: [s1, s2] }
+    }
+  }
   const gSum = g1 + g2
   if (gSum > 1e-12 && Number.isFinite(vOrig) && vOrig > 0) {
     const v1 = vOrig * (g1 / gSum)
@@ -2652,7 +2878,8 @@ function sliceSolidDiagonalElevation(solid, a, b, viewId) {
 
 /**
  * Corta un sólido con una línea en la vista activa (plano ⊥ a la vista).
- * a,b = puntos de lienzo (con OSNAP). Vistas planas: top/bottom/front/back/left/right.
+ * Equivalente a Sustraer cada región del otro lado del plano (boolean difference).
+ * a,b = puntos de lienzo (OSNAP o extremos de línea dibujada).
  */
 export function sliceSolidByViewLine(solid, a, b, viewId = 'top') {
   if (!solid?.cells?.length) return { ok: false, error: 'Seleccione un sólido.' }
@@ -2664,34 +2891,7 @@ export function sliceSolidByViewLine(solid, a, b, viewId = 'top') {
   if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) {
     return { ok: false, error: CUT_SOLID_MSG.tooShort }
   }
-
-  if (id === 'top') {
-    return sliceSolidByLine(solid, a, b)
-  }
-  if (id === 'bottom') {
-    // Vista inferior: Y de lienzo invertida respecto a world Y.
-    return sliceSolidByLine(
-      solid,
-      { x: a.x, y: -a.y },
-      { x: b.x, y: -b.y },
-    )
-  }
-
-  // Alzados: línea en (along, altura). Horizontal → Z; vertical → planta; diagonal → losas.
-  const dAlong = b.x - a.x
-  const dVert = b.y - a.y
-  const len = Math.hypot(dAlong, dVert) || 1
-  if (Math.abs(dVert) <= len * 1e-3) {
-    const zCut = worldZToCota((a.y + b.y) / 2, 0)
-    const { left, right } = splitCellsByZ(solid.cells, zCut)
-    return solidsFromSplitCells(solid, left, right)
-  }
-  if (Math.abs(dAlong) <= len * 1e-3) {
-    const along = (a.x + b.x) / 2
-    const [pa, pb] = elevationVerticalCutLineXy(along, id)
-    return sliceSolidByLine(solid, pa, pb)
-  }
-  return sliceSolidDiagonalElevation(solid, a, b, id)
+  return sliceSolidViaSubtract(solid, a, b, id)
 }
 
 /** AABB 2D de un sólido en XY (para hit-test simple en vista superior). */
