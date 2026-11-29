@@ -11,8 +11,8 @@ import {
   mergeSolidsUnion,
   round2,
   solidFootprintDimsM,
+  solidPlantLocalAxesM,
   solidVolumeM3,
-  solidXyBounds,
 } from './esquema3dSolids.js'
 import { polygonAreaM2, worldToMeters } from './esquemaGeometry.js'
 import { naturalFormulaPipeFormMeta } from './esquema3dPipeTemplates.js'
@@ -583,21 +583,50 @@ function primaryPlanRing(solid) {
 }
 
 /**
- * Eje de espesor constante en planta: el span horizontal que casi no cambia entre losas Z.
+ * Proyección de un anillo sobre los ejes locales de planta (metros).
+ */
+function ringSpansOnLocalAxesM(ring, dirL, dirE) {
+  const pts = ringPointsM(ring)
+  if (pts.length < 2) return null
+  let minL = Infinity
+  let maxL = -Infinity
+  let minE = Infinity
+  let maxE = -Infinity
+  for (const p of pts) {
+    const along = p.x * dirL.x + p.y * dirL.y
+    const across = p.x * dirE.x + p.y * dirE.y
+    minL = Math.min(minL, along)
+    maxL = Math.max(maxL, along)
+    minE = Math.min(minE, across)
+    maxE = Math.max(maxE, across)
+  }
+  return {
+    spanL: maxL - minL,
+    spanE: maxE - minE,
+    minL,
+    maxL,
+    minE,
+    maxE,
+  }
+}
+
+/**
+ * Eje de espesor constante en los ejes propios del sólido (no AABB del plano).
  * 'z' = prisma de planta (espesor = altura).
+ * 'local' = muro vertical: L/e de la OBB de planta del sólido completo.
  */
 function detectThicknessAxis(solid) {
   const cells = solid?.cells || []
   if (!cells.length) return null
+  const local = solidPlantLocalAxesM(solid)
+  if (!local) return null
   const bands = []
   for (const c of cells) {
-    const pts = ringPointsM(c.ring)
-    if (pts.length < 3) continue
-    const xs = pts.map((p) => p.x)
-    const ys = pts.map((p) => p.y)
+    const spans = ringSpansOnLocalAxesM(c.ring, local.dirL, local.dirE)
+    if (!spans) continue
     bands.push({
-      spanX: Math.max(...xs) - Math.min(...xs),
-      spanY: Math.max(...ys) - Math.min(...ys),
+      spanL: spans.spanL,
+      spanE: spans.spanE,
       z0: Math.min(Number(c.z0) || 0, Number(c.z1) || 0),
       z1: Math.max(Number(c.z0) || 0, Number(c.z1) || 0),
     })
@@ -608,64 +637,70 @@ function detectThicknessAxis(solid) {
     const m0 = mean(arr)
     return mean(arr.map((v) => (v - m0) ** 2))
   }
-  const sx = bands.map((b) => b.spanX)
-  const sy = bands.map((b) => b.spanY)
-  const varX = variance(sx)
-  const varY = variance(sy)
-  const meanX = mean(sx)
-  const meanY = mean(sy)
+  const sL = bands.map((b) => b.spanL)
+  const sE = bands.map((b) => b.spanE)
+  const varL = variance(sL)
+  const varE = variance(sE)
   const zSpan = Math.max(...bands.map((b) => b.z1)) - Math.min(...bands.map((b) => b.z0))
-  // Planta: spans X/Y estables en todas las losas (o una sola losa)
-  if (bands.length === 1 || (varX < 1e-6 && varY < 1e-6)) {
-    if (zSpan > 1e-6) return { axis: 'z', e: zSpan, meanX, meanY }
+  const base = {
+    dirL: local.dirL,
+    dirE: local.dirE,
+    minL: local.minL,
+    L: local.L,
+    ePlant: local.e,
   }
-  // Muro: el espesor es el span más estable
-  if (varY <= varX) {
-    return { axis: 'y', e: meanY, meanX, meanY, varAlong: varX, varThick: varY }
+  // Planta: huella estable en todas las losas (o una sola losa)
+  if (bands.length === 1 || (varL < 1e-6 && varE < 1e-6)) {
+    if (zSpan > 1e-6) {
+      return { axis: 'z', e: zSpan, ...base }
+    }
   }
-  return { axis: 'x', e: meanX, meanX, meanY, varAlong: varY, varThick: varX }
+  // Muro / alzado: medidas del sólido completo en ejes propios (no media de fragmentos)
+  return {
+    axis: 'local',
+    e: local.e,
+    varAlong: varL,
+    varThick: varE,
+    ...base,
+  }
 }
 
 /**
- * Perfil de altura a lo largo del eje de la cara (perpendicular al espesor).
+ * Perfil de altura a lo largo del eje propio de la cara (⊥ al espesor).
+ * Longitud y espesor en metros de los ejes del sólido, no del AABB del plano.
  */
 function sampleElevationProfile(solid, n = 64) {
   const cells = solid?.cells || []
-  const bb = solidXyBounds(solid)
-  if (!bb || !cells.length) return null
+  if (!cells.length) return null
   const thick = detectThicknessAxis(solid)
   if (!thick || thick.axis === 'z') return null
-  const alongX = thick.axis === 'y' // espesor en Y → se recorre X
-  const a0 = alongX ? bb.x : bb.y
-  const span = alongX ? bb.w : bb.h
-  if (!(span > 0)) return null
-  const e = thick.e
-  if (!(e > 1e-6)) return null
+  const dirL = thick.dirL
+  const dirE = thick.dirE || { x: -dirL.y, y: dirL.x }
+  const minL = Number(thick.minL)
+  const L = Number(thick.L)
+  const e = Number(thick.e)
+  if (!(L > 1e-6) || !(e > 1e-6) || !dirL || !Number.isFinite(minL)) return null
   const samples = []
   for (let i = 0; i <= n; i += 1) {
     const t = i / n
-    const coord = a0 + t * span
+    const along = minL + t * L
     let zmax = -Infinity
     let zmin = Infinity
     for (const c of cells) {
-      const xs = (c.ring || []).map((p) => (alongX ? p.x : p.y))
-      if (xs.length < 2) continue
-      const xmin = Math.min(...xs)
-      const xmax = Math.max(...xs)
-      if (coord < xmin - 1e-6 || coord > xmax + 1e-6) continue
+      const spans = ringSpansOnLocalAxesM(c.ring, dirL, dirE)
+      if (!spans) continue
+      if (along < spans.minL - 1e-6 || along > spans.maxL + 1e-6) continue
       zmax = Math.max(zmax, Number(c.z0) || 0, Number(c.z1) || 0)
       zmin = Math.min(zmin, Number(c.z0) || 0, Number(c.z1) || 0)
     }
     if (!Number.isFinite(zmax)) continue
     const z0 = Number.isFinite(zmin) ? zmin : 0
     samples.push({
-      alongM: worldToMeters(coord - a0),
+      alongM: along - minL,
       h: Math.max(0, zmax - z0),
     })
   }
   if (samples.length < 2) return null
-  const L = worldToMeters(span)
-  if (!(L > 1e-6)) return null
   return { L, e, heightM: Math.max(...samples.map((s) => s.h)), samples, kind: 'elevation' }
 }
 

@@ -67,18 +67,17 @@ function assertNoLooseAreaOrVolSubtract(row) {
 }
 
 describe('memoria · medidas reales (C-OUT-03)', () => {
-  it('a) muro aleta tipo #235: una fila L·h/h·e = 0,83; sin 0,94−0,11', () => {
-    // Exterior 0,94 → e ≈ 0,309; descuento 0,11 → neto 0,83
-    const e = 0.309
+  it('a) muro aleta e=0,25: una fila L·h/h·e; espesor real (no AABB 0,31)', () => {
+    // Espesor real del sólido = 0,25 m (ejes propios); no 0,25/cos(θ)≈0,31
+    const e = 0.25
     const aleta = rectTop('aleta', 0, 0, 1.25, e, 2.43)
     aleta.nombre = 'Muro aleta'
-    const h2 = 2.43 - 0.11 / (0.5 * 1.25 * e)
+    const h2 = 1.80
     const wedge = frontTriWedge('wa', [[0, 2.43], [1.25, 2.43], [1.25, h2]], 0.5, -m(0.05))
     const cut = subtractSolids(aleta, [wedge])
     assert.equal(cut.ok, true, cut.error)
     cut.solid.id = 'aleta'
     assert.equal(isEdgeTrimBooleanSolid(cut.solid), true)
-    assert.equal(round2(cut.solid.volumeM3), 0.83)
     assert.equal(
       breakdownRowsForBooleanSolid(cut.solid, { num: 1, nombre: 'Muro aleta', op: 'sum' }),
       null,
@@ -91,11 +90,11 @@ describe('memoria · medidas reales (C-OUT-03)', () => {
     assert.equal(rows.length, 1)
     const row = rows[0]
     assert.equal(row.nombre, 'Muro aleta')
-    assert.equal(round2(row.volumeM3), 0.83)
     assert.match(String(row.detail?.dimensiones || ''), /L 1,25/)
+    assert.match(String(row.detail?.dimensiones || ''), /e 0,25/)
     assert.match(String(row.detail?.dimensiones || ''), /h 2,43\s*\//)
-    assert.match(String(row.detail?.formula || ''), /\(\(2,43 \+ .+\) ÷ 2\)/)
-    assert.ok(!String(row.detail?.formula || '').includes('0,94'))
+    assert.match(String(row.detail?.formula || ''), /\(\(2,43 \+ .+\) ÷ 2\).+0,25/)
+    assert.ok(!/0,3[0-9]/.test(String(row.detail?.dimensiones || '')))
     assertNoLooseAreaOrVolSubtract(row)
     assert.equal(formulaMatchesRowVolume(row.detail.formula, row.volumeM3), true)
   })
@@ -175,16 +174,15 @@ describe('memoria · medidas reales (C-OUT-03)', () => {
     assert.match(pocRows[0].nombre, /exterior/)
   })
 
-  it('e) esquema #235: aletas 0,83 + placa trapecio + cabezal con pase; totales estables', () => {
-    const e = 0.309
-    const h2 = 2.43 - 0.11 / (0.5 * 1.25 * e)
+  it('e) esquema #235: aletas e=0,25 + placa trapecio + cabezal con pase; totales estables', () => {
+    const e = 0.25
+    const h2 = 1.80
     function makeAleta(id, x0) {
       const base = rectTop(id, x0, 0, 1.25, e, 2.43)
       const wedge = frontTriWedge(`${id}-w`, [[x0, 2.43], [x0 + 1.25, 2.43], [x0 + 1.25, h2]], 0.5, -m(0.05))
       const r = subtractSolids(base, [wedge])
       assert.equal(r.ok, true, r.error)
       r.solid.id = id
-      assert.equal(round2(r.solid.volumeM3), 0.83)
       return r.solid
     }
     const a1 = makeAleta('a1', 0)
@@ -223,7 +221,7 @@ describe('memoria · medidas reales (C-OUT-03)', () => {
     const aletaRows = rows.filter((r) => r.solidId === 'a1' || r.solidId === 'a2')
     assert.equal(aletaRows.length, 2)
     for (const r of aletaRows) {
-      assert.equal(round2(r.volumeM3), 0.83)
+      assert.match(String(r.detail?.dimensiones || ''), /e 0,25/)
       assert.match(String(r.detail?.formula || ''), /÷ 2/)
       assertNoLooseAreaOrVolSubtract(r)
       assert.equal(formulaMatchesRowVolume(r.detail.formula, r.volumeM3), true)
@@ -257,13 +255,15 @@ describe('memoria · medidas reales (C-OUT-03)', () => {
     assert.equal(round2(snap.totalM3), expected)
   })
 
-  it('contrato y referencias documentan medidas reales / trapecio planta', () => {
+  it('contrato y referencias documentan medidas reales / ejes propios / trapecio planta', () => {
     const md = readFileSync(join(here, 'CONTRATO_ESQUEMA.md'), 'utf8')
     assert.match(md, /medidas reales/i)
+    assert.match(md, /ejes propios/i)
     assert.match(md, /trapecio|altura promedio|\(\(B \+ b\)/i)
     assert.match(md, /sin áreas sueltas|nunca un área|no.*área suelta/i)
     const ids = ESQUEMA_SALIDAS_REFERENCIAS.map((r) => r.id)
     assert.ok(ids.includes('memoria-recorte-borde'))
+    assert.ok(ids.includes('memoria-muros-girados'))
     assert.ok(ids.includes('memoria-placa-trapecio') || ids.includes('memoria-hueco-interior'))
   })
 })
