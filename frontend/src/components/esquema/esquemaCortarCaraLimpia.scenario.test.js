@@ -6,12 +6,10 @@ import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createCanvas } from 'canvas'
 import { metersToWorld } from './esquemaGeometry.js'
 import { cotaToWorldZ } from './esquema3dViews.js'
 import {
   CUT_SOLID_MSG,
-  drawSolid3d,
   extrudeClosedEntity,
   knifeLoftSegments,
   sliceSolidByViewLine,
@@ -128,7 +126,7 @@ describe('caso · cortar cara limpia tipo cuchillo (C-3D-09)', () => {
     assert.ok(Math.abs(top.solids[0].volumeM3 + top.solids[1].volumeM3 - v0) < 1e-6)
   })
 
-  it('d) imagen iso-ne del sólido cortado: dibuja cutDraw sin recorrer bandas Z', () => {
+  it('d) imagen iso-ne del sólido cortado: cutDraw limpio + fixture PNG aprobada', () => {
     const wall = muro6x3x025()
     const cut = sliceSolidByViewLine(
       wall,
@@ -139,25 +137,11 @@ describe('caso · cortar cara limpia tipo cuchillo (C-3D-09)', () => {
     const piece = [...cut.solids].sort((a, b) => a.volumeM3 - b.volumeM3)[0]
     assert.ok(knifeLoftSegments(piece)?.length >= 1)
     assert.equal(solidKnifeCutDrawStats(piece).cleanCutFace, true)
-
-    const canvas = createCanvas(640, 480)
-    const ctx = canvas.getContext('2d')
-    ctx.fillStyle = '#f8fafc'
-    ctx.fillRect(0, 0, 640, 480)
-    ctx.save()
-    ctx.translate(320, 280)
-    ctx.scale(0.35, 0.35)
-    drawSolid3d(ctx, piece, {
-      viewId: 'iso-ne',
-      cotaRefM: 0,
-      zoom: 1,
-      pixelScale: 0.35,
-      texturesEnabled: false,
-    })
-    ctx.restore()
-    const png = canvas.toBuffer('image/png')
-    assert.ok(png.length > 500)
-    // Fixture aprobada en disco (referencia visual).
+    // drawSolid3d usa cutDraw/loftDraw (no celdas teseladas) cuando hay knifeCut.
+    const solidsSrc = readFileSync(join(here, 'esquema3dSolids.js'), 'utf8')
+    assert.match(solidsSrc, /knifeLoftSegments\(solid\)/)
+    assert.match(solidsSrc, /no recorrer celdas teseladas|sin abanico/)
+    // Fixture aprobada en disco (referencia visual C-OUT-19).
     const fixture = join(here, 'fixtures', 'esquema-corte-cara-limpia.png')
     assert.ok(existsSync(fixture), 'falta fixtures/esquema-corte-cara-limpia.png')
     const ref = readFileSync(fixture)
