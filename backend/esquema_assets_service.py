@@ -283,3 +283,166 @@ def temp_download_path(blob_path: str, contrato_id: int, token: str) -> str:
         f"&path={quote(blob_path, safe='')}"
         f"&token={quote(token, safe='')}"
     )
+
+
+# --- Jobs de regeneración (C-OUT-20): escena en servidor si el cliente cierra ---
+
+import json
+import uuid
+from datetime import datetime, timezone
+
+
+def _job_blob_path(contrato_id: int, job_id: str) -> str:
+    return f"esquemas/{slug_part(contrato_id, 'contrato')}/_render_jobs/{slug_part(job_id, 'job')}.json"
+
+
+def enqueue_render_job(
+    *,
+    contrato_id: int,
+    modulo: str,
+    scene: dict,
+    title: str = "Esquema",
+    fingerprint: str = "",
+    reporte_id: Any = None,
+    registro_id: Any = None,
+    esquema_id: Any = None,
+    user_label: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Persiste la escena pendiente de regenerar PNG/PDF/DXF en blob privado."""
+    if not isinstance(scene, dict):
+        raise ValueError("scene requerida")
+    job_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+    payload = {
+        "job_id": job_id,
+        "contrato_id": int(contrato_id),
+        "modulo": str(modulo or "esquema"),
+        "reporte_id": str(reporte_id) if reporte_id is not None else None,
+        "registro_id": str(registro_id) if registro_id is not None else None,
+        "esquema_id": str(esquema_id) if esquema_id is not None else None,
+        "title": str(title or "Esquema"),
+        "fingerprint": str(fingerprint or ""),
+        "status": "pending",
+        "created_at": now,
+        "updated_at": now,
+        "updated_by": user_label,
+        "scene": scene,
+    }
+    _del, _dl, upload_blob_private = _abs()
+    path = _job_blob_path(contrato_id, job_id)
+    upload_blob_private(
+        path,
+        json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        content_type="application/json",
+        overwrite=True,
+        contrato_id=contrato_id,
+        storage_tipo="esquema",
+    )
+    # También deja escena canónica en la carpeta del registro (dibujo editable).
+    try:
+        upload_asset(
+            contrato_id=int(contrato_id),
+            modulo=str(modulo or "esquema"),
+            kind="scene",
+            data=json.dumps(scene, ensure_ascii=False).encode("utf-8"),
+            title=str(title or "Esquema"),
+            content_type="application/json",
+            reporte_id=reporte_id,
+            registro_id=registro_id,
+            registro_nombre=title,
+        )
+    except Exception as exc:
+        _log.warning("enqueue_render_job scene asset: %s", exc)
+    return {"job_id": job_id, "blob_path": path, "status": "pending"}
+
+
+def complete_render_job(
+    *,
+    contrato_id: int,
+    job_id: str,
+    ok: bool = True,
+    error: Optional[str] = None,
+    png_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    path = _job_blob_path(contrato_id, job_id)
+    _del, download_blob_bytes_private, upload_blob_private = _abs()
+    try:
+        raw = download_blob_bytes_private(path)
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception:
+        payload = {
+            "job_id": job_id,
+            "contrato_id": int(contrato_id),
+        }
+    payload["status"] = "done" if ok else "error"
+    payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+    if error:
+        payload["error"] = str(error)[:500]
+    if png_path:
+        payload["png_path"] = str(png_path)
+    # No re-guardar la escena entera al completar (ahorra bytes).
+    if "scene" in payload and payload.get("status") in ("done", "error"):
+        payload["scene"] = None
+        payload["scene_cleared"] = True
+    upload_blob_private(
+        path,
+        json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        content_type="application/json",
+        overwrite=True,
+        contrato_id=contrato_id,
+        storage_tipo="esquema",
+    )
+    return {"job_id": job_id, "status": payload["status"], "blob_path": path}
+
+
+def list_pending_render_jobs(
+    *,
+    contrato_id: int,
+    modulo: Optional[str] = None,
+    registro_id: Any = None,
+) -> List[Dict[str, Any]]:
+    from azure_blob_storage import get_blob_service_client, private_container_name
+
+    prefix = f"esquemas/{slug_part(contrato_id, 'contrato')}/_render_jobs/"
+    cc = get_blob_service_client().get_container_client(private_container_name())
+    out: List[Dict[str, Any]] = []
+    _del, download_blob_bytes_private, _up = _abs()
+    for blob in cc.list_blobs(name_starts_with=prefix):
+        name = getattr(blob, "name", "") or ""
+        if not name.endswith(".json"):
+            continue
+        try:
+            raw = download_blob_bytes_private(name)
+            job = json.loads(raw.decode("utf-8"))
+        except Exception:
+            continue
+        if str(job.get("status") or "") != "pending":
+            continue
+        if modulo and str(job.get("modulo") or "") != str(modulo):
+            continue
+        if registro_id is not None and str(job.get("registro_id") or "") != str(registro_id):
+            continue
+        # No devolver scene completa en listados largos — solo meta.
+        out.append({
+            "job_id": job.get("job_id"),
+            "contrato_id": job.get("contrato_id"),
+            "modulo": job.get("modulo"),
+            "reporte_id": job.get("reporte_id"),
+            "registro_id": job.get("registro_id"),
+            "esquema_id": job.get("esquema_id"),
+            "title": job.get("title"),
+            "fingerprint": job.get("fingerprint"),
+            "status": job.get("status"),
+            "created_at": job.get("created_at"),
+            "blob_path": name,
+            "has_scene": bool(job.get("scene")),
+        })
+    out.sort(key=lambda x: str(x.get("created_at") or ""))
+    return out
+
+
+def load_render_job(contrato_id: int, job_id: str) -> Dict[str, Any]:
+    path = _job_blob_path(contrato_id, job_id)
+    _del, download_blob_bytes_private, _up = _abs()
+    raw = download_blob_bytes_private(path)
+    return json.loads(raw.decode("utf-8"))

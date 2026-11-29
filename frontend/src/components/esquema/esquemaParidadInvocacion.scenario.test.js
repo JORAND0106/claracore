@@ -105,9 +105,9 @@ describe('caso 34 · paridad de invocación del esquema', () => {
     assert.match(form, /onTramoCoordsChange/)
     assert.match(form, /planillaParamsPatchFromSeed/)
     assert.match(form, /norte_abs_inicial/)
-    // onSave del modal incluye coordRows
+    // onSave del modal incluye coordRows (snapshot capturado antes del job bg C-OUT-20)
     const modal = readSrc(ESQUEMA_EDITOR_CANONICAL)
-    assert.match(modal, /coordRows:\s*Array\.isArray\(coordRowsRef\.current\)/)
+    assert.match(modal, /coordRows:\s*coordSnap|coordRows:\s*Array\.isArray\(coordRowsRef\.current\)/)
   })
 
   it('contrato C-TX-08 + caso 34 cableados', () => {
