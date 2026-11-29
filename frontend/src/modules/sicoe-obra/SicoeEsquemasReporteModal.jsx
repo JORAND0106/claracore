@@ -7,12 +7,13 @@ import EsquemaEditorModal from '../../components/esquema/EsquemaEditorModal'
 import { SICOE_POPUP_SOBRE_CARPETA_Z } from './sicoeZIndex'
 import { presentEsquemaExportPopup } from '../../components/esquema/esquemaExportHost'
 import { applyEsquemaSaveBundle } from '../../components/esquema/applyEsquemaSaveBundle'
-import { dataUriEsquemaAFile } from './sicoeGraficosHelpers.js'
+import { dataUriEsquemaAFile, urlADataUriParaEsquema } from './sicoeGraficosHelpers.js'
 import { prepararEsquemaParaUpload } from '../../comprimirImagen.js'
 import SicoeEsquemaAsignarPopup from './SicoeEsquemaAsignarPopup'
 import {
   buildEsquemaHistorialEntrada,
   listarEsquemasDelReporte,
+  nombreEsquemaParaEditor,
   nuevoEsquemaId,
   planificarActualizacionVersionEsquema,
   planificarAsignacionEsquema,
@@ -149,6 +150,7 @@ export default function SicoeEsquemasReporteModal({
   const [editorOpen, setEditorOpen] = useState(false)
   const [editTarget, setEditTarget] = useState(null) // esquema row or null=nuevo
   const editTargetRef = useRef(null)
+  const [editInitialDataUri, setEditInitialDataUri] = useState(null)
   const [pendingSave, setPendingSave] = useState(null) // { dataUrl, extras, entrada, editTarget }
   useEffect(() => { editTargetRef.current = editTarget }, [editTarget])
   const [assignOpen, setAssignOpen] = useState(false)
@@ -242,6 +244,7 @@ export default function SicoeEsquemasReporteModal({
 
   const abrirNuevo = () => {
     setEditTarget(null)
+    setEditInitialDataUri(null)
     setEditorOpen(true)
     setErr('')
     setAssignErr('')
@@ -254,9 +257,17 @@ export default function SicoeEsquemasReporteModal({
       return
     }
     setEditTarget(row)
+    setEditInitialDataUri(null)
     setEditorOpen(true)
     setErr('')
     setAssignErr('')
+    // Legacy / cualquier edición: cargar PNG de fondo como el wizard (C-OUT-10).
+    const url = row?.url || row?.miniatura || null
+    if (url) {
+      void urlADataUriParaEsquema(url).then((dataUri) => {
+        if (dataUri) setEditInitialDataUri(dataUri)
+      }).catch(() => { /* fondo opcional */ })
+    }
   }
 
   const abrirReasignar = (row) => {
@@ -824,24 +835,27 @@ export default function SicoeEsquemasReporteModal({
         <EsquemaEditorModal
           t={t}
           title={editTarget
-            ? `Editar esquema · ${editTarget.nombre}`
+            ? `Editar esquema · ${nombreEsquemaParaEditor(editTarget) || editTarget.nombre || ''}`
             : `Nuevo esquema · Reporte #${reporte?.numero_reporte ?? ''}`}
-          esquemaNombre={editTarget?.nombre || ''}
+          esquemaNombre={nombreEsquemaParaEditor(editTarget)}
           contratoId={contratoId}
           draftModule="sicoe_reporte_esquema"
           draftEntityId={`${reporte?.id || 'rep'}-${editTarget?.esquema_id || 'nuevo'}`}
           initialSceneSnapshot={migrateEsquemaSceneToCurrent(
             editTarget?.scene || null,
-            { nombre: editTarget?.nombre || '' },
+            { nombre: nombreEsquemaParaEditor(editTarget) },
           )}
-          initialDataUri={null}
+          initialDataUri={editInitialDataUri}
           deferExportPopup
           onExportsReady={onExportsReady}
           iaDoc={{
             ambito: 'sicoe_reporte_esquema',
             docKey: `sicoe-rep-${reporte?.id || 'x'}-${editTarget?.esquema_id || 'nuevo'}`,
           }}
-          onClose={() => setEditorOpen(false)}
+          onClose={() => {
+            setEditorOpen(false)
+            setEditInitialDataUri(null)
+          }}
           onSave={onSaveEditor}
         />
       )}
