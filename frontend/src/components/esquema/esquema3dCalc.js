@@ -1021,8 +1021,8 @@ export function describePlantPrismFace(solid, volumeM3) {
     }
   }
 
-  // Polígono >4: trapecio equivalente por dos aristas paralelas dominantes
-  // (B, b reales; h = 2·área/(B+b) para que la fórmula = volumen).
+  // Polígono >4: trapecio por dos aristas paralelas dominantes.
+  // h = distancia perpendicular entre las bases (nunca lado inclinado ni 2·área/(B+b)).
   if (pts.length > 4) {
     const area = shoelaceAreaM2(pts)
     const edges = []
@@ -1032,7 +1032,7 @@ export function describePlantPrismFace(solid, volumeM3) {
       const dx = b.x - a.x
       const dy = b.y - a.y
       const len = Math.hypot(dx, dy)
-      if (len > 0.15) edges.push({ a, dx, dy, len })
+      if (len > 0.15) edges.push({ a, b, dx, dy, len })
     }
     let best = null
     for (let i = 0; i < edges.length; i += 1) {
@@ -1050,37 +1050,31 @@ export function describePlantPrismFace(solid, volumeM3) {
         const b = Math.min(u.len, v.len)
         if (Math.abs(B - b) <= Math.max(0.02, B * 0.02)) continue // casi rect → dejar rect/tri
         const score = B + b + hGeom
-        if (!best || score > best.score) best = { B, b, hGeom, score }
+        if (!best || score > best.score) best = { B, b, h: hGeom, score, u, v }
       }
     }
-    if (best && area > 1e-9) {
-      const hArea = (2 * area) / (best.B + best.b)
-      let eUse = e
-      {
-        const f2 = (n) => fmtMemoria(n, 2)
-        let formula = `((${f2(best.B)} + ${f2(best.b)}) ÷ 2) × ${f2(hArea)} × ${f2(eUse)}`
-        if (!formulaMatchesRowVolume(formula, V)) {
-          const avgShown = round2(
-            (Number(String(f2(best.B)).replace(',', '.')) + Number(String(f2(best.b)).replace(',', '.'))) / 2,
-          )
-          const hShown = Number(String(f2(hArea)).replace(',', '.'))
-          if (avgShown > 0 && hShown > 0) eUse = V / (avgShown * hShown)
-        }
-      }
+    if (best && best.h > 1e-6) {
+      const trapArea = ((best.B + best.b) / 2) * best.h
+      // Anillo auto-solapado: el área shoelace no es la del trapecio medible (acotado).
+      const inflated = area > trapArea * 1.12
+      const Vuse = (inflated && Number.isFinite(e) && e > 0) ? (trapArea * e) : V
       const built = buildMemoriaFormulaMatchingVolume((f) => ({
-        formula: `((${f(best.B)} + ${f(best.b)}) ÷ 2) × ${f(hArea)} × ${f(eUse)}`,
-        dimensiones: `B ${f(best.B)} · b ${f(best.b)} · h ${f(hArea)} · e ${f(eUse)}`,
-      }), V)
-      if (formulaMatchesRowVolume(built.formula, V)) {
+        formula: `((${f(best.B)} + ${f(best.b)}) ÷ 2) × ${f(best.h)} × ${f(e)}`,
+        dimensiones: `B ${f(best.B)} · b ${f(best.b)} · h ${f(best.h)} · e ${f(e)}`,
+      }), Vuse)
+      if (formulaMatchesRowVolume(built.formula, Vuse)) {
+        const shownVol = round2(evalMemoriaFormula(built.formula) ?? Vuse)
         return {
           forma: 'Prisma de planta trapezoidal',
           dimensiones: built.dimensiones,
           formula: built.formula,
           formaCalculo: built.formaCalculo,
           longM: best.B,
-          anchM: hArea,
-          espesorM: eUse,
-          altura: eUse,
+          anchM: best.h,
+          espesorM: e,
+          altura: e,
+          // Si el anillo estaba inflado, el volumen de fila = trapecio medible.
+          volumeM3Override: inflated ? shownVol : undefined,
         }
       }
     }
@@ -1541,6 +1535,20 @@ export function freezeCalcSnapshot(calc, solids) {
         detail.formaCalculo = `Volumen común = ${fmt(r.volumeM3)} m³`
       }
     }
+    // Trapecio medible (h perpendicular): si el anillo estaba inflado, usar el volumen
+    // de la figura acotada — no el shoelace auto-solapado.
+    let rowVol = r.volumeM3
+    let rowSigned = r.signedM3
+    if (
+      detail
+      && Number.isFinite(detail.volumeM3Override)
+      && line.op === 'sum'
+      && !r.shared
+    ) {
+      rowVol = round2(detail.volumeM3Override)
+      rowSigned = rowVol
+      detail.volumeM3 = rowVol
+    }
     const targetNombre = line.discountFromSolidId
       ? ((calc?.lines || []).find((l) => l.solidId === line.discountFromSolidId)?.nombre || null)
       : null
@@ -1552,8 +1560,8 @@ export function freezeCalcSnapshot(calc, solids) {
       discountFromSolidId: line.discountFromSolidId || null,
       discountFromNombre: targetNombre,
       ok: true,
-      volumeM3: r.volumeM3,
-      signedM3: r.signedM3,
+      volumeM3: rowVol,
+      signedM3: rowSigned,
       detail,
     })
 
@@ -1587,8 +1595,8 @@ export function freezeCalcSnapshot(calc, solids) {
       lineId: line.id,
       nombre: line.nombre,
       op: line.op,
-      volumeM3: round2(r.volumeM3),
-      signedM3: round2(r.signedM3),
+      volumeM3: round2(rowVol),
+      signedM3: round2(rowSigned),
       countsInTotal: r.countsInTotal !== false,
       color: detail?.color || r.solid?.color || '#0f766e',
       textureId: detail?.textureId || r.solid?.textureId || null,
@@ -1858,6 +1866,8 @@ export function describeSolidForMemoria(solid) {
         dimensiones: face.dimensiones,
         formula: face.formula,
         formaCalculo: face.formaCalculo,
+        volumeM3: Number.isFinite(face.volumeM3Override) ? face.volumeM3Override : base.volumeM3,
+        volumeM3Override: face.volumeM3Override,
       }
     }
   }

@@ -151,6 +151,127 @@ const EXTRUDE_COTA_PLACEHOLDERS = {
   inferior: '1501,603',
 }
 
+/**
+ * Fila editable Cota superior | Altura | Cota inferior (o Longitud) para el
+ * panel de propiedades al seleccionar un sólido extruido (C-3D-05).
+ */
+export function EsquemaSolidExtrudeFields({
+  t,
+  ui,
+  mode = 'cotas', // 'cotas' | 'length'
+  initialCotas = null,
+  defaultLengthM = null,
+  onApply,
+}) {
+  const [cotas, setCotas] = useState(() => {
+    if (initialCotas && (initialCotas.superior != null || initialCotas.inferior != null)) {
+      const superior = initialCotas.superior != null ? String(initialCotas.superior) : ''
+      const inferior = initialCotas.inferior != null ? String(initialCotas.inferior) : ''
+      const altura = initialCotas.altura != null
+        ? String(initialCotas.altura)
+        : (() => {
+          const s = Number(String(superior).replace(',', '.'))
+          const i = Number(String(inferior).replace(',', '.'))
+          return Number.isFinite(s) && Number.isFinite(i) ? formatCota3(s - i) : ''
+        })()
+      return { superior, inferior, altura, lastKept: 'inferior' }
+    }
+    return { superior: '', inferior: '', altura: '', lastKept: 'inferior' }
+  })
+  const [lengthM, setLengthM] = useState(() => (
+    defaultLengthM != null && Number(defaultLengthM) > 0 ? String(defaultLengthM) : ''
+  ))
+  const [error, setError] = useState('')
+  const fieldInputStyle = {
+    ...inputStyle(t),
+    fontSize: 12,
+    minHeight: 32,
+    width: '100%',
+    boxSizing: 'border-box',
+  }
+  const editCota = (field) => (e) => {
+    setError('')
+    setCotas((prev) => syncExtrudeCotasFields(prev, field, e.target.value))
+  }
+  const apply = () => {
+    setError('')
+    if (mode === 'cotas') {
+      const resolved = resolveExtrudeCotasPair(cotas)
+      if (!resolved.ok) {
+        setError(resolved.error || 'Revise las cotas.')
+        return
+      }
+      onApply?.({
+        cotaSuperior: resolved.cotaSuperior,
+        cotaInferior: resolved.cotaInferior,
+        altura: resolved.altura,
+      }, (err) => setError(err || ''))
+    } else {
+      onApply?.({ lengthM }, (err) => setError(err || ''))
+    }
+  }
+  return (
+    <div data-testid="esquema-solid-extrude-fields" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {mode === 'cotas' ? (
+        <div
+          data-testid="esquema-props-cotas-fila"
+          style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6, alignItems: 'end' }}
+        >
+          <label style={{ ...labelStyle(t), margin: 0, fontSize: 'var(--cc-caption)' }} title="Cota superior (m)">
+            Cota superior
+            <input
+              value={cotas.superior}
+              onChange={editCota('superior')}
+              onBlur={apply}
+              style={fieldInputStyle}
+              inputMode="decimal"
+              data-testid="esquema-props-cota-sup"
+            />
+          </label>
+          <label style={{ ...labelStyle(t), margin: 0, fontSize: 'var(--cc-caption)' }} title="Altura = superior − inferior (±)">
+            Altura
+            <input
+              value={cotas.altura}
+              onChange={editCota('altura')}
+              onBlur={apply}
+              style={fieldInputStyle}
+              inputMode="decimal"
+              data-testid="esquema-props-altura"
+            />
+          </label>
+          <label style={{ ...labelStyle(t), margin: 0, fontSize: 'var(--cc-caption)' }} title="Cota inferior (m)">
+            Cota inferior
+            <input
+              value={cotas.inferior}
+              onChange={editCota('inferior')}
+              onBlur={apply}
+              style={fieldInputStyle}
+              inputMode="decimal"
+              data-testid="esquema-props-cota-inf"
+            />
+          </label>
+        </div>
+      ) : (
+        <label style={{ ...labelStyle(t), margin: 0, fontSize: 'var(--cc-caption)' }} title="Longitud de extrusión (m)">
+          Longitud (m)
+          <input
+            value={lengthM}
+            onChange={(e) => { setError(''); setLengthM(e.target.value) }}
+            onBlur={apply}
+            style={fieldInputStyle}
+            inputMode="decimal"
+            data-testid="esquema-props-longitud"
+          />
+        </label>
+      )}
+      {error ? (
+        <div style={{ color: '#b91c1c', fontSize: 'var(--cc-caption)', fontWeight: 600 }}>{error}</div>
+      ) : null}
+      {ui?.muted ? null : null}
+    </div>
+  )
+}
+
 export function Esquema3dExtrudePopup({
   t,
   ui,
