@@ -2,7 +2,12 @@
  * Referencias aprobadas de salidas generadas (C-OUT-02…08).
  * Antes de desplegar se verifica que cada tipo conserve encabezado,
  * tablas/columnas/totales y letra mínima; si falta algo, se bloquea.
+ *
+ * Este módulo se ejecuta en Node (pruebas / pre-despliegue), no en el navegador.
  */
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { ESQUEMA_DOC_MIN_FONT_FRAC } from './esquemaDocLegibility.js'
 import {
   ESQUEMA_MEMORIA_TABLE_COLUMNS,
@@ -10,6 +15,15 @@ import {
 } from './esquemaExport.js'
 import { planEsquemaSalidaHeader } from './esquemaSalidaHeader.js'
 import { memoriaDisplayRows } from './esquema3dCalcExport.js'
+import { metersToWorld } from './esquemaGeometry.js'
+import { cotaToWorldZ } from './esquema3dViews.js'
+import {
+  extrudeClosedEntity,
+  sliceSolidByViewLine,
+  solidKnifeCutDrawStats,
+} from './esquema3dSolids.js'
+
+const __esquemaDir = dirname(fileURLToPath(import.meta.url))
 
 /** Columnas del cuadro de despiece (aprobadas). */
 export const ESQUEMA_DESPIECE_TABLE_COLUMNS = Object.freeze([
@@ -150,6 +164,19 @@ export const ESQUEMA_SALIDAS_REFERENCIAS = Object.freeze([
       iso: true,
       coordsTable: true,
       columns: [...ESQUEMA_COORDS_TABLE_COLUMNS],
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+    },
+  },
+  {
+    id: 'esquema-corte-cara-limpia',
+    label: 'Sólido cortado → cara de corte limpia sin abanico (C-3D-09)',
+    requires: {
+      header: true,
+      iso: true,
+      exportView: 'iso-ne',
+      hasSolids: true,
+      cleanCutFace: true,
+      knifeCutPngFixture: 'fixtures/esquema-corte-cara-limpia.png',
       minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
     },
   },
@@ -400,6 +427,20 @@ export function verifySalidaAgainstReference(meta, refId) {
       }
     }
   }
+  if (req.cleanCutFace) {
+    if (m.cleanCutFace !== true) {
+      errors.push('La cara de corte debe ser limpia (sin abanico ni líneas internas)')
+    }
+    if (m.hasKnifeDraw === false) {
+      errors.push('El sólido cortado debe dibujarse con cutDraw/loftDraw tipo cuchillo')
+    }
+  }
+  if (req.knifeCutPngFixture) {
+    // La existencia del PNG la comprueban las pruebas (Node); aquí basta la meta.
+    if (m.knifeCutPngOk === false) {
+      errors.push(`Falta o es inválida la fixture PNG: ${req.knifeCutPngFixture}`)
+    }
+  }
 
   return { ok: errors.length === 0, errors, refId }
 }
@@ -599,6 +640,43 @@ export function runApprovedSalidasVerification(opts = {}) {
     cellFontPx: Math.max(1, (planCoords.header?.width || 1600) / 55),
     width: planCoords.header?.width || 1600,
   }, 'tabla-coordenadas'))
+
+  // 9) Corte tipo cuchillo · cara limpia (C-3D-09 / fixture PNG)
+  const mw = (v) => metersToWorld(v)
+  const wallCut = extrudeClosedEntity(
+    { type: 'rect', id: 'muro-cut', x1: 0, y1: 0, x2: mw(6), y2: mw(0.25) },
+    { viewId: 'top', cotaSuperior: 3, cotaInferior: 0, color: '#0f766e' },
+  ).solid
+  const sliced = sliceSolidByViewLine(
+    wallCut,
+    { x: 0, y: cotaToWorldZ(2, 0) },
+    { x: mw(1.5), y: cotaToWorldZ(3, 0) },
+    'front',
+  )
+  const cutSolids = sliced.ok ? sliced.solids : []
+  const cutStats = cutSolids.map((s) => solidKnifeCutDrawStats(s))
+  const planCut = planEsquemaExportSalida({
+    title: 'Muro cortado — cara limpia',
+    solids3d: cutSolids.length ? cutSolids : solidFixture,
+    calcSnapshots: [snap],
+  })
+  const pngPath = join(__esquemaDir, 'fixtures', 'esquema-corte-cara-limpia.png')
+  let knifeCutPngOk = false
+  if (existsSync(pngPath)) {
+    const buf = readFileSync(pngPath)
+    knifeCutPngOk = buf.length > 500 && buf[0] === 0x89
+  }
+  results.push(verifySalidaAgainstReference({
+    ...planCut,
+    hasHeader: true,
+    hasIso: true,
+    hasSolids: true,
+    cleanCutFace: cutStats.length > 0 && cutStats.every((s) => s.cleanCutFace),
+    hasKnifeDraw: cutStats.length > 0 && cutStats.every((s) => s.hasKnifeDraw),
+    knifeCutPngOk,
+    cellFontPx: Math.max(1, (planCut.header?.width || 1600) / 55),
+    width: planCut.header?.width || 1600,
+  }, 'esquema-corte-cara-limpia'))
 
   const failed = results.filter((r) => !r.ok)
   return {
