@@ -5,9 +5,12 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - cursor/esquema-antiguos-guardar-nombre-4315
+      - cursor/esquema-antiguos-inventario-completo-4315
     paths:
       - "backend/scripts/scan_esquemas_antiguos.py"
+      - "backend/scripts/verify_esquema_164_antiguo.py"
       - ".github/workflows/scan-esquemas-antiguos.yml"
 
 jobs:
