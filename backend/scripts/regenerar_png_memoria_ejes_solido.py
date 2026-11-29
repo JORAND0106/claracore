@@ -1,6 +1,8 @@
 # regen: cuadro-ancho + fórmulas completas / 2→3 dec
 #!/usr/bin/env python3
 """
+# ops: regen tras contorno real / volumen área×altura (2026-11-29)
+
 # ops: regen tras cotas editables + h⊥ trapecio (2026-11-29)
 
 Regenera PNG de memoria con medidas en ejes propios del sólido (C-OUT-03).
