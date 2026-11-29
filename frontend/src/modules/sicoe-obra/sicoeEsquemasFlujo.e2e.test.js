@@ -111,6 +111,12 @@ describe('sicoeEsquemasFlujo · punta a punta (#57)', () => {
       resolverEscenaGuardado({}, stale).solids[0].height,
       0.1,
     )
+    // No pisar contenido con escena vacía.
+    const vacia = { version: 1, objects: [], solids3d: [], volumeCalcs: [] }
+    assert.equal(
+      resolverEscenaGuardado({ scene: vacia }, fresh).solids[0].height,
+      0.63,
+    )
   })
 
   it('reasignar no exige re-upload si ya hay URL', () => {

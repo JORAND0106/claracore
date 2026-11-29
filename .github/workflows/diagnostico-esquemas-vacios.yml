@@ -1,0 +1,53 @@
+# Diagnóstico / rescate de esquemas vaciados. Solo lectura salvo input restaurar=true.
+name: Diagnostico esquemas vacios
+
+on:
+  workflow_dispatch:
+    inputs:
+      numero:
+        description: "Número de esquema (vacío = todos durables)"
+        required: false
+        default: ""
+      restaurar:
+        description: "Restaurar mejor versión si current está vacío o peor"
+        required: false
+        default: "false"
+  push:
+    branches:
+      - cursor/rescate-esquema-no-borrar-4315
+    paths:
+      - "backend/scripts/diagnostico_esquemas_vacios.py"
+      - ".github/workflows/diagnostico-esquemas-vacios.yml"
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: python -m pip install -q azure-identity azure-mgmt-web supabase
+      - name: Diagnose (and restore if requested)
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+        working-directory: ./backend
+        run: |
+          set -euo pipefail
+          ARGS=(--out "$RUNNER_TEMP/diagnostico_esquemas_vacios.json")
+          NUM="${{ github.event.inputs.numero }}"
+          if [ -z "${NUM}" ] && [ "${{ github.event_name }}" = "push" ]; then
+            NUM=164
+          fi
+          if [ -n "${NUM}" ]; then ARGS+=(--numero "$NUM"); fi
+          REST="${{ github.event.inputs.restaurar }}"
+          if [ "${REST}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
+            ARGS+=(--restaurar)
+          fi
+          PYTHONPATH=. python3 scripts/diagnostico_esquemas_vacios.py "${ARGS[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diagnostico-esquemas-${{ github.run_id }}
+          path: ${{ runner.temp }}/diagnostico_esquemas_vacios.json

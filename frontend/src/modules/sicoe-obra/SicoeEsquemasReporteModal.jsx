@@ -31,6 +31,7 @@ import {
 } from './sicoeEsquemasDurables.js'
 import {
   entradaDesdeFilaLista,
+  escenaTieneContenido,
   mensajeErrorEsquemaUsuario,
   necesitaReuploadPng,
   resolverEscenaGuardado,
@@ -349,6 +350,12 @@ export default function SicoeEsquemasReporteModal({
     setBusy(true)
     setErr('')
     try {
+      // C-OUT-18: no sobrescribir un esquema con contenido por una escena vacía.
+      const prevScene = target?.scene || null
+      const editorScene = extras?.scene || extras?.esquema_scene || null
+      if (escenaTieneContenido(prevScene) && !escenaTieneContenido(editorScene)) {
+        throw new Error('No se pudo guardar el esquema')
+      }
       const { entrada, nombre } = await uploadYEntrada(dataUrl, extras, {
         esquemaId: target?.esquema_id,
         numero: target?.numero,

@@ -179,6 +179,17 @@ describe('caso · esquema antiguo editar + renombrar + guardar', () => {
     assert.match(bitSrc, /nombre:\s*nombreNuevo/)
   })
 
+  it('no pisa escena con contenido por vacía; modal bloquea guardar vacío', () => {
+    const prev = escenaAntigua164()
+    const vacia = { version: 1, title: 'x', objects: [], solids3d: [], volumeCalcs: [] }
+    assert.equal(
+      resolverEscenaGuardado({ scene: vacia }, prev).solids3d.length,
+      1,
+    )
+    const modal = read('SicoeEsquemasReporteModal.jsx')
+    assert.match(modal, /escenaTieneContenido/)
+  })
+
   it('contrato + test:esquema', () => {
     const md = readFileSync(
       join(__dirname, '../../components/esquema/CONTRATO_ESQUEMA.md'),
