@@ -108,21 +108,37 @@ def _looks_preliminares(g: dict, scene: Optional[dict]) -> bool:
     return "preliminar" in blob
 
 
+def _regs_for_reporte(sb, reporte_id: int) -> List[dict]:
+    try:
+        return (
+            sb.table("so_registros")
+            .select("id,reporte_id,contrato_id,graficos_historial,grafico_url,grafico_numero")
+            .eq("reporte_id", int(reporte_id))
+            .execute()
+            .data
+            or []
+        )
+    except Exception as e:
+        print("regs_for_reporte:", e)
+        return []
+
+
 def find_scene_235(sb) -> Tuple[dict, dict]:
     """Returns (entry_meta, scene). Prefer durable so_esquemas then historial."""
-    # 1) Durable
+    # 1) Durable (columna = scene, no payload)
     try:
         rows = (
             sb.table("so_esquemas")
-            .select("contrato_id,esquema_id,numero,nombre,reporte_id,scene,payload,url,version_actual")
+            .select("contrato_id,esquema_id,numero,nombre,reporte_id,scene,url,version_actual,meta")
             .eq("esquema_id", ESQUEMA_235_ID)
             .limit(5)
             .execute()
             .data
             or []
         )
+        print("so_esquemas rows", len(rows), "scene?", bool(rows and rows[0].get("scene")))
         for r in rows:
-            scene = _scene_from_entry(r.get("scene") or r.get("payload") or r)
+            scene = _scene_from_entry(r.get("scene") or (r.get("meta") if isinstance(r.get("meta"), dict) else None) or r)
             if scene:
                 return r, scene
     except Exception as e:
@@ -131,31 +147,59 @@ def find_scene_235(sb) -> Tuple[dict, dict]:
     try:
         vers = (
             sb.table("so_esquema_versiones")
-            .select("contrato_id,esquema_id,version,scene,payload,nombre,numero")
+            .select("contrato_id,esquema_id,version,scene,nombre,numero,url,meta")
             .eq("esquema_id", ESQUEMA_235_ID)
             .order("version", desc=True)
-            .limit(3)
+            .limit(5)
             .execute()
             .data
             or []
         )
+        print("so_esquema_versiones rows", len(vers), "scene?", bool(vers and vers[0].get("scene")))
         for r in vers:
-            scene = _scene_from_entry(r.get("scene") or r.get("payload") or r)
+            scene = _scene_from_entry(r.get("scene") or r)
             if scene:
                 return r, scene
     except Exception as e:
         print("so_esquema_versiones lookup:", e)
 
-    # 2) Historial en registros (contrato 3 / reporte 115 rescate)
-    regs = (
-        sb.table("so_registros")
-        .select("id,reporte_id,contrato_id,graficos_historial,grafico_url,grafico_numero")
-        .not_.is_("graficos_historial", "null")
-        .limit(500)
-        .execute()
-        .data
-        or []
-    )
+    # 2) Historial en registros del reporte 115 (rescate) y por numero 235
+    reporte_ids = []
+    try:
+        reps = (
+            sb.table("so_reportes")
+            .select("id,contrato_id,numero_reporte")
+            .eq("contrato_id", 3)
+            .eq("numero_reporte", 115)
+            .limit(5)
+            .execute()
+            .data
+            or []
+        )
+        reporte_ids = [int(r["id"]) for r in reps]
+    except Exception as e:
+        print("so_reportes 115:", e)
+
+    regs: List[dict] = []
+    for rid in reporte_ids:
+        regs.extend(_regs_for_reporte(sb, rid))
+    if not regs:
+        # Fallback amplio
+        try:
+            regs = (
+                sb.table("so_registros")
+                .select("id,reporte_id,contrato_id,graficos_historial,grafico_url,grafico_numero")
+                .eq("contrato_id", 3)
+                .limit(800)
+                .execute()
+                .data
+                or []
+            )
+        except Exception as e:
+            print("regs contrato 3:", e)
+            regs = []
+
+    print("historial regs scanned", len(regs))
     for reg in regs:
         for g in _parse_hist(reg.get("graficos_historial")):
             if not _is_235(g):
@@ -166,6 +210,7 @@ def find_scene_235(sb) -> Tuple[dict, dict]:
                 meta["_registro_id"] = reg["id"]
                 meta["_contrato_id"] = reg.get("contrato_id") or 3
                 return meta, scene
+            print("match 235 sin scene en historial", g.get("esquema_id"), g.get("numero"), "keys", list(g.keys())[:12])
 
     raise SystemExit("Escena Esquema #235 no encontrada")
 
@@ -175,7 +220,7 @@ def find_scene_preliminares(sb) -> Optional[Tuple[dict, dict]]:
     try:
         rows = (
             sb.table("so_esquemas")
-            .select("contrato_id,esquema_id,numero,nombre,scene,payload,url")
+            .select("contrato_id,esquema_id,numero,nombre,scene,url,meta")
             .ilike("nombre", "%preliminar%")
             .limit(10)
             .execute()
@@ -183,21 +228,25 @@ def find_scene_preliminares(sb) -> Optional[Tuple[dict, dict]]:
             or []
         )
         for r in rows:
-            scene = _scene_from_entry(r.get("scene") or r.get("payload") or r)
+            scene = _scene_from_entry(r.get("scene") or r)
             if scene and (scene.get("solids3d") or scene.get("volumeCalcs")):
                 return r, scene
     except Exception as e:
         print("preliminares so_esquemas:", e)
 
-    regs = (
-        sb.table("so_registros")
-        .select("id,contrato_id,graficos_historial")
-        .not_.is_("graficos_historial", "null")
-        .limit(400)
-        .execute()
-        .data
-        or []
-    )
+    try:
+        regs = (
+            sb.table("so_registros")
+            .select("id,contrato_id,graficos_historial")
+            .eq("contrato_id", 3)
+            .limit(800)
+            .execute()
+            .data
+            or []
+        )
+    except Exception as e:
+        print("preliminares regs:", e)
+        regs = []
     for reg in regs:
         for g in _parse_hist(reg.get("graficos_historial")):
             scene = _scene_from_entry(g)
