@@ -2,8 +2,10 @@
  * Constructor «Varilla por segmentos»: longitudes, ángulo con signo y tipo
  * Recto | Gancho (arco). Longitud desarrollada = Σ longitudes (C-DES-03/09).
  *
- * Ángulo (excepto recto inicial): positivo = horario; negativo = antihorario.
- * Gancho: arco con longitud desarrollada y el mismo ángulo como barrido.
+ * Ángulo fila 1 (recto): dirección inicial desde la horizontal a la derecha
+ * (+ horario, − antihorario; vacío = horizontal si headingFromHorizontal).
+ * Demás segmentos / ganchos: giro o barrido respecto al anterior.
+ * Posiciones legado sin headingFromHorizontal: vacío en fila 1 → arranque hacia arriba.
  */
 import { newDespieceId, segmentLengthM } from './esquemaDespiece.js'
 
@@ -47,7 +49,7 @@ export function migrateSegmentedSegments(segs) {
 
 /**
  * Segmento vacío del constructor.
- * Recto inicial sin ángulo; ganchos y rectos siguientes llevan angleDeg firmado.
+ * Fila 1: ángulo = dirección inicial (editable). Resto: giro/barrido firmado.
  */
 export function blankSegmentedSegment(index = 0, { kind = DESPIECE_SEG_KIND_RECTO } = {}) {
   const n = Math.max(0, Number(index) | 0)
@@ -86,10 +88,29 @@ export function parseSignedAngleDeg(segOrRaw) {
   return Number.isFinite(v) ? v : NaN
 }
 
-function needsAngleField(seg, index) {
-  if (!seg) return false
-  if (seg.kind === DESPIECE_SEG_KIND_GANCHO) return true
-  return index > 0
+/** Ángulo editable en toda fila de varilla por segmentos (incl. fila 1). */
+function needsAngleField(seg, _index) {
+  return !!seg
+}
+
+/**
+ * Dirección inicial (rad, SVG Y↓): 0 = derecha; + = horario.
+ * Fila 1 recta con ángulo → ese valor desde la horizontal.
+ * Vacío + headingFromHorizontal → horizontal; vacío legado → arriba (−π/2).
+ * Fila 1 gancho: el ángulo sigue siendo el barrido; solo cambia el arranque.
+ */
+export function resolveSegmentedStartHeadingRad(firstSeg, {
+  headingFromHorizontal = false,
+} = {}) {
+  const kind = firstSeg?.kind === DESPIECE_SEG_KIND_GANCHO
+    ? DESPIECE_SEG_KIND_GANCHO
+    : DESPIECE_SEG_KIND_RECTO
+  const angDeg = parseSignedAngleDeg(firstSeg)
+  if (kind === DESPIECE_SEG_KIND_RECTO && Number.isFinite(angDeg)) {
+    return angDeg * (Math.PI / 180)
+  }
+  if (headingFromHorizontal) return 0
+  return -Math.PI / 2
 }
 
 /**
@@ -99,17 +120,28 @@ function needsAngleField(seg, index) {
 export function buildSegmentedShapeGeometry(posOrSegs, {
   scalePerM = 100,
   pad = 18,
+  headingFromHorizontal,
+  /** Escala del offset de cotas (crece con tipografía de plataforma). */
+  cotaOffset = 10,
 } = {}) {
   const rawSegs = Array.isArray(posOrSegs)
     ? posOrSegs
     : (posOrSegs?.segments || [])
+  const fromPos = !Array.isArray(posOrSegs) && posOrSegs
+    ? posOrSegs.headingFromHorizontal === true
+    : false
+  const startFromH = headingFromHorizontal === true || fromPos
   const segs = migrateSegmentedSegments(rawSegs)
   if (!segs.length) {
     return { ok: false, viewBox: '0 0 120 80', segments: [] }
   }
 
+  const labelOff = Number.isFinite(cotaOffset) && cotaOffset > 0 ? cotaOffset : 10
+
   // Heading SVG (Y↓): 0 = +X; positivo += horario.
-  let headingRad = -Math.PI / 2
+  let headingRad = resolveSegmentedStartHeadingRad(segs[0], {
+    headingFromHorizontal: startFromH,
+  })
   let x = 0
   let y = 0
   const samplePts = [{ x, y }]
@@ -124,7 +156,6 @@ export function buildSegmentedShapeGeometry(posOrSegs, {
     if (!Number.isFinite(lenM) || lenM <= 0) lenM = 0.35
     const len = lenM * scalePerM
     const angDeg = parseSignedAngleDeg(seg)
-    const ang = Number.isFinite(angDeg) ? angDeg : (kind === DESPIECE_SEG_KIND_GANCHO ? 90 : 0)
 
     if (kind === DESPIECE_SEG_KIND_RECTO) {
       if (i > 0 && Number.isFinite(angDeg)) {
@@ -132,6 +163,7 @@ export function buildSegmentedShapeGeometry(posOrSegs, {
       } else if (i > 0 && !Number.isFinite(angDeg)) {
         // Placeholder: sin ángulo aún, no gira
       }
+      // i===0: heading ya fijado por resolveSegmentedStartHeadingRad (no sumar de nuevo)
       const x2 = x + Math.cos(headingRad) * len
       const y2 = y + Math.sin(headingRad) * len
       const mx = (x + x2) / 2
@@ -144,7 +176,7 @@ export function buildSegmentedShapeGeometry(posOrSegs, {
         name: seg.name || `Segmento ${i + 1}`,
         kind,
         path: `M ${x.toFixed(2)} ${y.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)}`,
-        labelAt: { x: mx + (-dy / plen) * 10, y: my + (dx / plen) * 10 },
+        labelAt: { x: mx + (-dy / plen) * labelOff, y: my + (dx / plen) * labelOff },
       })
       x = x2
       y = y2
@@ -161,7 +193,7 @@ export function buildSegmentedShapeGeometry(posOrSegs, {
         x2 = x + Math.cos(headingRad) * len
         y2 = y + Math.sin(headingRad) * len
         path = `M ${x.toFixed(2)} ${y.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)}`
-        labelAt = { x: (x + x2) / 2, y: (y + y2) / 2 - 10 }
+        labelAt = { x: (x + x2) / 2, y: (y + y2) / 2 - labelOff }
         headingRad += 0
       } else {
         const R = len / Math.abs(phi)
@@ -179,8 +211,8 @@ export function buildSegmentedShapeGeometry(posOrSegs, {
         const midH = headingRad + phi / 2
         const mx = cx - side * R * (-Math.sin(midH))
         const my = cy - side * R * (Math.cos(midH))
-        const ox = side * (-Math.sin(midH)) * 12
-        const oy = side * (Math.cos(midH)) * 12
+        const ox = side * (-Math.sin(midH)) * (labelOff + 2)
+        const oy = side * (Math.cos(midH)) * (labelOff + 2)
         labelAt = { x: mx + ox, y: my + oy }
         // Muestrear arco para bbox
         const steps = Math.max(4, Math.ceil(Math.abs(phiDeg) / 20))
@@ -269,7 +301,10 @@ export function resolveShapeForDraw(shape, pos) {
   const segs = pos?.segments?.length
     ? migrateSegmentedSegments(pos.segments)
     : shape.segments
-  const geo = buildSegmentedShapeGeometry({ segments: segs })
+  const geo = buildSegmentedShapeGeometry({
+    segments: segs,
+    headingFromHorizontal: pos?.headingFromHorizontal === true,
+  })
   if (!geo.ok || !geo.segments.length) {
     return {
       ...shape,
@@ -291,7 +326,10 @@ export function resolveShapeForDraw(shape, pos) {
 export function buildCustomShapeFromSegmented(pos, { nombre } = {}) {
   const segs = migrateSegmentedSegments(pos?.segments || [])
   if (segs.length < 1) return null
-  const geo = buildSegmentedShapeGeometry(segs)
+  const geo = buildSegmentedShapeGeometry({
+    segments: segs,
+    headingFromHorizontal: pos?.headingFromHorizontal === true,
+  })
   if (!geo.ok || !geo.segments.length) return null
   return {
     id: newDespieceId('forma'),

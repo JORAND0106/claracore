@@ -47,6 +47,13 @@ import {
   segCellTestId,
   spiralTableRows,
 } from './esquemaDespieceSegTable.js'
+import {
+  findSegNavTarget,
+  focusDomByTestId,
+  focusNextHeaderField,
+  segNavTestId,
+} from './esquemaDespieceKeyboard.js'
+import { ESQUEMA_UI_FS } from './esquemaUiTypography.js'
 
 function ShapeSvg({ shape, highlightId = null, size = 120, pos = null, showCotas = false }) {
   if (!shape) return null
@@ -82,15 +89,16 @@ function ShapeSvg({ shape, highlightId = null, size = 120, pos = null, showCotas
             <text
               key={`${o.id}-${i}`}
               x={o.x}
-              y={o.y + i * 11 - ((o.lines.length - 1) * 11) / 2}
+              y={o.y + i * 12 - ((o.lines.length - 1) * 12) / 2}
               textAnchor="middle"
               dominantBaseline="middle"
-              fontSize="9"
               fontWeight="700"
               fill="#0f172a"
               stroke="#fff"
               strokeWidth="2.5"
               paintOrder="stroke"
+              style={{ fontSize: ESQUEMA_UI_FS.caption, fontWeight: 700 }}
+              data-testid={i === 0 ? `despiece-cota-${o.id}` : undefined}
             >
               {line}
             </text>
@@ -124,7 +132,7 @@ function ShapeThumb({ shape, selected, onClick }) {
     >
       <ShapeSvg shape={shape} size={64} />
       <div style={{
-        fontSize: 'var(--cc-caption)',
+        fontSize: ESQUEMA_UI_FS.caption,
         fontWeight: 700,
         marginTop: 4,
         color: '#0f172a',
@@ -196,6 +204,10 @@ export function EsquemaDespiecePositionPopup({
   const [customName, setCustomName] = useState('')
   const [segNames, setSegNames] = useState([])
   const [segmentedFormName, setSegmentedFormName] = useState('')
+  /** Nuevas posiciones: arranque desde horizontal. Legado sin flag conserva dibujo hacia arriba. */
+  const [headingFromHorizontal, setHeadingFromHorizontal] = useState(
+    () => initialNorm?.headingFromHorizontal === true || !initial,
+  )
 
   const shape = findDespieceShape(contratoId, shapeId) || getBuiltinShape(shapeId)
   const isSegmented = isSegmentedShape(shape, shapeId)
@@ -233,56 +245,86 @@ export function EsquemaDespiecePositionPopup({
     anguloDeg,
     parrilla,
     parrillaCara,
+    headingFromHorizontal: isSegmented ? headingFromHorizontal : undefined,
   }
   const metrics = computePositionMetrics(draftPos)
   const drawShape = resolveShapeForDraw(shape, draftPos) || shape
 
-  const updateSeg = (id, patch) => {
+  const updateSeg = (id, patch, { markHeadingRule } = {}) => {
+    if (markHeadingRule) setHeadingFromHorizontal(true)
     setSegments((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)))
   }
 
-  const focusNext = (currentId) => {
-    const ids = (segments || []).map((s) => s.id)
-    const i = ids.indexOf(currentId)
-    const next = ids[i + 1]
-    if (next) setActiveSeg(next)
+  const focusSegNavCell = (row, col) => {
+    const seg = (segments || [])[row]
+    if (!seg) return false
+    const tid = segNavTestId(col, seg.id)
+    if (!tid) return false
+    setActiveSeg(seg.id)
+    return focusDomByTestId(tid)
   }
 
-  /** Navegación tipo Excel: Enter/Tab → siguiente celda editable. */
-  const focusNextEditableCell = (rowIdx, col) => {
-    const order = ['length', 'min', 'max', 'angle']
-    const segs = segments || []
-    let r = rowIdx
-    let c = order.indexOf(col)
-    for (let n = 0; n < 64; n += 1) {
-      c += 1
-      if (c >= order.length) {
-        c = 0
-        r += 1
-      }
-      if (r >= segs.length) return
-      const seg = segs[r]
-      const key = order[c]
-      if (key === 'angle' && !canEditSegAngle(shape, shapeId, seg, r)) continue
-      if (key === 'length' && seg.mode === 'variable') continue
-      if ((key === 'min' || key === 'max') && seg.mode !== 'variable') continue
-      const tid = key === 'length'
-        ? `despiece-seg-${seg.id}`
-        : key === 'angle'
-          ? `despiece-seg-angle-${seg.id}`
-          : key === 'min'
-            ? `despiece-seg-min-${seg.id}`
-            : `despiece-seg-max-${seg.id}`
-      const el = typeof document !== 'undefined'
-        ? document.querySelector(`[data-testid="${tid}"]`)
-        : null
-      if (el && typeof el.focus === 'function') {
-        setActiveSeg(seg.id)
-        el.focus()
-        if (typeof el.select === 'function') el.select()
-        return
-      }
+  /** Navegación tipo Excel: Enter → siguiente; flechas entre celdas; Enter al final agrega fila. */
+  const navigateSegCell = (rowIdx, col, direction, { allowAddRow = false } = {}) => {
+    const target = findSegNavTarget(segments || [], rowIdx, col, {
+      direction,
+      shape,
+      shapeId,
+      allowAddRow: allowAddRow && rowsMutable,
+    })
+    if (!target) return
+    if (target.addRow) {
+      setSegments((prev) => {
+        const next = [...(prev || []), blankSegmentedSegment(prev?.length || 0)]
+        const renamed = next.map((s, i) => {
+          const isHook = s.kind === DESPIECE_SEG_KIND_GANCHO
+          return { ...s, name: isHook ? `Gancho ${i + 1}` : `Segmento ${i + 1}` }
+        })
+        const last = renamed[renamed.length - 1]
+        setActiveSeg(last.id)
+        queueMicrotask(() => {
+          const firstCol = canEditSegKind(shape, shapeId) ? 'kind' : 'length'
+          focusDomByTestId(segNavTestId(firstCol, last.id))
+        })
+        return renamed
+      })
+      return
     }
+    focusSegNavCell(target.row, target.col)
+  }
+
+  const onSegCellKeyDown = (e, rowIdx, col) => {
+    const key = e.key
+    if (key === 'Enter') {
+      e.preventDefault()
+      navigateSegCell(rowIdx, col, 'next', { allowAddRow: true })
+      return
+    }
+    if (key === 'ArrowRight') {
+      e.preventDefault()
+      navigateSegCell(rowIdx, col, 'right')
+      return
+    }
+    if (key === 'ArrowLeft') {
+      e.preventDefault()
+      navigateSegCell(rowIdx, col, 'left')
+      return
+    }
+    if (key === 'ArrowDown') {
+      e.preventDefault()
+      navigateSegCell(rowIdx, col, 'down')
+      return
+    }
+    if (key === 'ArrowUp') {
+      e.preventDefault()
+      navigateSegCell(rowIdx, col, 'up')
+    }
+  }
+
+  const onHeaderFieldKeyDown = (e, testId) => {
+    if (e.key !== 'Enter') return
+    e.preventDefault()
+    focusNextHeaderField(testId)
   }
 
   const renameSegmented = (s, i) => {
@@ -293,11 +335,19 @@ export function EsquemaDespiecePositionPopup({
     }
   }
 
-  const addSegmentedSeg = () => {
+  const addSegmentedSeg = (focusFirstCell = false) => {
     setSegments((prev) => {
       const next = [...(prev || []), blankSegmentedSegment(prev?.length || 0)]
-      setActiveSeg(next[next.length - 1].id)
-      return next.map(renameSegmented)
+      const renamed = next.map(renameSegmented)
+      const last = renamed[renamed.length - 1]
+      setActiveSeg(last.id)
+      if (focusFirstCell) {
+        queueMicrotask(() => {
+          const firstCol = canEditSegKind(shape, shapeId) ? 'kind' : 'length'
+          focusDomByTestId(segNavTestId(firstCol, last.id))
+        })
+      }
+      return renamed
     })
   }
 
@@ -376,6 +426,7 @@ export function EsquemaDespiecePositionPopup({
       anguloDeg: ubicacion === 'Diagonal' ? String(anguloDeg).trim() : '',
       parrilla,
       parrillaCara: parrilla === 'Doble' ? parrillaCara : '',
+      ...(isSegmented ? { headingFromHorizontal: !!headingFromHorizontal } : {}),
     }
     const m = computePositionMetrics(pos)
     if (!m.ok) {
@@ -442,28 +493,40 @@ export function EsquemaDespiecePositionPopup({
     border: `1px solid ${t.border}`,
     background: t.inputBg || '#fff',
     color: t.text,
-    fontSize: 'var(--cc-sm)',
+    fontSize: ESQUEMA_UI_FS.input,
   }
   const inputCell = {
     ...input,
     padding: '4px 6px',
     minWidth: 0,
   }
-  const label = { display: 'grid', gap: 4, fontSize: 'var(--cc-caption)', fontWeight: 700 }
+  const inputKind = {
+    ...inputCell,
+    minWidth: 'calc(var(--cc-body) * 5.5)',
+    width: '100%',
+    whiteSpace: 'nowrap',
+  }
+  const label = { display: 'grid', gap: 4, fontSize: ESQUEMA_UI_FS.label, fontWeight: 700 }
   const thStyle = {
     padding: '6px 6px',
     background: t.primary || '#0f766e',
     color: '#fff',
     textAlign: 'left',
     whiteSpace: 'nowrap',
-    fontSize: 'var(--cc-caption)',
+    fontSize: ESQUEMA_UI_FS.caption,
     fontWeight: 800,
   }
   const tdStyle = {
     padding: '4px 6px',
     borderBottom: `1px solid ${t.border}`,
     verticalAlign: 'middle',
-    fontSize: 'var(--cc-caption)',
+    fontSize: ESQUEMA_UI_FS.caption,
+  }
+  const tdTipoStyle = {
+    ...tdStyle,
+    whiteSpace: 'nowrap',
+    minWidth: 'calc(var(--cc-body) * 5.5)',
+    overflow: 'visible',
   }
 
   return (
@@ -485,8 +548,8 @@ export function EsquemaDespiecePositionPopup({
           borderBottom: phoneFullscreen ? `1px solid ${t.border}` : undefined,
         }}
         >
-          <div style={{ fontSize: phoneFullscreen ? 18 : 16, fontWeight: 800 }}>{initial ? 'Editar posición' : 'Agregar posición'}</div>
-          <button type="button" onClick={onCancel} style={{ border: 'none', background: 'transparent', fontSize: 'var(--cc-lg)', cursor: 'pointer', color: t.text, minWidth: 44, minHeight: 44 }}>×</button>
+          <div style={{ fontSize: ESQUEMA_UI_FS.title, fontWeight: 800 }}>{initial ? 'Editar posición' : 'Agregar posición'}</div>
+          <button type="button" onClick={onCancel} style={{ border: 'none', background: 'transparent', fontSize: ESQUEMA_UI_FS.lg, cursor: 'pointer', color: t.text, minWidth: 44, minHeight: 44 }}>×</button>
         </div>
 
         <div style={{
@@ -511,11 +574,24 @@ export function EsquemaDespiecePositionPopup({
         >
           <label style={label}>
             Posición
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="As1" style={input} data-testid="despiece-pos-name" />
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => onHeaderFieldKeyDown(e, 'despiece-pos-name')}
+              placeholder="As1"
+              style={input}
+              data-testid="despiece-pos-name"
+            />
           </label>
           <label style={label}>
             Diámetro (NTC 2289)
-            <select value={diameter} onChange={(e) => setDiameter(e.target.value)} style={input} data-testid="despiece-pos-diametro">
+            <select
+              value={diameter}
+              onChange={(e) => setDiameter(e.target.value)}
+              onKeyDown={(e) => onHeaderFieldKeyDown(e, 'despiece-pos-diametro')}
+              style={input}
+              data-testid="despiece-pos-diametro"
+            >
               {diamOpts.map((o) => (
                 <option key={o.id} value={o.id}>{o.label} · {despieceFmtPesoKgM(o.pesoKgM)} kg/m</option>
               ))}
@@ -523,18 +599,39 @@ export function EsquemaDespiecePositionPopup({
           </label>
           <label style={label}>
             N° piezas
-            <input value={pieces} onChange={(e) => setPieces(e.target.value)} inputMode="numeric" style={input} data-testid="despiece-pos-piezas" />
+            <input
+              value={pieces}
+              onChange={(e) => setPieces(e.target.value)}
+              onKeyDown={(e) => onHeaderFieldKeyDown(e, 'despiece-pos-piezas')}
+              inputMode="numeric"
+              style={input}
+              data-testid="despiece-pos-piezas"
+            />
           </label>
           <label style={label}>
             Espaciamiento
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <input value={spacingM} onChange={(e) => setSpacingM(e.target.value)} placeholder="0,20" style={input} inputMode="decimal" data-testid="despiece-pos-espaciamiento" />
-              <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>m</span>
+              <input
+                value={spacingM}
+                onChange={(e) => setSpacingM(e.target.value)}
+                onKeyDown={(e) => onHeaderFieldKeyDown(e, 'despiece-pos-espaciamiento')}
+                placeholder="0,20"
+                style={input}
+                inputMode="decimal"
+                data-testid="despiece-pos-espaciamiento"
+              />
+              <span style={{ fontWeight: 800, fontSize: ESQUEMA_UI_FS.caption }}>m</span>
             </div>
           </label>
           <label style={label}>
             Ubicación
-            <select value={ubicacion} onChange={(e) => setUbicacion(e.target.value)} style={input} data-testid="despiece-pos-ubicacion">
+            <select
+              value={ubicacion}
+              onChange={(e) => setUbicacion(e.target.value)}
+              onKeyDown={(e) => onHeaderFieldKeyDown(e, 'despiece-pos-ubicacion')}
+              style={input}
+              data-testid="despiece-pos-ubicacion"
+            >
               <option value="">—</option>
               <option value="Longitudinal">Longitudinal</option>
               <option value="Transversal">Transversal</option>
@@ -546,6 +643,7 @@ export function EsquemaDespiecePositionPopup({
             <select
               value={parrilla}
               onChange={(e) => { setParrilla(e.target.value); if (e.target.value !== 'Doble') setParrillaCara('') }}
+              onKeyDown={(e) => onHeaderFieldKeyDown(e, 'despiece-pos-parrilla')}
               style={input}
               data-testid="despiece-pos-parrilla"
             >
@@ -561,15 +659,29 @@ export function EsquemaDespiecePositionPopup({
               <label style={{ ...label, minWidth: 120 }}>
                 Ángulo ubicación
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <input value={anguloDeg} onChange={(e) => setAnguloDeg(e.target.value)} placeholder="45" style={input} inputMode="decimal" data-testid="despiece-pos-angulo" />
-                  <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>°</span>
+                  <input
+                    value={anguloDeg}
+                    onChange={(e) => setAnguloDeg(e.target.value)}
+                    onKeyDown={(e) => onHeaderFieldKeyDown(e, 'despiece-pos-angulo')}
+                    placeholder="45"
+                    style={input}
+                    inputMode="decimal"
+                    data-testid="despiece-pos-angulo"
+                  />
+                  <span style={{ fontWeight: 800, fontSize: ESQUEMA_UI_FS.caption }}>°</span>
                 </div>
               </label>
             ) : null}
             {parrilla === 'Doble' ? (
               <label style={{ ...label, minWidth: 200 }}>
                 Cara de la parrilla doble
-                <select value={parrillaCara} onChange={(e) => setParrillaCara(e.target.value)} style={input} data-testid="despiece-pos-parrilla-cara">
+                <select
+                  value={parrillaCara}
+                  onChange={(e) => setParrillaCara(e.target.value)}
+                  onKeyDown={(e) => onHeaderFieldKeyDown(e, 'despiece-pos-parrilla-cara')}
+                  style={input}
+                  data-testid="despiece-pos-parrilla-cara"
+                >
                   <option value="">—</option>
                   <option value="Superior / Externa">Superior / Externa</option>
                   <option value="Inferior / Interna">Inferior / Interna</option>
@@ -579,13 +691,23 @@ export function EsquemaDespiecePositionPopup({
           </div>
         ) : null}
 
-        <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 800, marginBottom: 6 }}>Forma</div>
+        <div style={{ fontSize: ESQUEMA_UI_FS.caption, fontWeight: 800, marginBottom: 6 }}>Forma</div>
         <div
           style={{ display: 'flex', flexWrap: 'nowrap', gap: 8, marginBottom: 12, overflowX: 'auto', paddingBottom: 4 }}
           data-testid="despiece-shape-row"
         >
           {shapes.map((s) => (
-            <ShapeThumb key={s.id} shape={s} selected={s.id === shapeId} onClick={() => setShapeId(s.id)} />
+            <ShapeThumb
+              key={s.id}
+              shape={s}
+              selected={s.id === shapeId}
+              onClick={() => {
+                setShapeId(s.id)
+                if (s.id === VARILLA_SEGMENTOS_ID || s.kind === 'segmented') {
+                  setHeadingFromHorizontal(true)
+                }
+              }}
+            />
           ))}
         </div>
 
@@ -603,7 +725,7 @@ export function EsquemaDespiecePositionPopup({
           data-testid="despiece-draw-table-row"
         >
           <div data-testid="despiece-draw-pane">
-            <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 700, marginBottom: 8, color: ui?.muted || '#64748b' }}>
+            <div style={{ fontSize: ESQUEMA_UI_FS.caption, fontWeight: 700, marginBottom: 8, color: ui?.muted || '#64748b' }}>
               {shape?.nombre || 'Forma'}
             </div>
             <ShapeSvg
@@ -617,7 +739,7 @@ export function EsquemaDespiecePositionPopup({
           <div data-testid="despiece-seg-table-wrap" style={{ minWidth: 0 }}>
             <div style={{ overflowX: 'auto', border: `1px solid ${t.border}`, borderRadius: 8 }}>
               <table
-                style={{ width: '100%', borderCollapse: 'collapse', minWidth: shape?.kind === 'spiral' ? 420 : 640 }}
+                style={{ width: '100%', borderCollapse: 'collapse', minWidth: shape?.kind === 'spiral' ? 420 : 720 }}
                 data-testid="despiece-seg-table"
               >
                 <thead>
@@ -639,6 +761,15 @@ export function EsquemaDespiecePositionPopup({
                             value={spiral?.[row.id] ?? ''}
                             onChange={(e) => setSpiral((prev) => ({ ...(prev || {}), [row.id]: e.target.value, units: 'm' }))}
                             onFocus={() => setActiveSeg(null)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                const order = ['diametroM', 'pasoM', 'vueltas']
+                                const i = order.indexOf(row.id)
+                                const next = order[i + 1]
+                                if (next) focusDomByTestId(`despiece-spiral-${next}`)
+                              }
+                            }}
                             style={inputCell}
                             inputMode="decimal"
                             data-testid={`despiece-spiral-${row.id}`}
@@ -674,7 +805,7 @@ export function EsquemaDespiecePositionPopup({
                           }}
                         >
                           <td style={{ ...tdStyle, fontWeight: 800 }}>{segIdx + 1}</td>
-                          <td style={tdStyle}>
+                          <td style={tdTipoStyle}>
                             {kindEditable ? (
                               <select
                                 value={kind}
@@ -684,17 +815,18 @@ export function EsquemaDespiecePositionPopup({
                                   updateSeg(seg.id, {
                                     kind: next,
                                     name: next === DESPIECE_SEG_KIND_GANCHO ? `Gancho ${segIdx + 1}` : `Segmento ${segIdx + 1}`,
-                                    angleDeg: segIdx === 0 && next !== DESPIECE_SEG_KIND_GANCHO ? '' : (seg.angleDeg ?? ''),
+                                    angleDeg: seg.angleDeg ?? '',
                                   })
                                 }}
-                                style={inputCell}
+                                onKeyDown={(e) => onSegCellKeyDown(e, segIdx, 'kind')}
+                                style={inputKind}
                                 data-testid={`despiece-seg-kind-${seg.id}`}
                               >
                                 <option value={DESPIECE_SEG_KIND_RECTO}>Recto</option>
                                 <option value={DESPIECE_SEG_KIND_GANCHO}>Gancho</option>
                               </select>
                             ) : (
-                              <span data-testid={`despiece-seg-kind-ro-${seg.id}`}>
+                              <span data-testid={`despiece-seg-kind-ro-${seg.id}`} style={{ whiteSpace: 'nowrap' }}>
                                 {kind === DESPIECE_SEG_KIND_GANCHO ? 'Gancho' : 'Recto'}
                               </span>
                             )}
@@ -705,25 +837,26 @@ export function EsquemaDespiecePositionPopup({
                                 value={seg.angleDeg ?? ''}
                                 onClick={(e) => e.stopPropagation()}
                                 onFocus={() => setActiveSeg(seg.id)}
-                                onChange={(e) => updateSeg(seg.id, { angleDeg: e.target.value, turn: undefined })}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault()
-                                    focusNextEditableCell(segIdx, 'angle')
-                                  }
-                                }}
-                                placeholder="90 o −45"
-                                title="Positivo = horario; negativo = antihorario. Decimales OK."
-                                data-cc-tooltip="Positivo = horario; negativo = antihorario."
+                                onChange={(e) => updateSeg(
+                                  seg.id,
+                                  { angleDeg: e.target.value, turn: undefined },
+                                  { markHeadingRule: segIdx === 0 },
+                                )}
+                                onKeyDown={(e) => onSegCellKeyDown(e, segIdx, 'angle')}
+                                placeholder={segIdx === 0 ? 'vacío = →' : '90 o −45'}
+                                title={segIdx === 0
+                                  ? 'Ángulo inicial desde la horizontal a la derecha. Positivo = horario; negativo = antihorario. Vacío = horizontal.'
+                                  : 'Positivo = horario; negativo = antihorario. Decimales OK.'}
+                                data-cc-tooltip={segIdx === 0
+                                  ? 'Ángulo inicial: + horario, − antihorario; vacío = horizontal'
+                                  : 'Positivo = horario; negativo = antihorario.'}
                                 style={inputCell}
                                 inputMode="decimal"
                                 data-testid={`despiece-seg-angle-${seg.id}`}
                               />
                             ) : (
                               <span data-testid={`despiece-seg-angle-ro-${seg.id}`}>
-                                {isSegmented && segIdx === 0 && kind !== DESPIECE_SEG_KIND_GANCHO
-                                  ? '—'
-                                  : fixedSegAngleLabel(shape, seg, segIdx)}
+                                {fixedSegAngleLabel(shape, seg, segIdx)}
                               </span>
                             )}
                           </td>
@@ -738,12 +871,7 @@ export function EsquemaDespiecePositionPopup({
                                 onClick={(e) => e.stopPropagation()}
                                 onFocus={() => setActiveSeg(seg.id)}
                                 onChange={(e) => updateSeg(seg.id, { lengthM: e.target.value, units: 'm' })}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault()
-                                    focusNextEditableCell(segIdx, 'length')
-                                  }
-                                }}
+                                onKeyDown={(e) => onSegCellKeyDown(e, segIdx, 'length')}
                                 style={inputCell}
                                 inputMode="decimal"
                                 data-testid={`despiece-seg-${seg.id}`}
@@ -760,6 +888,7 @@ export function EsquemaDespiecePositionPopup({
                                 mode: e.target.checked ? 'variable' : 'unica',
                                 lengthM: e.target.checked ? '' : (seg.lengthM || ''),
                               })}
+                              onKeyDown={(e) => onSegCellKeyDown(e, segIdx, 'var')}
                               data-testid={`despiece-seg-var-${seg.id}`}
                               aria-label="Variable"
                             />
@@ -771,12 +900,7 @@ export function EsquemaDespiecePositionPopup({
                                 onClick={(e) => e.stopPropagation()}
                                 onFocus={() => setActiveSeg(seg.id)}
                                 onChange={(e) => updateSeg(seg.id, { minM: e.target.value, units: 'm' })}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault()
-                                    focusNextEditableCell(segIdx, 'min')
-                                  }
-                                }}
+                                onKeyDown={(e) => onSegCellKeyDown(e, segIdx, 'min')}
                                 style={inputCell}
                                 inputMode="decimal"
                                 data-testid={`despiece-seg-min-${seg.id}`}
@@ -790,12 +914,7 @@ export function EsquemaDespiecePositionPopup({
                                 onClick={(e) => e.stopPropagation()}
                                 onFocus={() => setActiveSeg(seg.id)}
                                 onChange={(e) => updateSeg(seg.id, { maxM: e.target.value, units: 'm' })}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault()
-                                    focusNextEditableCell(segIdx, 'max')
-                                  }
-                                }}
+                                onKeyDown={(e) => onSegCellKeyDown(e, segIdx, 'max')}
                                 style={inputCell}
                                 inputMode="decimal"
                                 data-testid={`despiece-seg-max-${seg.id}`}
@@ -834,6 +953,7 @@ export function EsquemaDespiecePositionPopup({
                   color: t.primary || '#0f766e',
                   fontWeight: 800,
                   cursor: 'pointer',
+                  fontSize: ESQUEMA_UI_FS.body,
                 }}
               >
                 + Agregar segmento
@@ -854,19 +974,23 @@ export function EsquemaDespiecePositionPopup({
         }}
         >
           <div data-testid="despiece-live-parcial">
-            <div style={{ fontSize: 'var(--cc-caption)', color: ui?.muted || '#64748b', fontWeight: 700 }}>Longitud parcial</div>
-            <div style={{ fontWeight: 800, fontSize: 'var(--cc-body)' }}>{metrics.ok ? `${fmt2(metrics.partialM)} m` : '—'}</div>
+            <div style={{ fontSize: ESQUEMA_UI_FS.caption, color: ui?.muted || '#64748b', fontWeight: 700 }}>Longitud parcial</div>
+            <div style={{ fontWeight: 800, fontSize: ESQUEMA_UI_FS.body }}>
+              {metrics.partialOk ? `${fmt2(metrics.partialM)} m` : '—'}
+            </div>
           </div>
           <div data-testid="despiece-live-total">
-            <div style={{ fontSize: 'var(--cc-caption)', color: ui?.muted || '#64748b', fontWeight: 700 }}>Longitud total</div>
-            <div style={{ fontWeight: 800, fontSize: 'var(--cc-body)' }}>{metrics.ok ? `${fmt2(metrics.totalM)} m` : '—'}</div>
+            <div style={{ fontSize: ESQUEMA_UI_FS.caption, color: ui?.muted || '#64748b', fontWeight: 700 }}>Longitud total</div>
+            <div style={{ fontWeight: 800, fontSize: ESQUEMA_UI_FS.body }}>
+              {metrics.ok ? `${fmt2(metrics.totalM)} m` : '—'}
+            </div>
           </div>
           <div data-testid="despiece-live-peso">
-            <div style={{ fontSize: 'var(--cc-caption)', color: ui?.muted || '#64748b', fontWeight: 700 }}>Peso</div>
-            <div style={{ fontWeight: 800, fontSize: 'var(--cc-body)' }}>
+            <div style={{ fontSize: ESQUEMA_UI_FS.caption, color: ui?.muted || '#64748b', fontWeight: 700 }}>Peso</div>
+            <div style={{ fontWeight: 800, fontSize: ESQUEMA_UI_FS.body }}>
               {metrics.ok ? `${fmt2(metrics.pesoKg)} kg` : '—'}
               {metrics.ok ? (
-                <span style={{ fontSize: 'var(--cc-caption)', fontWeight: 600, marginLeft: 6, color: ui?.muted || '#64748b' }}>
+                <span style={{ fontSize: ESQUEMA_UI_FS.caption, fontWeight: 600, marginLeft: 6, color: ui?.muted || '#64748b' }}>
                   ({despieceFmtPesoKgM(metrics.pesoKgM)} kg/m)
                 </span>
               ) : null}
@@ -876,7 +1000,7 @@ export function EsquemaDespiecePositionPopup({
 
         {isSegmented ? (
           <div style={{ display: 'grid', gap: 8, marginBottom: 12 }} data-testid="despiece-save-segmented-form">
-            <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 800 }}>Guardar varilla como forma nueva</div>
+            <div style={{ fontSize: ESQUEMA_UI_FS.caption, fontWeight: 800 }}>Guardar varilla como forma nueva</div>
             <input
               placeholder="Nombre de la forma"
               title="Nombre de la forma en la biblioteca del contrato (visible para todos los usuarios)"
@@ -906,7 +1030,7 @@ export function EsquemaDespiecePositionPopup({
 
         <details style={{ marginBottom: 12 }}>
           <summary
-            style={{ cursor: 'pointer', fontWeight: 700, fontSize: 'var(--cc-caption)' }}
+            style={{ cursor: 'pointer', fontWeight: 700, fontSize: ESQUEMA_UI_FS.caption }}
             title="Dibuje una polilínea, selecciónela y asígnele nombre. Queda en la biblioteca del contrato."
             data-cc-tooltip="Dibuje una polilínea, selecciónela y asígnele nombre. Queda en la biblioteca del contrato."
           >
@@ -939,7 +1063,7 @@ export function EsquemaDespiecePositionPopup({
           </div>
         </details>
 
-        {error ? <div style={{ color: '#b91c1c', fontWeight: 600, fontSize: 'var(--cc-caption)', marginBottom: 8 }}>{error}</div> : null}
+        {error ? <div style={{ color: '#b91c1c', fontWeight: 600, fontSize: ESQUEMA_UI_FS.caption, marginBottom: 8 }}>{error}</div> : null}
         </div>
 
         <div style={{
@@ -952,13 +1076,13 @@ export function EsquemaDespiecePositionPopup({
           background: phoneFullscreen ? (t.bgHover || '#f8fafc') : undefined,
         }}
         >
-          <button type="button" onClick={onCancel} style={{ padding: '8px 12px', borderRadius: 8, border: `1px solid ${t.border}`, background: 'transparent', fontWeight: 700, cursor: 'pointer', minHeight: phoneFullscreen ? 44 : undefined }}>
+          <button type="button" onClick={onCancel} style={{ padding: '8px 12px', borderRadius: 8, border: `1px solid ${t.border}`, background: 'transparent', fontWeight: 700, cursor: 'pointer', fontSize: ESQUEMA_UI_FS.body, minHeight: phoneFullscreen ? 44 : undefined }}>
             Cancelar
           </button>
           <button
             type="button"
             onClick={submit}
-            style={{ padding: '8px 14px', borderRadius: 8, border: 'none', background: t.primary || '#0f766e', color: '#fff', fontWeight: 700, cursor: 'pointer', minHeight: phoneFullscreen ? 44 : undefined }}
+            style={{ padding: '8px 14px', borderRadius: 8, border: 'none', background: t.primary || '#0f766e', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: ESQUEMA_UI_FS.body, minHeight: phoneFullscreen ? 44 : undefined }}
             data-testid="despiece-pos-save"
           >
             Guardar posición
