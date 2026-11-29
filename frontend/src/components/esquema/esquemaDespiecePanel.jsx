@@ -34,10 +34,19 @@ import {
   DESPIECE_SEG_KIND_GANCHO,
   DESPIECE_SEG_KIND_RECTO,
   migrateSegmentedSegments,
-  needsAngleField,
   resolveShapeForDraw,
   VARILLA_SEGMENTOS_ID,
 } from './esquemaDespieceSegmented.js'
+import {
+  canEditSegAngle,
+  canEditSegKind,
+  canMutateSegRows,
+  fixedSegAngleLabel,
+  fixedSegKind,
+  isSegmentedShape,
+  segCellTestId,
+  spiralTableRows,
+} from './esquemaDespieceSegTable.js'
 
 function ShapeSvg({ shape, highlightId = null, size = 120, pos = null, showCotas = false }) {
   if (!shape) return null
@@ -97,6 +106,10 @@ function ShapeThumb({ shape, selected, onClick }) {
     <button
       type="button"
       onClick={onClick}
+      title={shape.nombre}
+      data-cc-tooltip={shape.nombre}
+      data-cc-tooltip-variant="short"
+      aria-label={shape.nombre}
       data-testid={`despiece-shape-${shape.id}`}
       style={{
         border: selected ? '2px solid #0f766e' : '1px solid #cbd5e1',
@@ -105,11 +118,24 @@ function ShapeThumb({ shape, selected, onClick }) {
         background: selected ? 'rgba(15,118,110,0.08)' : '#fff',
         cursor: 'pointer',
         textAlign: 'center',
-        minWidth: 88,
+        minWidth: 72,
+        flex: '0 0 auto',
       }}
     >
-      <ShapeSvg shape={shape} size={72} />
-      <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 700, marginTop: 4, color: '#0f172a' }}>{shape.nombre}</div>
+      <ShapeSvg shape={shape} size={64} />
+      <div style={{
+        fontSize: 'var(--cc-caption)',
+        fontWeight: 700,
+        marginTop: 4,
+        color: '#0f172a',
+        maxWidth: 88,
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+      }}
+      >
+        {shape.nombre}
+      </div>
     </button>
   )
 }
@@ -172,7 +198,8 @@ export function EsquemaDespiecePositionPopup({
   const [segmentedFormName, setSegmentedFormName] = useState('')
 
   const shape = findDespieceShape(contratoId, shapeId) || getBuiltinShape(shapeId)
-  const isSegmented = shape?.kind === 'segmented' || shapeId === VARILLA_SEGMENTOS_ID
+  const isSegmented = isSegmentedShape(shape, shapeId)
+  const rowsMutable = canMutateSegRows(shape, shapeId)
 
   useEffect(() => {
     // Al cambiar de forma (nueva o edición), reinicia segmentos / espiral.
@@ -219,6 +246,43 @@ export function EsquemaDespiecePositionPopup({
     const i = ids.indexOf(currentId)
     const next = ids[i + 1]
     if (next) setActiveSeg(next)
+  }
+
+  /** Navegación tipo Excel: Enter/Tab → siguiente celda editable. */
+  const focusNextEditableCell = (rowIdx, col) => {
+    const order = ['length', 'min', 'max', 'angle']
+    const segs = segments || []
+    let r = rowIdx
+    let c = order.indexOf(col)
+    for (let n = 0; n < 64; n += 1) {
+      c += 1
+      if (c >= order.length) {
+        c = 0
+        r += 1
+      }
+      if (r >= segs.length) return
+      const seg = segs[r]
+      const key = order[c]
+      if (key === 'angle' && !canEditSegAngle(shape, shapeId, seg, r)) continue
+      if (key === 'length' && seg.mode === 'variable') continue
+      if ((key === 'min' || key === 'max') && seg.mode !== 'variable') continue
+      const tid = key === 'length'
+        ? `despiece-seg-${seg.id}`
+        : key === 'angle'
+          ? `despiece-seg-angle-${seg.id}`
+          : key === 'min'
+            ? `despiece-seg-min-${seg.id}`
+            : `despiece-seg-max-${seg.id}`
+      const el = typeof document !== 'undefined'
+        ? document.querySelector(`[data-testid="${tid}"]`)
+        : null
+      if (el && typeof el.focus === 'function') {
+        setActiveSeg(seg.id)
+        el.focus()
+        if (typeof el.select === 'function') el.select()
+        return
+      }
+    }
   }
 
   const renameSegmented = (s, i) => {
@@ -360,27 +424,47 @@ export function EsquemaDespiecePositionPopup({
     color: t.text,
     borderRadius: phoneFullscreen ? 0 : 12,
     border: phoneFullscreen ? 'none' : `1px solid ${t.border}`,
-    width: phoneFullscreen ? '100%' : 'min(920px, 96vw)',
+    width: phoneFullscreen ? '100%' : 'min(1280px, 96vw)',
     height: phoneFullscreen ? '100%' : undefined,
-    maxHeight: phoneFullscreen ? '100%' : '92vh',
+    maxHeight: phoneFullscreen ? '100%' : '94vh',
     overflow: phoneFullscreen ? 'hidden' : 'auto',
     padding: phoneFullscreen ? 0 : 16,
     boxShadow: phoneFullscreen ? 'none' : '0 20px 50px rgba(0,0,0,0.25)',
-    display: phoneFullscreen ? 'flex' : undefined,
-    flexDirection: phoneFullscreen ? 'column' : undefined,
+    display: phoneFullscreen ? 'flex' : 'flex',
+    flexDirection: 'column',
     boxSizing: 'border-box',
   }
   const input = {
     width: '100%',
     boxSizing: 'border-box',
-    padding: '8px 10px',
-    borderRadius: 8,
+    padding: '6px 8px',
+    borderRadius: 6,
     border: `1px solid ${t.border}`,
     background: t.inputBg || '#fff',
     color: t.text,
     fontSize: 'var(--cc-sm)',
   }
+  const inputCell = {
+    ...input,
+    padding: '4px 6px',
+    minWidth: 0,
+  }
   const label = { display: 'grid', gap: 4, fontSize: 'var(--cc-caption)', fontWeight: 700 }
+  const thStyle = {
+    padding: '6px 6px',
+    background: t.primary || '#0f766e',
+    color: '#fff',
+    textAlign: 'left',
+    whiteSpace: 'nowrap',
+    fontSize: 'var(--cc-caption)',
+    fontWeight: 800,
+  }
+  const tdStyle = {
+    padding: '4px 6px',
+    borderBottom: `1px solid ${t.border}`,
+    verticalAlign: 'middle',
+    fontSize: 'var(--cc-caption)',
+  }
 
   return (
     <div
@@ -406,32 +490,32 @@ export function EsquemaDespiecePositionPopup({
         </div>
 
         <div style={{
-          flex: phoneFullscreen ? 1 : undefined,
+          flex: 1,
           minHeight: 0,
-          overflow: phoneFullscreen ? 'auto' : undefined,
+          overflow: phoneFullscreen ? 'auto' : 'auto',
           WebkitOverflowScrolling: phoneFullscreen ? 'touch' : undefined,
           padding: phoneFullscreen ? 16 : 0,
         }}
         >
-        <div style={{ display: 'grid', gridTemplateColumns: phoneFullscreen ? '1fr' : '1fr 1fr 1fr', gap: 12, marginBottom: 12 }}>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: phoneFullscreen
+              ? '1fr 1fr'
+              : 'minmax(90px,1fr) minmax(140px,1.4fr) minmax(70px,0.7fr) minmax(90px,0.9fr) minmax(110px,1fr) minmax(100px,1fr)',
+            gap: 8,
+            marginBottom: 10,
+            alignItems: 'end',
+          }}
+          data-testid="despiece-pos-header-row"
+        >
           <label style={label}>
             Posición
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="As1"
-              style={input}
-              data-testid="despiece-pos-name"
-            />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="As1" style={input} data-testid="despiece-pos-name" />
           </label>
           <label style={label}>
             Diámetro (NTC 2289)
-            <select
-              value={diameter}
-              onChange={(e) => setDiameter(e.target.value)}
-              style={input}
-              data-testid="despiece-pos-diametro"
-            >
+            <select value={diameter} onChange={(e) => setDiameter(e.target.value)} style={input} data-testid="despiece-pos-diametro">
               {diamOpts.map((o) => (
                 <option key={o.id} value={o.id}>{o.label} · {despieceFmtPesoKgM(o.pesoKgM)} kg/m</option>
               ))}
@@ -439,351 +523,310 @@ export function EsquemaDespiecePositionPopup({
           </label>
           <label style={label}>
             N° piezas
-            <input
-              value={pieces}
-              onChange={(e) => setPieces(e.target.value)}
-              inputMode="numeric"
-              style={input}
-              data-testid="despiece-pos-piezas"
-            />
+            <input value={pieces} onChange={(e) => setPieces(e.target.value)} inputMode="numeric" style={input} data-testid="despiece-pos-piezas" />
           </label>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: phoneFullscreen ? '1fr' : '1fr 1fr 1fr', gap: 12, marginBottom: 12 }}>
           <label style={label}>
-            Espaciamiento (opcional)
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <input
-                value={spacingM}
-                onChange={(e) => setSpacingM(e.target.value)}
-                placeholder="0,20"
-                style={input}
-                inputMode="decimal"
-                data-testid="despiece-pos-espaciamiento"
-              />
+            Espaciamiento
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <input value={spacingM} onChange={(e) => setSpacingM(e.target.value)} placeholder="0,20" style={input} inputMode="decimal" data-testid="despiece-pos-espaciamiento" />
               <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>m</span>
             </div>
           </label>
           <label style={label}>
             Ubicación
-            <select
-              value={ubicacion}
-              onChange={(e) => setUbicacion(e.target.value)}
-              style={input}
-              data-testid="despiece-pos-ubicacion"
-            >
+            <select value={ubicacion} onChange={(e) => setUbicacion(e.target.value)} style={input} data-testid="despiece-pos-ubicacion">
               <option value="">—</option>
               <option value="Longitudinal">Longitudinal</option>
               <option value="Transversal">Transversal</option>
               <option value="Diagonal">Diagonal</option>
             </select>
           </label>
-          {ubicacion === 'Diagonal' ? (
-            <label style={label}>
-              Ángulo
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <input
-                  value={anguloDeg}
-                  onChange={(e) => setAnguloDeg(e.target.value)}
-                  placeholder="45"
-                  style={input}
-                  inputMode="decimal"
-                  data-testid="despiece-pos-angulo"
-                />
-                <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>°</span>
-              </div>
-            </label>
-          ) : (
-            <label style={label}>
-              Parrilla
-              <select
-                value={parrilla}
-                onChange={(e) => { setParrilla(e.target.value); if (e.target.value !== 'Doble') setParrillaCara('') }}
-                style={input}
-                data-testid="despiece-pos-parrilla"
-              >
-                <option value="">—</option>
-                <option value="Sencilla">Sencilla</option>
-                <option value="Doble">Doble</option>
-              </select>
-            </label>
-          )}
+          <label style={label}>
+            Parrilla
+            <select
+              value={parrilla}
+              onChange={(e) => { setParrilla(e.target.value); if (e.target.value !== 'Doble') setParrillaCara('') }}
+              style={input}
+              data-testid="despiece-pos-parrilla"
+            >
+              <option value="">—</option>
+              <option value="Sencilla">Sencilla</option>
+              <option value="Doble">Doble</option>
+            </select>
+          </label>
         </div>
-        {ubicacion === 'Diagonal' ? (
-          <div style={{ marginBottom: 12 }}>
-            <label style={label}>
-              Parrilla
-              <select
-                value={parrilla}
-                onChange={(e) => { setParrilla(e.target.value); if (e.target.value !== 'Doble') setParrillaCara('') }}
-                style={input}
-                data-testid="despiece-pos-parrilla"
-              >
-                <option value="">—</option>
-                <option value="Sencilla">Sencilla</option>
-                <option value="Doble">Doble</option>
-              </select>
-            </label>
-          </div>
-        ) : null}
-        {parrilla === 'Doble' ? (
-          <div style={{ marginBottom: 12 }}>
-            <label style={label}>
-              Cara de la parrilla doble
-              <select
-                value={parrillaCara}
-                onChange={(e) => setParrillaCara(e.target.value)}
-                style={input}
-                data-testid="despiece-pos-parrilla-cara"
-              >
-                <option value="">—</option>
-                <option value="Superior / Externa">Superior / Externa</option>
-                <option value="Inferior / Interna">Inferior / Interna</option>
-              </select>
-            </label>
+        {ubicacion === 'Diagonal' || parrilla === 'Doble' ? (
+          <div style={{ display: 'flex', gap: 12, marginBottom: 10, flexWrap: 'wrap' }}>
+            {ubicacion === 'Diagonal' ? (
+              <label style={{ ...label, minWidth: 120 }}>
+                Ángulo ubicación
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <input value={anguloDeg} onChange={(e) => setAnguloDeg(e.target.value)} placeholder="45" style={input} inputMode="decimal" data-testid="despiece-pos-angulo" />
+                  <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>°</span>
+                </div>
+              </label>
+            ) : null}
+            {parrilla === 'Doble' ? (
+              <label style={{ ...label, minWidth: 200 }}>
+                Cara de la parrilla doble
+                <select value={parrillaCara} onChange={(e) => setParrillaCara(e.target.value)} style={input} data-testid="despiece-pos-parrilla-cara">
+                  <option value="">—</option>
+                  <option value="Superior / Externa">Superior / Externa</option>
+                  <option value="Inferior / Interna">Inferior / Interna</option>
+                </select>
+              </label>
+            ) : null}
           </div>
         ) : null}
 
         <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 800, marginBottom: 6 }}>Forma</div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+        <div
+          style={{ display: 'flex', flexWrap: 'nowrap', gap: 8, marginBottom: 12, overflowX: 'auto', paddingBottom: 4 }}
+          data-testid="despiece-shape-row"
+        >
           {shapes.map((s) => (
-            <ShapeThumb
-              key={s.id}
-              shape={s}
-              selected={s.id === shapeId}
-              onClick={() => setShapeId(s.id)}
-            />
+            <ShapeThumb key={s.id} shape={s} selected={s.id === shapeId} onClick={() => setShapeId(s.id)} />
           ))}
         </div>
 
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: '1.1fr 1fr',
-          gap: 16,
-          alignItems: 'start',
-          border: `1px solid ${t.border}`,
-          borderRadius: 10,
-          padding: 12,
-          marginBottom: 12,
-        }}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: phoneFullscreen ? '1fr' : 'minmax(260px, 0.9fr) minmax(420px, 1.4fr)',
+            gap: 14,
+            alignItems: 'start',
+            border: `1px solid ${t.border}`,
+            borderRadius: 10,
+            padding: 12,
+            marginBottom: 12,
+          }}
+          data-testid="despiece-draw-table-row"
         >
-          <div>
+          <div data-testid="despiece-draw-pane">
             <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 700, marginBottom: 8, color: ui?.muted || '#64748b' }}>
               {shape?.nombre || 'Forma'}
             </div>
             <ShapeSvg
               shape={drawShape || shape}
               highlightId={activeSeg}
-              size={280}
+              size={phoneFullscreen ? 220 : 300}
               pos={draftPos}
               showCotas
             />
           </div>
-          <div style={{ display: 'grid', gap: 10 }}>
-            {shape?.kind === 'spiral' ? (
-              <>
-                {['diametroM', 'pasoM', 'vueltas'].map((k) => (
-                  <label key={k} style={label}>
-                    {k === 'diametroM' ? 'Diámetro' : k === 'pasoM' ? 'Paso' : 'N° de vueltas'}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <input
-                        value={spiral?.[k] ?? ''}
-                        onChange={(e) => setSpiral((prev) => ({ ...(prev || {}), [k]: e.target.value, units: 'm' }))}
-                        onFocus={() => setActiveSeg(null)}
-                        style={input}
-                        inputMode="decimal"
-                        data-testid={`despiece-spiral-${k}`}
-                      />
-                      {k !== 'vueltas' ? (
-                        <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)', color: ui?.muted || '#64748b' }}>m</span>
-                      ) : null}
-                    </div>
-                  </label>
-                ))}
-              </>
-            ) : (
-              (segments || []).map((seg, segIdx) => (
-                <div
-                  key={seg.id}
-                  style={{
-                    border: `1px solid ${activeSeg === seg.id ? (t.primary || '#0f766e') : t.border}`,
-                    borderRadius: 8,
-                    padding: 8,
-                    background: activeSeg === seg.id ? 'rgba(15,118,110,0.06)' : 'transparent',
-                  }}
-                  data-testid={isSegmented ? `despiece-seg-card-${segIdx}` : undefined}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                    <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 800 }}>{seg.name || `Segmento ${segIdx + 1}`}</div>
-                    {isSegmented ? (
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        <button
-                          type="button"
-                          title="Subir segmento"
-                          data-cc-tooltip="Subir segmento"
-                          aria-label="Subir segmento"
-                          onClick={() => moveSegmentedSeg(seg.id, -1)}
-                          disabled={segIdx === 0}
-                          style={{ border: `1px solid ${t.border}`, borderRadius: 6, background: '#fff', cursor: segIdx === 0 ? 'default' : 'pointer', opacity: segIdx === 0 ? 0.4 : 1, padding: '2px 6px', fontWeight: 700 }}
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          title="Bajar segmento"
-                          data-cc-tooltip="Bajar segmento"
-                          aria-label="Bajar segmento"
-                          onClick={() => moveSegmentedSeg(seg.id, 1)}
-                          disabled={segIdx >= (segments.length - 1)}
-                          style={{ border: `1px solid ${t.border}`, borderRadius: 6, background: '#fff', cursor: segIdx >= segments.length - 1 ? 'default' : 'pointer', opacity: segIdx >= segments.length - 1 ? 0.4 : 1, padding: '2px 6px', fontWeight: 700 }}
-                        >
-                          ↓
-                        </button>
-                        <button
-                          type="button"
-                          title="Quitar segmento"
-                          data-cc-tooltip="Quitar segmento"
-                          aria-label="Quitar segmento"
-                          onClick={() => removeSegmentedSeg(seg.id)}
-                          disabled={(segments || []).length <= 1}
-                          style={{ border: 'none', background: 'transparent', color: '#b91c1c', cursor: (segments || []).length <= 1 ? 'default' : 'pointer', opacity: (segments || []).length <= 1 ? 0.4 : 1, fontWeight: 800 }}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                  {isSegmented ? (
-                    <div style={{ display: 'flex', gap: 10, marginBottom: 8 }} data-testid={`despiece-seg-kind-${seg.id}`}>
-                      <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
-                        <input
-                          type="radio"
-                          name={`kind-${seg.id}`}
-                          checked={(seg.kind || DESPIECE_SEG_KIND_RECTO) !== DESPIECE_SEG_KIND_GANCHO}
-                          onChange={() => updateSeg(seg.id, {
-                            kind: DESPIECE_SEG_KIND_RECTO,
-                            name: `Segmento ${segIdx + 1}`,
-                            angleDeg: segIdx === 0 ? '' : (seg.angleDeg ?? ''),
-                          })}
-                        />{' '}Recto
-                      </label>
-                      <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
-                        <input
-                          type="radio"
-                          name={`kind-${seg.id}`}
-                          checked={seg.kind === DESPIECE_SEG_KIND_GANCHO}
-                          onChange={() => updateSeg(seg.id, {
-                            kind: DESPIECE_SEG_KIND_GANCHO,
-                            name: `Gancho ${segIdx + 1}`,
-                          })}
-                        />{' '}Gancho
-                      </label>
-                    </div>
-                  ) : null}
-                  {isSegmented && needsAngleField(seg, segIdx) ? (
-                    <div style={{ display: 'grid', gap: 4, marginBottom: 8 }} data-testid={`despiece-seg-angle-wrap-${seg.id}`}>
-                      <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 700 }}>
-                        {seg.kind === DESPIECE_SEG_KIND_GANCHO ? 'Ángulo del gancho (°)' : 'Ángulo de giro (°)'}
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <input
-                          value={seg.angleDeg ?? ''}
-                          onFocus={() => setActiveSeg(seg.id)}
-                          onChange={(e) => updateSeg(seg.id, { angleDeg: e.target.value, turn: undefined })}
-                          placeholder="90 o −45"
-                          title="Ángulo en grados. Positivo = horario; negativo = antihorario. Decimales permitidos."
-                          data-cc-tooltip="Positivo = horario; negativo = antihorario. Decimales OK."
-                          data-cc-tooltip-variant="short"
-                          style={{ ...input, width: 120 }}
-                          inputMode="decimal"
-                          data-testid={`despiece-seg-angle-${seg.id}`}
-                        />
-                        <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>°</span>
-                      </div>
-                    </div>
-                  ) : null}
-                  <div style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
-                    <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
-                      <input
-                        type="radio"
-                        name={`mode-${seg.id}`}
-                        checked={seg.mode !== 'variable'}
-                        onChange={() => updateSeg(seg.id, { mode: 'unica' })}
-                      />{' '}Única
-                    </label>
-                    <label style={{ fontSize: 'var(--cc-caption)', fontWeight: 600 }}>
-                      <input
-                        type="radio"
-                        name={`mode-${seg.id}`}
-                        checked={seg.mode === 'variable'}
-                        onChange={() => updateSeg(seg.id, { mode: 'variable' })}
-                      />{' '}Variable
-                    </label>
-                  </div>
-                  {seg.mode === 'variable' ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <input
-                          placeholder="Mín"
-                          value={seg.minM ?? ''}
-                          onFocus={() => setActiveSeg(seg.id)}
-                          onChange={(e) => updateSeg(seg.id, { minM: e.target.value, units: 'm' })}
-                          onBlur={() => focusNext(seg.id)}
-                          style={input}
-                          inputMode="decimal"
-                          data-testid={`despiece-seg-min-${seg.id}`}
-                        />
-                        <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>m</span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <input
-                          placeholder="Máx"
-                          value={seg.maxM ?? ''}
-                          onFocus={() => setActiveSeg(seg.id)}
-                          onChange={(e) => updateSeg(seg.id, { maxM: e.target.value, units: 'm' })}
-                          onBlur={() => focusNext(seg.id)}
-                          style={input}
-                          inputMode="decimal"
-                          data-testid={`despiece-seg-max-${seg.id}`}
-                        />
-                        <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)' }}>m</span>
-                      </div>
-                      <div style={{ gridColumn: '1 / -1', fontSize: 'var(--cc-caption)', color: ui?.muted || '#64748b' }}>
-                        Promedio:{' '}
-                        {Number.isFinite(segmentLengthM(seg))
-                          ? `${fmt2(segmentLengthM(seg))} m`
-                          : '—'}
-                      </div>
-                    </div>
+          <div data-testid="despiece-seg-table-wrap" style={{ minWidth: 0 }}>
+            <div style={{ overflowX: 'auto', border: `1px solid ${t.border}`, borderRadius: 8 }}>
+              <table
+                style={{ width: '100%', borderCollapse: 'collapse', minWidth: shape?.kind === 'spiral' ? 420 : 640 }}
+                data-testid="despiece-seg-table"
+              >
+                <thead>
+                  <tr>
+                    {['#', 'Tipo', 'Ángulo (°)', 'Longitud (m)', 'Variable', 'Mín (m)', 'Máx (m)', 'Acciones'].map((h) => (
+                      <th key={h} style={thStyle}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {shape?.kind === 'spiral' ? (
+                    spiralTableRows().map((row, idx) => (
+                      <tr key={row.id} data-testid={`despiece-spiral-row-${row.id}`}>
+                        <td style={tdStyle}>{idx + 1}</td>
+                        <td style={tdStyle}>{row.name}</td>
+                        <td style={tdStyle}>—</td>
+                        <td style={tdStyle}>
+                          <input
+                            value={spiral?.[row.id] ?? ''}
+                            onChange={(e) => setSpiral((prev) => ({ ...(prev || {}), [row.id]: e.target.value, units: 'm' }))}
+                            onFocus={() => setActiveSeg(null)}
+                            style={inputCell}
+                            inputMode="decimal"
+                            data-testid={`despiece-spiral-${row.id}`}
+                          />
+                        </td>
+                        <td style={tdStyle}>—</td>
+                        <td style={tdStyle}>—</td>
+                        <td style={tdStyle}>—</td>
+                        <td style={tdStyle}>—</td>
+                      </tr>
+                    ))
                   ) : (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <input
-                        placeholder="Longitud"
-                        value={seg.lengthM ?? ''}
-                        onFocus={() => setActiveSeg(seg.id)}
-                        onChange={(e) => updateSeg(seg.id, { lengthM: e.target.value, units: 'm' })}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault()
-                            focusNext(seg.id)
-                          }
-                        }}
-                        style={input}
-                        inputMode="decimal"
-                        data-testid={`despiece-seg-${seg.id}`}
-                      />
-                      <span style={{ fontWeight: 800, fontSize: 'var(--cc-caption)', color: ui?.muted || '#64748b' }}>m</span>
-                    </div>
+                    (segments || []).map((seg, segIdx) => {
+                      const kind = isSegmented
+                        ? (seg.kind || DESPIECE_SEG_KIND_RECTO)
+                        : fixedSegKind(seg)
+                      const angleEditable = canEditSegAngle(shape, shapeId, seg, segIdx)
+                      const kindEditable = canEditSegKind(shape, shapeId)
+                      const isVar = seg.mode === 'variable'
+                      const prom = segmentLengthM(seg)
+                      const rowActive = activeSeg === seg.id
+                      return (
+                        <tr
+                          key={seg.id}
+                          data-testid={`despiece-seg-row-${seg.id}`}
+                          data-seg-index={segIdx}
+                          onClick={() => setActiveSeg(seg.id)}
+                          style={{
+                            background: rowActive ? 'rgba(15,118,110,0.10)' : (segIdx % 2 ? (ui?.wrap || '#f8fafc') : 'transparent'),
+                            cursor: 'pointer',
+                            outline: rowActive ? `2px solid ${t.primary || '#0f766e'}` : undefined,
+                            outlineOffset: -2,
+                          }}
+                        >
+                          <td style={{ ...tdStyle, fontWeight: 800 }}>{segIdx + 1}</td>
+                          <td style={tdStyle}>
+                            {kindEditable ? (
+                              <select
+                                value={kind}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => {
+                                  const next = e.target.value
+                                  updateSeg(seg.id, {
+                                    kind: next,
+                                    name: next === DESPIECE_SEG_KIND_GANCHO ? `Gancho ${segIdx + 1}` : `Segmento ${segIdx + 1}`,
+                                    angleDeg: segIdx === 0 && next !== DESPIECE_SEG_KIND_GANCHO ? '' : (seg.angleDeg ?? ''),
+                                  })
+                                }}
+                                style={inputCell}
+                                data-testid={`despiece-seg-kind-${seg.id}`}
+                              >
+                                <option value={DESPIECE_SEG_KIND_RECTO}>Recto</option>
+                                <option value={DESPIECE_SEG_KIND_GANCHO}>Gancho</option>
+                              </select>
+                            ) : (
+                              <span data-testid={`despiece-seg-kind-ro-${seg.id}`}>
+                                {kind === DESPIECE_SEG_KIND_GANCHO ? 'Gancho' : 'Recto'}
+                              </span>
+                            )}
+                          </td>
+                          <td style={tdStyle}>
+                            {angleEditable ? (
+                              <input
+                                value={seg.angleDeg ?? ''}
+                                onClick={(e) => e.stopPropagation()}
+                                onFocus={() => setActiveSeg(seg.id)}
+                                onChange={(e) => updateSeg(seg.id, { angleDeg: e.target.value, turn: undefined })}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault()
+                                    focusNextEditableCell(segIdx, 'angle')
+                                  }
+                                }}
+                                placeholder="90 o −45"
+                                title="Positivo = horario; negativo = antihorario. Decimales OK."
+                                data-cc-tooltip="Positivo = horario; negativo = antihorario."
+                                style={inputCell}
+                                inputMode="decimal"
+                                data-testid={`despiece-seg-angle-${seg.id}`}
+                              />
+                            ) : (
+                              <span data-testid={`despiece-seg-angle-ro-${seg.id}`}>
+                                {isSegmented && segIdx === 0 && kind !== DESPIECE_SEG_KIND_GANCHO
+                                  ? '—'
+                                  : fixedSegAngleLabel(shape, seg, segIdx)}
+                              </span>
+                            )}
+                          </td>
+                          <td style={tdStyle}>
+                            {isVar ? (
+                              <span data-testid={`despiece-seg-prom-${seg.id}`} style={{ fontWeight: 700, color: ui?.muted || '#64748b' }}>
+                                {Number.isFinite(prom) ? fmt2(prom) : '—'}
+                              </span>
+                            ) : (
+                              <input
+                                value={seg.lengthM ?? ''}
+                                onClick={(e) => e.stopPropagation()}
+                                onFocus={() => setActiveSeg(seg.id)}
+                                onChange={(e) => updateSeg(seg.id, { lengthM: e.target.value, units: 'm' })}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault()
+                                    focusNextEditableCell(segIdx, 'length')
+                                  }
+                                }}
+                                style={inputCell}
+                                inputMode="decimal"
+                                data-testid={`despiece-seg-${seg.id}`}
+                                data-cell={segCellTestId('length', seg.id)}
+                              />
+                            )}
+                          </td>
+                          <td style={{ ...tdStyle, textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              checked={isVar}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => updateSeg(seg.id, {
+                                mode: e.target.checked ? 'variable' : 'unica',
+                                lengthM: e.target.checked ? '' : (seg.lengthM || ''),
+                              })}
+                              data-testid={`despiece-seg-var-${seg.id}`}
+                              aria-label="Variable"
+                            />
+                          </td>
+                          <td style={tdStyle}>
+                            {isVar ? (
+                              <input
+                                value={seg.minM ?? ''}
+                                onClick={(e) => e.stopPropagation()}
+                                onFocus={() => setActiveSeg(seg.id)}
+                                onChange={(e) => updateSeg(seg.id, { minM: e.target.value, units: 'm' })}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault()
+                                    focusNextEditableCell(segIdx, 'min')
+                                  }
+                                }}
+                                style={inputCell}
+                                inputMode="decimal"
+                                data-testid={`despiece-seg-min-${seg.id}`}
+                              />
+                            ) : '—'}
+                          </td>
+                          <td style={tdStyle}>
+                            {isVar ? (
+                              <input
+                                value={seg.maxM ?? ''}
+                                onClick={(e) => e.stopPropagation()}
+                                onFocus={() => setActiveSeg(seg.id)}
+                                onChange={(e) => updateSeg(seg.id, { maxM: e.target.value, units: 'm' })}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault()
+                                    focusNextEditableCell(segIdx, 'max')
+                                  }
+                                }}
+                                style={inputCell}
+                                inputMode="decimal"
+                                data-testid={`despiece-seg-max-${seg.id}`}
+                              />
+                            ) : '—'}
+                          </td>
+                          <td style={tdStyle}>
+                            {rowsMutable ? (
+                              <div style={{ display: 'flex', gap: 4 }} onClick={(e) => e.stopPropagation()}>
+                                <button type="button" title="Subir" aria-label="Subir segmento" onClick={() => moveSegmentedSeg(seg.id, -1)} disabled={segIdx === 0} style={{ border: `1px solid ${t.border}`, borderRadius: 4, background: '#fff', cursor: segIdx === 0 ? 'default' : 'pointer', opacity: segIdx === 0 ? 0.4 : 1, padding: '2px 6px', fontWeight: 700 }}>↑</button>
+                                <button type="button" title="Bajar" aria-label="Bajar segmento" onClick={() => moveSegmentedSeg(seg.id, 1)} disabled={segIdx >= segments.length - 1} style={{ border: `1px solid ${t.border}`, borderRadius: 4, background: '#fff', cursor: segIdx >= segments.length - 1 ? 'default' : 'pointer', opacity: segIdx >= segments.length - 1 ? 0.4 : 1, padding: '2px 6px', fontWeight: 700 }}>↓</button>
+                                <button type="button" title="Eliminar" aria-label="Quitar segmento" onClick={() => removeSegmentedSeg(seg.id)} disabled={(segments || []).length <= 1} style={{ border: 'none', background: 'transparent', color: '#b91c1c', cursor: (segments || []).length <= 1 ? 'default' : 'pointer', opacity: (segments || []).length <= 1 ? 0.4 : 1, fontWeight: 800 }}>×</button>
+                              </div>
+                            ) : (
+                              <span style={{ color: ui?.muted || '#94a3b8' }}>—</span>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })
                   )}
-                </div>
-              ))
-            )}
-            {isSegmented ? (
+                </tbody>
+              </table>
+            </div>
+            {rowsMutable ? (
               <button
                 type="button"
                 onClick={addSegmentedSeg}
                 data-testid="despiece-add-segment"
                 style={{
+                  marginTop: 8,
                   padding: '8px 12px',
                   borderRadius: 8,
                   border: `1px dashed ${t.primary || '#0f766e'}`,
