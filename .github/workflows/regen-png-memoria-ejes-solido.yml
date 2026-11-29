@@ -8,6 +8,7 @@ on:
       - cursor/regen-memoria-ejes-235-4315
       - cursor/esquema-memoria-ejes-solido-4315
       - cursor/regen-memoria-sin-volumen-4315
+      - cursor/regen-memoria-cuadro-ancho-4315
     paths:
       - "frontend/src/components/esquema/**"
       - "backend/scripts/regenerar_png_memoria_ejes_solido.py"
