@@ -54,6 +54,10 @@ import {
   segNavTestId,
 } from './esquemaDespieceKeyboard.js'
 import { ESQUEMA_UI_FS } from './esquemaUiTypography.js'
+import {
+  ACERO_SOLIDO_MSG,
+  aceroPosColor,
+} from './esquemaDespieceAceroSolido.js'
 
 function ShapeSvg({ shape, highlightId = null, size = 120, pos = null, showCotas = false }) {
   if (!shape) return null
@@ -161,6 +165,11 @@ export function EsquemaDespiecePositionPopup({
   onCreateShapeFromSelection = null,
   selectedPolyline = null,
   phoneFullscreen = false,
+  /** false en celular (C-DES-12). */
+  allowTomarDibujo = true,
+  onTomarDelDibujo = null,
+  /** Resultado de la sesión «Tomar del dibujo» → aplica al formulario. */
+  tomarDibujoPayload = null,
 }) {
   const initialNorm = initial ? normalizeDespiecePosition(initial) : null
   const keepLegacyId = initialNorm?.shapeId || initial?.shapeId || null
@@ -208,6 +217,11 @@ export function EsquemaDespiecePositionPopup({
   const [headingFromHorizontal, setHeadingFromHorizontal] = useState(
     () => initialNorm?.headingFromHorizontal === true || !initial,
   )
+  const [aceroSolido, setAceroSolido] = useState(() => initialNorm?.aceroSolido || initial?.aceroSolido || null)
+  const [piecesCalculated, setPiecesCalculated] = useState(
+    () => !!(initialNorm?.piecesCalculated || initial?.piecesCalculated || initialNorm?.aceroSolido?.piecesCalculated),
+  )
+  const tomarPayloadRef = React.useRef(null)
 
   const shape = findDespieceShape(contratoId, shapeId) || getBuiltinShape(shapeId)
   const isSegmented = isSegmentedShape(shape, shapeId)
@@ -231,6 +245,29 @@ export function EsquemaDespiecePositionPopup({
       setActiveSeg(blank[0]?.id || null)
     }
   }, [shapeId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!tomarDibujoPayload || tomarDibujoPayload === tomarPayloadRef.current) return
+    tomarPayloadRef.current = tomarDibujoPayload
+    const p = tomarDibujoPayload
+    if (p.error) {
+      setError(p.error)
+      return
+    }
+    setError('')
+    if (p.shapeId) setShapeId(p.shapeId)
+    if (Array.isArray(p.segments)) {
+      setSegments(p.segments)
+      setActiveSeg(p.segments[0]?.id || null)
+    }
+    if (p.pieces != null) setPieces(String(p.pieces))
+    if (p.spacingM != null) setSpacingM(String(p.spacingM))
+    if (p.ubicacion) setUbicacion(p.ubicacion)
+    if (p.parrilla) setParrilla(p.parrilla)
+    if (p.headingFromHorizontal) setHeadingFromHorizontal(true)
+    if (p.aceroSolido) setAceroSolido(p.aceroSolido)
+    setPiecesCalculated(!!p.piecesCalculated)
+  }, [tomarDibujoPayload])
 
   const draftPos = {
     id: initial?.id || 'draft',
@@ -427,6 +464,14 @@ export function EsquemaDespiecePositionPopup({
       parrilla,
       parrillaCara: parrilla === 'Doble' ? parrillaCara : '',
       ...(isSegmented ? { headingFromHorizontal: !!headingFromHorizontal } : {}),
+      ...(aceroSolido ? {
+        aceroSolido: {
+          ...aceroSolido,
+          // El editor recalcula barras al detectar cambio de sólido / pieces.
+          coverM: aceroSolido.coverM,
+        },
+        piecesCalculated: true,
+      } : {}),
     }
     const m = computePositionMetrics(pos)
     if (!m.ok) {
@@ -601,12 +646,17 @@ export function EsquemaDespiecePositionPopup({
             N° piezas
             <input
               value={pieces}
-              onChange={(e) => setPieces(e.target.value)}
+              onChange={(e) => { setPieces(e.target.value); setPiecesCalculated(false) }}
               onKeyDown={(e) => onHeaderFieldKeyDown(e, 'despiece-pos-piezas')}
               inputMode="numeric"
               style={input}
               data-testid="despiece-pos-piezas"
             />
+            {piecesCalculated ? (
+              <span style={{ fontSize: ESQUEMA_UI_FS.caption, color: ui?.muted || '#64748b', fontWeight: 600 }} data-testid="despiece-piezas-calculado">
+                calculado
+              </span>
+            ) : null}
           </label>
           <label style={label}>
             Espaciamiento
@@ -688,6 +738,40 @@ export function EsquemaDespiecePositionPopup({
                 </select>
               </label>
             ) : null}
+          </div>
+        ) : null}
+
+        {allowTomarDibujo && typeof onTomarDelDibujo === 'function' ? (
+          <div style={{ marginBottom: 10 }}>
+            <button
+              type="button"
+              title={ACERO_SOLIDO_MSG.takeFromDraw}
+              data-cc-tooltip={ACERO_SOLIDO_MSG.takeFromDraw}
+              data-cc-tooltip-variant="short"
+              aria-label={ACERO_SOLIDO_MSG.takeFromDraw}
+              onClick={() => onTomarDelDibujo({
+                spacingM,
+                diameter,
+                name,
+              })}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                border: `1px solid ${t.primary || '#0f766e'}`,
+                background: 'rgba(15,118,110,0.08)',
+                color: t.primary || '#0f766e',
+                fontWeight: 800,
+                cursor: 'pointer',
+                fontSize: ESQUEMA_UI_FS.body,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+              data-testid="despiece-tomar-dibujo"
+            >
+              <span aria-hidden style={{ fontSize: ESQUEMA_UI_FS.lg, lineHeight: 1 }}>⌖</span>
+              {ACERO_SOLIDO_MSG.takeFromDraw}
+            </button>
           </div>
         ) : null}
 
@@ -1109,6 +1193,10 @@ export function EsquemaDespiecePanel({
   /** false en celular (fase 2 solo iPad/portátil). */
   allowDibujarParrilla = true,
   onDibujarParrilla = null,
+  /** C-DES-12: false en celular. */
+  allowTomarDibujo = true,
+  onTomarDelDibujo = null,
+  tomarDibujoPayload = null,
   /** Notifica al editor si el popup «Agregar posición» está abierto (para ocultar avisos). */
   onPopupOpenChange = null,
 }) {
@@ -1326,7 +1414,23 @@ export function EsquemaDespiecePanel({
                       onClick={() => setPopup({ scheduleId: active.id, position: norm })}
                       style={{ cursor: 'pointer', background: idx % 2 ? (ui?.wrap || '#f8fafc') : (t.bgCard || '#fff') }}
                     >
-                      <td style={{ padding: '6px 4px', fontWeight: 700 }}>{norm.name}</td>
+                      <td style={{ padding: '6px 4px', fontWeight: 700 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span
+                            data-testid={`despiece-pos-color-${pos.id}`}
+                            title="Color de la posición en el dibujo"
+                            style={{
+                              width: 12,
+                              height: 12,
+                              borderRadius: 3,
+                              background: aceroPosColor(idx),
+                              flex: '0 0 auto',
+                              border: '1px solid rgba(0,0,0,0.15)',
+                            }}
+                          />
+                          {norm.name}
+                        </span>
+                      </td>
                       <td style={{ padding: '6px 4px' }}>{idx + 1}</td>
                       <td style={{ padding: '6px 4px' }}>{formatEspaciamiento(norm.spacingM)}</td>
                       <td style={{ padding: '6px 4px' }}>{m.ok ? m.pieces : '—'}</td>
@@ -1380,6 +1484,9 @@ export function EsquemaDespiecePanel({
           initial={popup.position}
           selectedPolyline={selectedPolyline}
           phoneFullscreen={!!phoneFullscreenPopups}
+          allowTomarDibujo={!!allowTomarDibujo && !phoneFullscreenPopups}
+          onTomarDelDibujo={onTomarDelDibujo}
+          tomarDibujoPayload={tomarDibujoPayload}
           onCancel={() => setPopup(null)}
           onSave={savePosition}
         />

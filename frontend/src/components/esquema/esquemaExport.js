@@ -9,6 +9,7 @@
 import { drawNorthIndicator, landscapeExportSize, objectBoundsOf } from './esquemaGeometry.js'
 import { partitionBackgroundFirst } from './esquemaZOrder.js'
 import { drawSolids3dLayered, linkedSourceEntityIds, solidXyBounds } from './esquema3dSolids.js'
+import { collectAceroBarsFromSchedules, drawAceroSolidoBars } from './esquemaDespieceAceroSolido.js'
 import { projectWorld3dToCanvas, solidsViewCamera } from './esquema3dViews.js'
 import { isCota3d, projectCota3dForView } from './esquemaCota3d.js'
 import {
@@ -501,6 +502,7 @@ export async function composeEsquemaExport({
   orbit = null,
   drawSolid = null,
   calcSnapshots = null,
+  despieceSchedules = null,
   brandTitle = ESQUEMA_SALIDA_BRAND,
   returnMeta = false,
 } = {}) {
@@ -628,6 +630,16 @@ export async function composeEsquemaExport({
       // C-3D-18 / C-OUT: PNG y PDF siempre en vista realista (con texturas).
       texturesEnabled: true,
     })
+    const aceroBars = collectAceroBarsFromSchedules(despieceSchedules || [])
+    for (const item of aceroBars) {
+      drawAceroSolidoBars(ctx, item.bars, {
+        viewId: exportView,
+        cotaRefM: 0,
+        orbit: cam,
+        color: item.color,
+        lineWidth: Math.max(2, 3 / Math.max(scale, 0.01)),
+      })
+    }
     void drawSolid
   }
   ctx.restore()

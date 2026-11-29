@@ -19,6 +19,7 @@ import {
   estimateParrillaPngHeight,
   paintParrillaViews,
 } from './esquemaDespieceParrilla.js'
+import { aceroPosColor } from './esquemaDespieceAceroSolido.js'
 import { ESQUEMA_DOC_TYPE_SCALE, esquemaDocFontHierarchy } from './esquemaDocLegibility.js'
 
 const C = {
@@ -226,13 +227,19 @@ export async function composeDespiecePng({
       const tx = c.x + 6
       const ty = y + rowH * 0.42
       if (c.key === 'pos') {
+        const sw = Math.round(10 * textScale)
+        ctx.fillStyle = aceroPosColor(idx)
+        ctx.fillRect(tx, ty - sw + 2, sw, sw)
+        ctx.strokeStyle = C.border
+        ctx.strokeRect(tx, ty - sw + 2, sw, sw)
+        ctx.fillStyle = C.text
         ctx.font = `bold ${cellFont}px "Segoe UI", system-ui, sans-serif`
-        ctx.fillText(values.pos, tx, ty)
+        ctx.fillText(values.pos, tx + sw + 6, ty)
         const diam = despieceResolverDiametro(pos.diameter)
         if (diam) {
           ctx.fillStyle = C.muted
           ctx.font = `${Math.round(13 * textScale)}px "Segoe UI", system-ui, sans-serif`
-          ctx.fillText(`Ø ${diam}`, tx, ty + Math.round(20 * textScale))
+          ctx.fillText(`Ø ${diam}`, tx + sw + 6, ty + Math.round(20 * textScale))
           ctx.fillStyle = C.text
         }
         ctx.font = `${cellFont}px "Segoe UI", system-ui, sans-serif`
