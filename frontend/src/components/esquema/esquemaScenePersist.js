@@ -3,6 +3,10 @@
  * Se guarda junto al PNG al confirmar Guardar; reabre con «Editar esquema».
  */
 import { buildEsquemaDraftSnapshot, esquemaDraftIsDirty } from './esquemaDraft.js'
+import {
+  repairClosedDrawableObjects,
+  repairSolids3dFootprints,
+} from './esquema3dSolids.js'
 
 export const ESQUEMA_SCENE_VERSION = 1
 export const ESQUEMA_SCENE_KIND = 'esquema-scene'
@@ -15,13 +19,32 @@ export const ESQUEMA_SCENE_MIME = 'application/json'
  */
 export function normalizeEsquemaScene(snap) {
   if (!snap || typeof snap !== 'object') return null
+  // Contornos ya guardados: quitar tramos repetidos / auto-solapados sin
+  // cambiar la silueta; volumen = área del contorno real × altura.
+  const objects = Array.isArray(snap.objects)
+    ? snap.objects.map((o) => (o && typeof o === 'object' ? { ...o, points: o.points ? o.points.map((p) => ({ ...p })) : o.points } : o))
+    : snap.objects
+  const solids3d = Array.isArray(snap.solids3d)
+    ? snap.solids3d.map((s) => (s && typeof s === 'object' ? {
+      ...s,
+      cells: (s.cells || []).map((c) => ({
+        ...c,
+        ring: (c.ring || []).map((p) => ({ ...p })),
+        holes: (c.holes || []).map((h) => (h || []).map((p) => ({ ...p }))),
+      })),
+      extrudeParams: s.extrudeParams ? { ...s.extrudeParams } : s.extrudeParams,
+      booleanMeta: s.booleanMeta || undefined,
+    } : s))
+    : snap.solids3d
+  repairClosedDrawableObjects(objects)
+  repairSolids3dFootprints(solids3d)
   const built = buildEsquemaDraftSnapshot({
-    objects: snap.objects,
+    objects,
     coordRows: snap.coordRows,
     dibujoTipo: snap.dibujoTipo,
     mode3d: snap.mode3d,
     view3d: snap.view3d,
-    solids3d: snap.solids3d,
+    solids3d,
     volumeCalcs: snap.volumeCalcs,
     activeCalcId: snap.activeCalcId,
     despieceSchedules: snap.despieceSchedules,

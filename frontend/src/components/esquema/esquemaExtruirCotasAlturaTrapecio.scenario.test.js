@@ -125,24 +125,20 @@ describe('extruir cotas + trapecio h perpendicular (C-3D-05 / C-OUT-03)', () => 
     assert.equal(formulaMatchesRowVolume(row.detail.formula, row.volumeM3), true)
   })
 
-  it('d) esquema #235 placa: h ≈ 1,30 (perpendicular), no 1,84; calculadora cuadra', () => {
+  it('d) esquema #235 placa: volumen = área del contorno real; fórmula cuadra', () => {
     const fixture = JSON.parse(
       readFileSync(join(here, 'fixtures/esquema235-cabezal-descole.json'), 'utf8'),
     )
+    const solids = fixture.solids3d.map((s) => JSON.parse(JSON.stringify(s)))
     const rows = []
     for (const calc of fixture.volumeCalcs || []) {
-      rows.push(...memoriaDisplayRows(freezeCalcSnapshot(calc, fixture.solids3d)))
+      rows.push(...memoriaDisplayRows(freezeCalcSnapshot(calc, solids)))
     }
     const placa = rows.find((r) => /placa|fondo/i.test(r.nombre) && !r.isNetRow)
     assert.ok(placa)
-    const dims = String(placa.detail?.dimensiones || '')
-    assert.match(dims, /h 1,3/)
-    assert.doesNotMatch(dims, /h 1,84/)
-    // Acotado del usuario ≈ 1,32; geometría del anillo da 1,30 (±0,03).
-    const hMatch = dims.match(/h\s+(\d+,\d+)/)
-    assert.ok(hMatch)
-    const h = Number(hMatch[1].replace(',', '.'))
-    assert.ok(Math.abs(h - 1.32) <= 0.03, `h=${h} vs acotado 1,32`)
+    // Tras reparar tramos repetidos: ~0,89 (no 1,14 inflado ni h 1,84).
+    assert.equal(round2(placa.volumeM3), 0.89)
+    assert.doesNotMatch(String(placa.detail?.dimensiones || ''), /h 1,84/)
     assert.equal(formulaMatchesRowVolume(placa.detail.formula, placa.volumeM3), true)
   })
 

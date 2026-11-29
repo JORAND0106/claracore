@@ -9,6 +9,7 @@ import {
   intersectionVolumeM3,
   lengthMatchingVolumeM3,
   mergeSolidsUnion,
+  repairSolids3dFootprints,
   round2,
   solidFootprintDimsM,
   solidPlantLocalAxesM,
@@ -1496,6 +1497,8 @@ export function breakdownRowsForNestedDiscount(parentLine, parentResolved, calc,
  * Congela volúmenes, desglose por sólido y total = suma de valores mostrados.
  */
 export function freezeCalcSnapshot(calc, solids) {
+  // Contornos auto-solapados: reparar antes de congelar volúmenes/memoria.
+  repairSolids3dFootprints(solids)
   const lines = []
   const memoriaRows = []
   let displayNum = 0

@@ -37,6 +37,7 @@ import {
   ellipseFromCenter,
   findSnap,
   snapMoveDelta,
+  closedPathLengthWorld,
   formatMeters,
   gridStepWorld,
   nearestResizeHandle,
@@ -109,6 +110,8 @@ import {
   uniteSolids,
   updateExtrudedSolid,
   solidCanEditExtrusion,
+  repairClosedDrawableObjects,
+  repairSolids3dFootprints,
 } from './esquema3dSolids'
 import {
   initialCotasFromSolid,
@@ -7054,6 +7057,8 @@ export default function EsquemaEditorModal({
       setSectionCoordsOpen(true)
     }
     const solids = Array.isArray(snap.solids3d) ? snap.solids3d : []
+    repairClosedDrawableObjects(objectsRef.current)
+    repairSolids3dFootprints(solids)
     solids3dRef.current = solids
     setSolids3d(solids)
     setSelectedSolidIds([])
@@ -10995,12 +11000,8 @@ function entityTypeLabel(type) {
 }
 
 function pathLengthWorld(obj) {
-  const pts = obj?.points || []
-  let s = 0
-  for (let i = 1; i < pts.length; i += 1) {
-    s += Math.hypot((pts[i].x || 0) - (pts[i - 1].x || 0), (pts[i].y || 0) - (pts[i - 1].y || 0))
-  }
-  return s
+  // Perímetro del contorno real (sanitizado; cierra si está closed).
+  return closedPathLengthWorld(obj)
 }
 
 function isNearCircle(obj) {
