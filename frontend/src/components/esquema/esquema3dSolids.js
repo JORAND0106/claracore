@@ -11,6 +11,8 @@ import {
   objectLocalPoint,
   objectWorldPoint,
   polygonAreaM2,
+  repairClosedDrawableObject,
+  sanitizeClosedRingPoints,
   triangleLocalVertices,
   worldToMeters,
 } from './esquemaGeometry.js'
@@ -41,7 +43,7 @@ function uid() {
 }
 
 function ringAreaM2(ring) {
-  return polygonAreaM2(ring || [])
+  return polygonAreaM2(sanitizeClosedRingPoints(ring || []))
 }
 
 function cellAreaM2(cell) {
@@ -81,13 +83,97 @@ export function solidGeomVolumeM3(solid) {
  * Volumen total de un sólido (m³).
  * Si el sólido tiene volumeLocked (p. ej. unión por contacto con expand),
  * se usa solid.volumeM3 para que panel, barra, cálculo y memoria coincidan.
+ * Excepción: extrusión simple cuyo anillo está auto-solapado (shoelace crudo
+ * ≫ contorno sanitizado) y el lock quedó inflado → área real × altura.
  */
 export function solidVolumeM3(solid) {
   if (!solid?.cells?.length) return 0
+  const geom = solidGeomVolumeM3(solid)
   if (solid.volumeLocked && Number.isFinite(Number(solid.volumeM3))) {
-    return Number(solid.volumeM3)
+    const locked = Number(solid.volumeM3)
+    // No aplicar a tubería/loft/boolean: su geom teselado puede ser < lock exacto.
+    if (
+      !solid.booleanMeta
+      && !solid.formMeta
+      && !solid.profileDraw
+      && !solid.loftDraw
+      && geom > 1e-12
+      && locked > geom * 1.05
+    ) {
+      const cell = solid.cells.find((c) => (c.ring || []).length >= 3 && !c.analytic)
+      if (cell) {
+        const rawA = Math.abs(polygonAreaM2(cell.ring || []))
+        const cleanA = Math.abs(polygonAreaM2(sanitizeClosedRingPoints(cell.ring || [])))
+        if (cleanA > 1e-12 && rawA > cleanA * 1.12) {
+          return geom
+        }
+      }
+    }
+    return locked
   }
-  return solidGeomVolumeM3(solid)
+  return geom
+}
+
+/**
+ * Repara anillos de celdas con tramos repetidos y rebloquea el volumen
+ * de extrusiones simples (área del contorno real × altura).
+ * No cambia la silueta externa visible.
+ * @returns {boolean} true si mutó geometría o volumen
+ */
+export function repairSolidFootprint(solid) {
+  if (!solid || solid.type !== 'solid3d' || !solid.cells?.length) return false
+  let changed = false
+  for (const cell of solid.cells) {
+    if (cell.analytic?.type === 'ellipse' || cell.analytic?.type === 'rect' || cell.analytic?.type === 'triangle') {
+      continue
+    }
+    const before = cell.ring || []
+    const cleaned = sanitizeClosedRingPoints(before)
+    if (cleaned.length >= 3 && cleaned.length < before.length) {
+      cell.ring = cleaned
+      changed = true
+    }
+    const holes = cell.holes || []
+    for (let i = 0; i < holes.length; i += 1) {
+      const h0 = holes[i] || []
+      const hc = sanitizeClosedRingPoints(h0)
+      if (hc.length >= 3 && hc.length < h0.length) {
+        holes[i] = hc
+        changed = true
+      }
+    }
+  }
+  if (solid.booleanMeta) {
+    // Booleanos: no reescribir el neto acumulado; solo limpiar anillos de dibujo.
+    return changed
+  }
+  const geom = solidGeomVolumeM3(solid)
+  if (Number.isFinite(geom) && geom >= 0) {
+    const prev = Number(solid.volumeM3)
+    if (!solid.volumeLocked || !Number.isFinite(prev) || Math.abs(prev - geom) > 1e-9) {
+      lockSolidVolume(solid, geom)
+      changed = true
+    }
+  }
+  return changed
+}
+
+/** Repara todos los sólidos de una escena (in-place). */
+export function repairSolids3dFootprints(solids) {
+  let n = 0
+  for (const s of solids || []) {
+    if (repairSolidFootprint(s)) n += 1
+  }
+  return n
+}
+
+/** Repara polilíneas/strokes cerrados con tramos repetidos (in-place). */
+export function repairClosedDrawableObjects(objects) {
+  let n = 0
+  for (const o of objects || []) {
+    if (repairClosedDrawableObject(o)) n += 1
+  }
+  return n
 }
 
 /** Fija el volumen exacto y lo bloquea frente a recalculos por celdas infladas. */
@@ -178,7 +264,8 @@ export function triangleEntityToRing(obj) {
 export function polylineEntityToRing(obj) {
   const pts = (obj.points || []).map((p) => objectWorldPoint(obj, p))
   if (pts.length < 3) return null
-  return pts
+  const cleaned = sanitizeClosedRingPoints(pts)
+  return cleaned.length >= 3 ? cleaned : pts
 }
 
 /**

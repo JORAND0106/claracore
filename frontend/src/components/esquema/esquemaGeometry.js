@@ -92,6 +92,117 @@ export function polygonAreaM2(points) {
 }
 
 /**
+ * Contorno cerrado limpio: sin vértices consecutivos duplicados y, si el
+ * recorrido se cierra a mitad de camino (tramos repetidos / auto-solapado),
+ * conserva el bucle simple de mayor área (= contorno visible).
+ * No altera la silueta externa; solo elimina basura topológica.
+ *
+ * @param {Array<{x:number,y:number}>} points
+ * @param {number} [eps=1e-6]
+ * @returns {Array<{x:number,y:number}>}
+ */
+export function sanitizeClosedRingPoints(points, eps = 1e-6) {
+  const raw = (points || []).filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
+  if (raw.length < 3) {
+    return raw.map((p) => ({ x: Number(p.x), y: Number(p.y) }))
+  }
+  const pts = [{ x: Number(raw[0].x), y: Number(raw[0].y) }]
+  for (let i = 1; i < raw.length; i += 1) {
+    const p = raw[i]
+    const q = pts[pts.length - 1]
+    if (Math.hypot(Number(p.x) - q.x, Number(p.y) - q.y) > eps) {
+      pts.push({ x: Number(p.x), y: Number(p.y) })
+    }
+  }
+  if (pts.length >= 3) {
+    const a = pts[0]
+    const b = pts[pts.length - 1]
+    if (Math.hypot(a.x - b.x, a.y - b.y) <= eps) pts.pop()
+  }
+  if (pts.length < 3) return pts
+
+  const loops = []
+  let searchFrom = 0
+  for (let i = 1; i < pts.length; i += 1) {
+    for (let j = searchFrom; j <= i - 3; j += 1) {
+      if (Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y) <= eps) {
+        loops.push(pts.slice(j, i))
+        searchFrom = i
+        break
+      }
+    }
+  }
+  if (!loops.length) return pts
+
+  let best = loops[0]
+  let bestA = polygonAreaWorld(best)
+  for (let k = 1; k < loops.length; k += 1) {
+    const a = polygonAreaWorld(loops[k])
+    if (a > bestA) {
+      bestA = a
+      best = loops[k]
+    }
+  }
+  return best.length >= 3 ? best.map((p) => ({ x: p.x, y: p.y })) : pts
+}
+
+/**
+ * Perímetro (world px) de polilínea/stroke; si está cerrada, incluye el cierre.
+ * Usa el contorno sanitizado (sin tramos repetidos).
+ */
+export function closedPathLengthWorld(obj, eps = 1e-6) {
+  const pts = sanitizeClosedRingPoints(obj?.points || [], eps)
+  if (pts.length < 2) return 0
+  let s = 0
+  for (let i = 1; i < pts.length; i += 1) {
+    s += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+  }
+  const closed = !!obj?.closed
+    || Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= eps
+  if (closed && pts.length >= 3) {
+    s += Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y)
+  }
+  return s
+}
+
+/**
+ * Repara in-place polilínea/stroke cerrada con tramos repetidos.
+ * @returns {boolean} true si mutó
+ */
+export function repairClosedDrawableObject(obj, eps = 1e-6) {
+  if (!obj || (obj.type !== 'polilinea' && obj.type !== 'stroke')) return false
+  const pts = obj.points || []
+  if (pts.length < 3) return false
+  const closed = !!obj.closed
+    || Math.hypot(
+      (pts[0]?.x || 0) - (pts[pts.length - 1]?.x || 0),
+      (pts[0]?.y || 0) - (pts[pts.length - 1]?.y || 0),
+    ) <= eps
+  if (!closed && obj.type === 'polilinea' && !obj.closed) return false
+  const cleaned = sanitizeClosedRingPoints(pts, eps)
+  if (cleaned.length < 3 || cleaned.length >= pts.length) {
+    // Aun si misma longitud, puede haber quitado solo el cierre duplicado
+    if (cleaned.length === pts.length) return false
+    if (cleaned.length === pts.length - 1) {
+      // solo quitó cierre — OK si closed flag
+    } else if (cleaned.length >= pts.length) return false
+  }
+  if (cleaned.length === pts.length) {
+    let same = true
+    for (let i = 0; i < cleaned.length; i += 1) {
+      if (Math.hypot(cleaned[i].x - pts[i].x, cleaned[i].y - pts[i].y) > eps) {
+        same = false
+        break
+      }
+    }
+    if (same) return false
+  }
+  obj.points = cleaned
+  obj.closed = true
+  return true
+}
+
+/**
  * Área geométrica exacta (m²) de una entidad cerrada, en espacio local.
  * La rotación no altera el área: Ancho×Alto de un rectángulo es invariante.
  * @returns {number | null}
@@ -131,7 +242,7 @@ export function closedEntityAreaM2(obj) {
       return null
     }
     if (!closed && obj.type === 'stroke') return null
-    return polygonAreaM2(pts)
+    return polygonAreaM2(sanitizeClosedRingPoints(pts))
   }
   return null
 }

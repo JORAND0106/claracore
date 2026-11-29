@@ -31,6 +31,7 @@ import { metersToWorld } from './esquemaGeometry.js'
 import { cotaToWorldZ } from './esquema3dViews.js'
 import {
   extrudeClosedEntity,
+  repairSolidFootprint,
   round2,
   sliceSolidByViewLine,
   solidFootprintDimsM,
@@ -307,6 +308,20 @@ export const ESQUEMA_SALIDAS_REFERENCIAS = Object.freeze([
       iso: true,
       memoriaTable: true,
       plantTrapezoidPerpH: true,
+      formulaMatchesVolume: true,
+      columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+      exportView: 'iso-ne',
+    },
+  },
+  {
+    id: 'memoria-contorno-volumen-real',
+    label: 'Memoria/sólido: volumen = área del contorno real × altura; sin tramos repetidos',
+    requires: {
+      header: true,
+      iso: true,
+      memoriaTable: true,
+      contourVolumeEqualsAreaTimesHeight: true,
       formulaMatchesVolume: true,
       columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
       minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
@@ -605,6 +620,9 @@ export function verifySalidaAgainstReference(meta, refId) {
   }
   if (req.plantTrapezoidPerpH && m.plantTrapezoidPerpH !== true) {
     errors.push('h del trapecio debe ser la distancia perpendicular entre bases (acotado)')
+  }
+  if (req.contourVolumeEqualsAreaTimesHeight && m.contourVolumeEqualsAreaTimesHeight !== true) {
+    errors.push('volumen debe ser área del contorno real × altura (sin tramos repetidos)')
   }
 
   return { ok: errors.length === 0, errors, refId }
@@ -1262,6 +1280,54 @@ export function runApprovedSalidasVerification(opts = {}) {
     cellFontPx: Math.max(1, (planTrap.header?.width || 1600) / 55),
     width: planTrap.header?.width || 1600,
   }, 'memoria-trapecio-h-perpendicular'))
+
+  // 17) Volumen = área del contorno real × altura (anillo auto-solapado reparado)
+  const fixture235 = JSON.parse(readFileSync(
+    join(__esquemaDir, 'fixtures/esquema235-cabezal-descole.json'),
+    'utf8',
+  ))
+  const placaRaw = fixture235.solids3d.find((s) => s.id === 's3dmx21x23hnxtyr')
+  const placaCopy = JSON.parse(JSON.stringify(placaRaw))
+  for (const c of placaCopy.cells || []) {
+    c.z0 = -0.25
+    c.z1 = 0
+  }
+  placaCopy.volumeLocked = true
+  placaCopy.volumeM3 = 1.43
+  placaCopy.extrudeParams = {
+    ...(placaCopy.extrudeParams || {}),
+    cotaSuperior: 0,
+    cotaInferior: -0.25,
+  }
+  repairSolidFootprint(placaCopy)
+  const areaM2 = solidGeomVolumeM3(placaCopy) / 0.25
+  const contourVolumeEqualsAreaTimesHeight = placaCopy.cells[0].ring.length < 25
+    && Math.abs(solidVolumeM3(placaCopy) - areaM2 * 0.25) < 1e-9
+    && Math.abs(solidVolumeM3(placaCopy) - 1.43) > 0.2
+  const placaContourCalc = createVolumeCalc('Placa contorno real')
+  placaContourCalc.lines = [createCalcLine({
+    solidId: placaCopy.id, nombre: 'Placa Fondo', op: 'sum',
+  })]
+  const placaContourSnap = freezeCalcSnapshot(placaContourCalc, [placaCopy])
+  const placaContourPlan = planEsquemaExportSalida({
+    title: 'Memoria contorno volumen real',
+    solids3d: [placaCopy],
+    calcSnapshots: [placaContourSnap],
+  })
+  const placaContourFormulaOk = memoriaDisplayRows(placaContourSnap).every((r) => (
+    !r.detail?.formula || formulaMatchesRowVolume(r.detail.formula, r.volumeM3)
+  ))
+  results.push(verifySalidaAgainstReference({
+    ...placaContourPlan,
+    hasHeader: true,
+    hasIso: true,
+    hasMemoriaTable: true,
+    columns: placaContourPlan.columnsRequired,
+    contourVolumeEqualsAreaTimesHeight,
+    formulaMatchesVolume: placaContourFormulaOk && contourVolumeEqualsAreaTimesHeight,
+    cellFontPx: Math.max(1, (placaContourPlan.header?.width || 1600) / 55),
+    width: placaContourPlan.header?.width || 1600,
+  }, 'memoria-contorno-volumen-real'))
 
   const failed = results.filter((r) => !r.ok)
   return {

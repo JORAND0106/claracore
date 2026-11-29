@@ -155,12 +155,11 @@ describe('memoria · sin Volumen= (C-OUT-03)', () => {
 
     const placa = rows.find((r) => /placa|fondo/i.test(r.nombre) && !r.isNetRow)
     assert.ok(placa, 'falta fila de placa')
-    assert.match(String(placa.detail?.dimensiones || ''), /B /)
-    assert.match(String(placa.detail?.dimensiones || ''), /h 1,3/)
-    assert.match(String(placa.detail?.formula || ''), /\(\(.+÷ 2\).+×/)
+    // Contorno real reparado: medidas reales (trapecio o descomposición) y V = área × e.
+    assert.ok(String(placa.detail?.dimensiones || '').length > 8)
     assert.ok(!/Volumen\s*=/i.test(String(placa.detail?.formula || '')))
-    // h = distancia perpendicular entre bases (≈1,30; no el 1,84 inventado por área).
-    assert.equal(round2(placa.volumeM3), 0.81)
+    assert.doesNotMatch(String(placa.detail?.dimensiones || ''), /h 1,84/)
+    assert.equal(round2(placa.volumeM3), 0.89)
     assert.equal(formulaMatchesRowVolume(placa.detail.formula, placa.volumeM3), true)
 
     const cab = rows.filter((r) => /cabezal/i.test(r.nombre))
