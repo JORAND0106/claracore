@@ -147,7 +147,8 @@ describe('caso · cortar sólido (C-3D-09)', () => {
     assert.equal(CUT_SOLID_MSG.cancelled, 'Corte cancelado.')
     assert.equal(CUT_SOLID_MSG.noThrough, 'La línea no atraviesa el sólido')
     assert.equal(CUT_SOLID_MSG.pickSolid, 'Seleccione el sólido')
-    assert.equal(CUT_SOLID_MSG.firstPoint, 'Primer punto')
+    assert.equal(CUT_SOLID_MSG.pickCut, 'Marque dos puntos o seleccione una línea')
+    assert.equal(CUT_SOLID_MSG.firstPoint, CUT_SOLID_MSG.pickCut)
     assert.equal(CUT_SOLID_MSG.secondPoint, 'Segundo punto')
   })
 

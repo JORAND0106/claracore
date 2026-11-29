@@ -94,6 +94,7 @@ import {
   pickSubtractBase,
   refreshSolidFromSourceEntity,
   CUT_SOLID_MSG,
+  cutLineEndpointsFromEntity,
   sliceSolidByViewLine,
   solidOsnapPoints,
   solidForSourceEntity,
@@ -2659,7 +2660,7 @@ export default function EsquemaEditorModal({
     setTool('seleccion')
     if (ids.length === 1) {
       cutDraftRef.current = { phase: 'pick-a', solidId: ids[0], a: null, b: null }
-      setToolHint(CUT_SOLID_MSG.firstPoint)
+      setToolHint(CUT_SOLID_MSG.pickCut)
       return
     }
     cutDraftRef.current = { phase: 'pick-solid', solidId: null, a: null, b: null }
@@ -2671,7 +2672,7 @@ export default function EsquemaEditorModal({
     if (!draft?.solidId || !a || !b) {
       // Sin sólido o puntos: no es cancelación del usuario — pedir lo que falta.
       if (!draft?.solidId) setToolHint(CUT_SOLID_MSG.pickSolid)
-      else setToolHint(CUT_SOLID_MSG.firstPoint)
+      else setToolHint(CUT_SOLID_MSG.pickCut)
       setPanTick((n) => n + 1)
       return
     }
@@ -2692,8 +2693,6 @@ export default function EsquemaEditorModal({
       setPanTick((n) => n + 1)
       return
     }
-    cutDraftRef.current = null
-    setOp3d(null)
     pushHistory()
     // El resultado del corte es entidad(es) sólida(s); se retira el contorno fuente.
     if (solid?.sourceEntityId) {
@@ -2703,9 +2702,17 @@ export default function EsquemaEditorModal({
     const next = [...(solids3dRef.current || []).filter((s) => s.id !== draft.solidId), ...r.solids]
     solids3dRef.current = next
     setSolids3d(next)
-    setSelectedSolidIds(r.solids.map((s) => s.id))
+    // Varios cortes seguidos: dejar Cortar activo sobre la pieza mayor.
+    const main = [...r.solids].sort((x, y) => Number(y.volumeM3) - Number(x.volumeM3))[0]
+    setSelectedSolidIds(main ? [main.id] : r.solids.map((s) => s.id))
+    cutDraftRef.current = main
+      ? { phase: 'pick-a', solidId: main.id, a: null, b: null }
+      : null
+    setOp3d('cortar')
     setDirty(true)
-    setToolHint(`Corte · ${r.solids.map((s) => `${Number(s.volumeM3).toFixed(2)} m³`).join(' + ')}`)
+    setToolHint(
+      `Corte · ${r.solids.map((s) => `${Number(s.volumeM3).toFixed(4)} m³`).join(' + ')} · ${CUT_SOLID_MSG.pickCut}`,
+    )
     setPanTick((n) => n + 1)
   }, [])
 
@@ -4551,7 +4558,7 @@ export default function EsquemaEditorModal({
       return
     }
 
-    // Modo 3D · Cortar: sólido → 1.er punto → 2.º punto (clics; OSNAP).
+    // Modo 3D · Cortar: sólido → dos puntos u una línea ya dibujada (OSNAP).
     if (mode3dRef.current && op3dRef.current === 'cortar') {
       if (!isEsquema3dDrawView(view3dRef.current)) {
         setToolHint('Cambie a una vista plana para cortar.')
@@ -4569,10 +4576,23 @@ export default function EsquemaEditorModal({
         }
         selectSolidAndSource(hitS, { additive: false })
         cutDraftRef.current = { phase: 'pick-a', solidId: hitS.id, a: null, b: null }
-        setToolHint(CUT_SOLID_MSG.firstPoint)
+        setToolHint(CUT_SOLID_MSG.pickCut)
         drawing.current = false
         redraw()
         return
+      }
+      // Con sólido: priorizar línea/flecha ya dibujada como línea de corte.
+      if (draft.phase === 'pick-a' || draft.phase === 'pick-b' || !draft.a) {
+        const hitEnt = hitTest(p, { includeImages: false })
+        const linePts = cutLineEndpointsFromEntity(hitEnt)
+        if (linePts) {
+          drawing.current = false
+          finishCut3d(linePts.a, linePts.b)
+          lastPt.current = null
+          startPt.current = null
+          redraw()
+          return
+        }
       }
       if (draft.phase === 'pick-a' || !draft.a) {
         cutDraftRef.current = {
