@@ -3188,7 +3188,97 @@ export function solidLineWidthWorld(px, pixelScale = 1) {
 }
 
 /**
+ * Ejes propios de la huella en planta (metros): L a lo largo de la arista
+ * principal, e perpendicular. No usa la caja AABB alineada al plano.
+ * @returns {{ L:number, e:number, dirL:{x:number,y:number}, dirE:{x:number,y:number}, minL:number, minE:number }|null}
+ */
+export function solidPlantLocalAxesM(solid) {
+  const cells = solid?.cells || []
+  if (!cells.length) return null
+  let bestRing = null
+  let bestA = 0
+  const allPts = []
+  for (const c of cells) {
+    const ringRaw = c.ring || []
+    const pts = []
+    for (const p of ringRaw) {
+      const x = worldToMeters(p.x)
+      const y = worldToMeters(p.y)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+      const cur = { x, y }
+      allPts.push(cur)
+      if (!pts.length || Math.hypot(x - pts[pts.length - 1].x, y - pts[pts.length - 1].y) > 1e-9) {
+        pts.push(cur)
+      }
+    }
+    if (pts.length >= 3) {
+      const a0 = pts[0]
+      const b0 = pts[pts.length - 1]
+      if (Math.hypot(a0.x - b0.x, a0.y - b0.y) < 1e-9) pts.pop()
+    }
+    if ((c.holes || []).length) continue
+    const a = Math.abs(polygonAreaM2(ringRaw))
+    if (a > bestA && pts.length >= 3) {
+      bestA = a
+      bestRing = pts
+    }
+  }
+  const edgePts = bestRing && bestRing.length >= 3 ? bestRing : allPts
+  if (edgePts.length < 3 || allPts.length < 3) return null
+
+  let bestLen = 0
+  let ux = 1
+  let uy = 0
+  for (let i = 0; i < edgePts.length; i += 1) {
+    const a = edgePts[i]
+    const b = edgePts[(i + 1) % edgePts.length]
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const len = Math.hypot(dx, dy)
+    if (len > bestLen) {
+      bestLen = len
+      const inv = len > 1e-12 ? 1 / len : 1
+      ux = dx * inv
+      uy = dy * inv
+    }
+  }
+  const vx = -uy
+  const vy = ux
+  let minU = Infinity
+  let maxU = -Infinity
+  let minV = Infinity
+  let maxV = -Infinity
+  for (const p of allPts) {
+    const u = p.x * ux + p.y * uy
+    const v = p.x * vx + p.y * vy
+    minU = Math.min(minU, u)
+    maxU = Math.max(maxU, u)
+    minV = Math.min(minV, v)
+    maxV = Math.max(maxV, v)
+  }
+  let L = maxU - minU
+  let e = maxV - minV
+  if (!(L > 1e-9) || !(e > 1e-9)) return null
+  let dirL = { x: ux, y: uy }
+  let dirE = { x: vx, y: vy }
+  let minL = minU
+  let minE = minV
+  // Convención: L = lado largo de la huella; e = el corto (espesor de muro).
+  if (e > L) {
+    const tmp = L
+    L = e
+    e = tmp
+    dirL = { x: vx, y: vy }
+    dirE = { x: ux, y: uy }
+    minL = minV
+    minE = minU
+  }
+  return { L, e, dirL, dirE, minL, minE }
+}
+
+/**
  * Medidas máximas en planta (m) y altura por cotas.
+ * En ejes propios del sólido (no AABB del plano).
  * Cilindros (elipse circular analítica): long=anch=diámetro.
  */
 export function solidFootprintDimsM(solid) {
@@ -3212,6 +3302,15 @@ export function solidFootprintDimsM(solid) {
     return {
       longM: Math.abs(cells[0].analytic.wM),
       anchM: Math.abs(cells[0].analytic.hM),
+      heightM,
+      isCylinder: false,
+    }
+  }
+  const local = solidPlantLocalAxesM(solid)
+  if (local) {
+    return {
+      longM: local.L,
+      anchM: local.e,
       heightM,
       isCylinder: false,
     }

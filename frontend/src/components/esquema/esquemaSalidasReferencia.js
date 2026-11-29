@@ -18,6 +18,7 @@ import { memoriaDisplayRows } from './esquema3dCalcExport.js'
 import {
   createCalcLine,
   createVolumeCalc,
+  describeSolidForMemoria,
   formulaMatchesRowVolume,
   freezeCalcSnapshot,
   isEdgeTrimBooleanSolid,
@@ -26,8 +27,12 @@ import { metersToWorld } from './esquemaGeometry.js'
 import { cotaToWorldZ } from './esquema3dViews.js'
 import {
   extrudeClosedEntity,
+  round2,
   sliceSolidByViewLine,
+  solidFootprintDimsM,
   solidGeomVolumeM3,
+  solidPlantLocalAxesM,
+  solidVolumeM3,
   subtractSolids,
 } from './esquema3dSolids.js'
 
@@ -240,6 +245,21 @@ export const ESQUEMA_SALIDAS_REFERENCIAS = Object.freeze([
       memoriaTable: true,
       interiorHoleBreakdown: true,
       formulaMatchesVolume: true,
+      columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+      exportView: 'iso-ne',
+    },
+  },
+  {
+    id: 'memoria-muros-girados',
+    label: 'Memoria: muros girados — medidas en ejes propios (no AABB)',
+    requires: {
+      header: true,
+      iso: true,
+      memoriaTable: true,
+      localAxesInvariant: true,
+      formulaMatchesVolume: true,
+      noLooseAreaOrVolSubtract: true,
       columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
       minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
       exportView: 'iso-ne',
@@ -519,6 +539,9 @@ export function verifySalidaAgainstReference(meta, refId) {
   }
   if (req.plantTrapezoidFormula && m.plantTrapezoidFormula !== true) {
     errors.push('Placa trapezoidal debe usar ((B+b)÷2)×h×e con bases reales')
+  }
+  if (req.localAxesInvariant && m.localAxesInvariant !== true) {
+    errors.push('Medidas de memoria deben ser invariantes al giro (ejes propios, no AABB)')
   }
 
   return { ok: errors.length === 0, errors, refId }
@@ -836,11 +859,11 @@ export function runApprovedSalidasVerification(opts = {}) {
     return true
   })
   const aleta = extrudeClosedEntity(
-    { type: 'rect', id: 'aleta-ref', x1: 0, y1: 0, x2: mw(1.25), y2: mw(0.309) },
+    { type: 'rect', id: 'aleta-ref', x1: 0, y1: 0, x2: mw(1.25), y2: mw(0.25) },
     { viewId: 'top', cotaSuperior: 2.43, cotaInferior: 0, color: '#0f766e' },
   ).solid
   aleta.id = 'aleta-ref'
-  const h2Edge = 2.43 - 0.11 / (0.5 * 1.25 * 0.309)
+  const h2Edge = 1.80
   const triEdge = {
     type: 'polilinea',
     closed: true,
@@ -870,6 +893,8 @@ export function runApprovedSalidasVerification(opts = {}) {
       edgeTrimSingleRow = edgeTrimSingleRow && edgeRows.length === 1
         && !String(edgeRows[0]?.nombre || '').includes('(exterior)')
         && /÷ 2/.test(String(edgeRows[0]?.detail?.formula || ''))
+        && /0,25/.test(String(edgeRows[0]?.detail?.dimensiones || ''))
+        && !/0,3[0-9]/.test(String(edgeRows[0]?.detail?.dimensiones || ''))
       edgeFormulaOk = edgeRows.every((r) => (
         r.isNetRow || !r.detail?.formula
         || formulaMatchesRowVolume(r.detail.formula, r.volumeM3)
@@ -985,6 +1010,81 @@ export function runApprovedSalidasVerification(opts = {}) {
     cellFontPx: Math.max(1, (planHole.header?.width || 1600) / 55),
     width: planHole.header?.width || 1600,
   }, 'memoria-hueco-interior'))
+
+  // 13) Memoria · muros girados: L×e×H invariantes (ejes propios, no AABB)
+  const yawList = [0, 30, 36, 45, 90]
+  const yawDims = []
+  const yawFormulas = []
+  let localAxesInvariant = true
+  let yawFormulaOk = true
+  let yawNoLoose = true
+  const yawSolids = []
+  for (const yaw of yawList) {
+    const rad = (yaw * Math.PI) / 180
+    const c = Math.cos(rad)
+    const s = Math.sin(rad)
+    const rot = (x, y) => ({ x: mw(x * c - y * s), y: mw(x * s + y * c) })
+    const wall = extrudeClosedEntity({
+      type: 'polilinea',
+      closed: true,
+      id: `muro-yaw-${yaw}`,
+      points: [rot(0, 0), rot(4, 0), rot(4, 0.25), rot(0, 0.25)],
+    }, { viewId: 'top', cotaSuperior: 2, cotaInferior: 0, color: '#0f766e' }).solid
+    wall.id = `muro-yaw-${yaw}`
+    yawSolids.push(wall)
+    const loc = solidPlantLocalAxesM(wall)
+    const fp = solidFootprintDimsM(wall)
+    const d = describeSolidForMemoria(wall)
+    if (!loc || Math.abs(loc.L - 4) > 0.02 || Math.abs(loc.e - 0.25) > 0.02) {
+      localAxesInvariant = false
+    }
+    if (!fp || Math.abs(fp.longM - 4) > 0.02 || Math.abs(fp.anchM - 0.25) > 0.02) {
+      localAxesInvariant = false
+    }
+    if (round2(solidVolumeM3(wall)) !== 2) localAxesInvariant = false
+    const dims = String(d?.dimensiones || '')
+    const formula = String(d?.formula || '')
+    yawDims.push(dims)
+    yawFormulas.push(formula)
+    if (!/4,00/.test(dims) || !/0,25/.test(dims) || !/2,00/.test(dims)) {
+      localAxesInvariant = false
+    }
+    if (/0,3[0-9]/.test(dims)) localAxesInvariant = false
+    if (!formulaMatchesRowVolume(formula, solidVolumeM3(wall))) yawFormulaOk = false
+  }
+  for (let i = 1; i < yawDims.length; i += 1) {
+    if (yawDims[i] !== yawDims[0] || yawFormulas[i] !== yawFormulas[0]) {
+      localAxesInvariant = false
+    }
+  }
+  yawNoLoose = checkNoLoose(yawDims.map((dims, i) => ({
+    detail: { dimensiones: dims, formula: yawFormulas[i] },
+    isNetRow: false,
+  })))
+  const calcYaw = createVolumeCalc('Muros girados')
+  calcYaw.lines = yawSolids.map((s, i) => createCalcLine({
+    solidId: s.id,
+    nombre: `Muro ${yawList[i]}°`,
+    op: 'sum',
+  }))
+  const yawSnap = freezeCalcSnapshot(calcYaw, yawSolids)
+  const planYaw = planEsquemaExportSalida({
+    title: 'Memoria muros girados',
+    solids3d: yawSolids,
+    calcSnapshots: [yawSnap],
+  })
+  results.push(verifySalidaAgainstReference({
+    ...planYaw,
+    hasHeader: true,
+    hasIso: true,
+    hasMemoriaTable: true,
+    columns: planYaw.columnsRequired,
+    localAxesInvariant,
+    formulaMatchesVolume: yawFormulaOk,
+    noLooseAreaOrVolSubtract: yawNoLoose,
+    cellFontPx: Math.max(1, (planYaw.header?.width || 1600) / 55),
+    width: planYaw.header?.width || 1600,
+  }, 'memoria-muros-girados'))
 
   const failed = results.filter((r) => !r.ok)
   return {
