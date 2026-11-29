@@ -150,6 +150,10 @@ import {
   dataUriEsquemaAFile,
 } from './modules/sicoe-obra/sicoeGraficosHelpers'
 import {
+  etiquetaQuitarGraficoDeRegistro,
+  quitarGraficoDeRegistro,
+} from './modules/sicoe-obra/sicoeEsquemasDurables'
+import {
   listaFotosRegistro,
   parseFotosHistorial,
   agregarEntradaFotoHistorial,
@@ -3996,30 +4000,31 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
 
   const eliminarGraficoActual = async () => {
     if (!editableGrafico || !graficosLista.length) return
-    if (!window.confirm('¿Eliminar este gráfico del registro? (La foto no se modifica)')) return
+    const actual = graficosLista[graficoIdx]
+    const etiqueta = etiquetaQuitarGraficoDeRegistro(actual)
+    if (!window.confirm(`${etiqueta}: ¿continuar? (La foto no se modifica. El esquema no se borra.)`)) return
     setEliminandoGraf(true)
     try {
-      const nuevoHist = graficosLista.filter((_, i) => i !== graficoIdx)
-      const ultimo = nuevoHist[nuevoHist.length - 1] || null
-      const rid = registro?.id
-      const body = {
-        reporte_id: registro.reporte_id,
-        numero_registro: registro.numero_registro,
-        graficos_historial: nuevoHist,
-        grafico_url: ultimo?.url ?? null,
-        grafico_numero: ultimo?.numero ?? null,
-      }
-      if (rid != null && String(rid).length && !String(rid).startsWith('local_')) {
-        await apiCallSicoe('PUT', `/sicoe-obra/${contrato_id}/registros/${rid}`, body)
-        onOptimisticRegistroPatch?.(rid, body)
-      }
+      const r = await quitarGraficoDeRegistro({
+        API_URL: API,
+        contratoId: contrato_id,
+        hdrs,
+        registro,
+        graficosLista,
+        graficoIdx,
+        apiCallSicoe,
+        onOptimisticRegistroPatch,
+      })
+      if (!r?.ok) throw new Error(r?.error || 'No se pudo quitar')
+      const nuevoHist = r.nuevoHist
+      const ultimo = r.ultimo
       setGraficosHistLocal(nuevoHist)
       setGrafLocal(ultimo?.url ?? null)
       const nextG = Math.max(0, nuevoHist.length - 1)
       setGraficoIdx(nextG)
       setMediaIdx(fotosLista.length && nuevoHist.length ? fotoOffset + nextG : nextG)
     } catch (e) {
-      alert('No se pudo eliminar el gráfico: ' + (e?.message || String(e)))
+      alert('No se pudo quitar el gráfico: ' + (e?.message || String(e)))
     }
     setEliminandoGraf(false)
   }
@@ -5869,7 +5874,8 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
                         </button>
                         {actualMedia?.kind !== 'foto' && grafVista && (
                           <button type="button" onClick={eliminarGraficoActual} disabled={eliminandoGraf}
-                            title="Quitar gráfico"
+                            title={etiquetaQuitarGraficoDeRegistro(graficosLista[graficoIdx])}
+                            aria-label={etiquetaQuitarGraficoDeRegistro(graficosLista[graficoIdx])}
                             style={{ background:'transparent', border:'none', color:'#EF4444', fontWeight:'600', cursor: eliminandoGraf ? 'wait' : 'pointer', padding:0 }}>
                             {eliminandoGraf ? '…' : '×'}
                           </button>

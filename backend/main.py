@@ -2134,6 +2134,16 @@ from sicoe_cantidad_redondeo import (  # noqa: E402
     redondear_cantidad_total_dinamico as _sicoe_redondear_cantidad_total,
     redondear_dimension as _sicoe_redondear_dimension,
 )
+from sicoe_esquemas_durables import (  # noqa: E402
+    proteger_put_graficos_historial as _so_proteger_esquemas_put,
+    archivar_antes_de_borrar_registros as _so_archivar_esquemas_regs,
+    marcar_reporte_eliminado as _so_marcar_esquemas_reporte_eliminado,
+    upsert_esquema as _so_upsert_esquema,
+    listar_esquemas_reporte as _so_listar_esquemas_reporte,
+    listar_versiones as _so_listar_esquema_versiones,
+    restaurar_version as _so_restaurar_esquema_version,
+    obtener_version as _so_obtener_esquema_version,
+)
 from sicoe_varilla import (  # noqa: E402
 # (sicoe_auditoria_traslapos se importa lazy en endpoints para no alargar arranque)
     sicoe_calcular_cantidad_registro as _sicoe_calcular_cantidad_registro,
@@ -6942,7 +6952,7 @@ def _eliminar_borrador_reporte_cascada(contrato_id: int, reporte_id: int) -> dic
     def _list_reg():
         return (
             supabase.table("so_registros")
-            .select("id")
+            .select("*")
             .eq("reporte_id", rid)
             .eq("contrato_id", cid)
             .execute()
@@ -6951,6 +6961,24 @@ def _eliminar_borrador_reporte_cascada(contrato_id: int, reporte_id: int) -> dic
 
     reg_rows = supabase_execute(_list_reg) or []
     reg_ids = [r["id"] for r in reg_rows if r.get("id") is not None]
+
+    # C-OUT-18: esquemas del borrador se conservan (sin_asignar / recuperables).
+    try:
+        _so_archivar_esquemas_regs(
+            supabase,
+            contrato_id=cid,
+            registros=reg_rows,
+            user_label=None,
+            motivo="eliminar_borrador",
+        )
+        _so_marcar_esquemas_reporte_eliminado(
+            supabase,
+            contrato_id=cid,
+            reporte_id=rid,
+            user_label=None,
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("archivar esquemas al eliminar borrador")
 
     if reg_ids:
         def _del_com():
@@ -29602,6 +29630,84 @@ def next_numero_grafico(contrato_id: int, current_user=Depends(get_current_user)
     raw = supabase_execute(_q)
     return {"numero": _sicoe_normalizar_numero_rpc(raw, "número de gráfico")}
 
+
+class SoEsquemaUpsertBody(BaseModel):
+    reporte_id: Optional[int] = None
+    esquema_id: str
+    numero: Optional[int] = None
+    nombre: Optional[str] = None
+    url: Optional[str] = None
+    scene: Optional[Dict[str, Any]] = None
+    asignaciones: Optional[List[Any]] = None
+    sin_asignar: Optional[bool] = True
+    motivo: Optional[str] = "guardar"
+
+
+@app.post("/sicoe-obra/{contrato_id}/esquemas/upsert")
+def so_esquemas_upsert(contrato_id: int, body: SoEsquemaUpsertBody, current_user=Depends(get_current_user)):
+    """Persiste esquema durable (nunca borra). Usado al Guardar / Sin asignar / desasignar."""
+    u = _audit_user_contrato(current_user, contrato_id)
+    label = (u or {}).get("nombre") or (u or {}).get("email") or str((u or {}).get("id") or "")
+    entrada = {
+        "esquema_id": body.esquema_id,
+        "numero": body.numero,
+        "nombre": body.nombre or "Esquema",
+        "url": body.url,
+        "scene": body.scene,
+        "esquema_scene": body.scene,
+    }
+    row = _so_upsert_esquema(
+        supabase,
+        contrato_id=int(contrato_id),
+        reporte_id=body.reporte_id,
+        entrada=entrada,
+        asignaciones=body.asignaciones or [],
+        sin_asignar=bool(body.sin_asignar if body.sin_asignar is not None else True),
+        user_label=label,
+        append_version=True,
+        motivo=body.motivo or "guardar",
+    )
+    if row is None:
+        raise HTTPException(status_code=400, detail="No se pudo persistir el esquema")
+    return {"ok": True, "esquema": row}
+
+
+@app.get("/sicoe-obra/{contrato_id}/reportes/{reporte_id}/esquemas-durables")
+def so_esquemas_listar(contrato_id: int, reporte_id: int, current_user=Depends(get_current_user)):
+    rows = _so_listar_esquemas_reporte(supabase, contrato_id=int(contrato_id), reporte_id=int(reporte_id))
+    return {"ok": True, "esquemas": rows}
+
+
+@app.get("/sicoe-obra/{contrato_id}/esquemas/{esquema_id}/versiones")
+def so_esquemas_versiones(contrato_id: int, esquema_id: str, current_user=Depends(get_current_user)):
+    rows = _so_listar_esquema_versiones(supabase, contrato_id=int(contrato_id), esquema_id=str(esquema_id))
+    return {"ok": True, "versiones": rows}
+
+
+@app.post("/sicoe-obra/{contrato_id}/esquemas/{esquema_id}/versiones/{version}/restaurar")
+def so_esquemas_restaurar_version(
+    contrato_id: int,
+    esquema_id: str,
+    version: int,
+    current_user=Depends(get_current_user),
+):
+    u = _audit_user_contrato(current_user, contrato_id)
+    label = (u or {}).get("nombre") or (u or {}).get("email") or str((u or {}).get("id") or "")
+    row = _so_restaurar_esquema_version(
+        supabase,
+        contrato_id=int(contrato_id),
+        esquema_id=str(esquema_id),
+        version=int(version),
+        user_label=label,
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Versión no encontrada")
+    ver = _so_obtener_esquema_version(
+        supabase, contrato_id=int(contrato_id), esquema_id=str(esquema_id), version=int(version)
+    )
+    return {"ok": True, "esquema": row, "restaurada": ver}
+
+
 class RegistroCreate(BaseModel):
     reporte_id: int
     numero_registro: int
@@ -32142,6 +32248,20 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
     _so_registro_normalizar_graficos_historial(data)
     _so_registro_normalizar_fotos_historial(data)
 
+    # C-OUT-18: quitar un esquema del historial solo desasigna; el esquema se archiva durable.
+    try:
+        u_prot = _audit_user_contrato(current_user, contrato_id)
+        label_prot = (u_prot or {}).get("nombre") or (u_prot or {}).get("email") or str((u_prot or {}).get("id") or "")
+        data, _esquemas_archivados = _so_proteger_esquemas_put(
+            supabase,
+            contrato_id=int(contrato_id),
+            prev_row=prev_row,
+            data=data,
+            user_label=label_prot,
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("proteger esquemas en PUT registro")
+
     def _upd():
         return _so_registros_write_omit_missing(
             lambda d: supabase.table("so_registros").update(d)
@@ -32239,10 +32359,22 @@ def eliminar_registros_reporte(contrato_id: int, reporte_id: int, current_user=D
             detail="No tiene permiso para eliminar registros del reporte (matriz de accesos: «Reporte de Cantidades» → eliminar, o cargo Desarrollador).",
         )
     def _list():
-        return supabase.table("so_registros").select("id").eq("reporte_id", reporte_id).eq("contrato_id", contrato_id).execute().data
+        return supabase.table("so_registros").select("*").eq("reporte_id", reporte_id).eq("contrato_id", contrato_id).execute().data
 
     ids_rows = supabase_execute(_list) or []
     n = len(ids_rows)
+    try:
+        u_arch = _audit_user_contrato(current_user, contrato_id)
+        label_arch = (u_arch or {}).get("nombre") or (u_arch or {}).get("email") or str((u_arch or {}).get("id") or "")
+        _so_archivar_esquemas_regs(
+            supabase,
+            contrato_id=int(contrato_id),
+            registros=ids_rows,
+            user_label=label_arch,
+            motivo="eliminar_registros_reporte",
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("archivar esquemas al vaciar registros del reporte")
 
     def _del():
         return supabase.table("so_registros").delete()\
@@ -32469,6 +32601,20 @@ def dev_eliminar_registro(
             detail="No tiene permiso para eliminar registros (matriz de accesos: «Reporte de Cantidades» → eliminar, o cargo Desarrollador).",
         )
 
+    # C-OUT-18: archivar esquemas del registro ANTES de borrar la fila.
+    try:
+        u_arch = _audit_user_contrato(current_user, contrato_id)
+        label_arch = (u_arch or {}).get("nombre") or (u_arch or {}).get("email") or str((u_arch or {}).get("id") or "")
+        _so_archivar_esquemas_regs(
+            supabase,
+            contrato_id=int(contrato_id),
+            registros=[prev_row],
+            user_label=label_arch,
+            motivo="eliminar_registro",
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("archivar esquemas antes de eliminar registro")
+
     def _del_com():
         return supabase.table("so_registro_comentarios").delete().eq("registro_id", registro_id).execute().data
     supabase_execute(_del_com)
@@ -32518,9 +32664,29 @@ def dev_eliminar_reporte(contrato_id: int, reporte_id: int, current_user=Depends
     prev_rep = rep_rows[0]
 
     def _list_reg():
-        return supabase.table("so_registros").select("id").eq("reporte_id", reporte_id).eq("contrato_id", contrato_id).execute().data
+        return supabase.table("so_registros").select("*").eq("reporte_id", reporte_id).eq("contrato_id", contrato_id).execute().data
     reg_rows = supabase_execute(_list_reg) or []
     reg_ids = [r["id"] for r in reg_rows]
+
+    # C-OUT-18: archivar todos los esquemas del reporte antes de borrar registros/reporte.
+    try:
+        u_arch = _audit_user_contrato(current_user, contrato_id)
+        label_arch = (u_arch or {}).get("nombre") or (u_arch or {}).get("email") or str((u_arch or {}).get("id") or "")
+        _so_archivar_esquemas_regs(
+            supabase,
+            contrato_id=int(contrato_id),
+            registros=reg_rows,
+            user_label=label_arch,
+            motivo="eliminar_reporte",
+        )
+        _so_marcar_esquemas_reporte_eliminado(
+            supabase,
+            contrato_id=int(contrato_id),
+            reporte_id=int(reporte_id),
+            user_label=label_arch,
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("archivar esquemas antes de eliminar reporte")
 
     if reg_ids:
         def _del_com():
