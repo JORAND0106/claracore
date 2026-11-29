@@ -56,6 +56,8 @@ CRITICAL_MIGRATIONS = (
     "20261108120000_almacen_modo_retroactivo.sql",
     # Membership N:N + transversales (sin esta tabla los AG quedan vacíos al crear).
     "20261122180000_listado_multi_agrupador_transversales.sql",
+    # Esquemas durables: nunca se borran (solo desasignan) + historial de versiones.
+    "20261129180000_so_esquemas_durables.sql",
 )
 
 _ENSURE_TABLE_SQL = """

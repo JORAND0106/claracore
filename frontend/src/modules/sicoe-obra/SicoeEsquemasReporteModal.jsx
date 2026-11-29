@@ -25,6 +25,11 @@ import {
   upsertEsquemaSinAsignar,
 } from './sicoeEsquemasSinAsignar.js'
 import {
+  listarVersionesEsquema,
+  persistirEsquemaDurable,
+  restaurarVersionEsquema,
+} from './sicoeEsquemasDurables.js'
+import {
   entradaDesdeFilaLista,
   mensajeErrorEsquemaUsuario,
   necesitaReuploadPng,
@@ -151,6 +156,55 @@ export default function SicoeEsquemasReporteModal({
   const [assignErr, setAssignErr] = useState('')
   /** PDF/DXF generados en segundo plano tras Guardar (no bloquean). */
   const exportsReadyRef = useRef({ pdf: null, dxf: null, title: '' })
+  const [historialTarget, setHistorialTarget] = useState(null)
+  const [historialVersiones, setHistorialVersiones] = useState([])
+  const [historialBusy, setHistorialBusy] = useState(false)
+
+  const syncDurable = useCallback(async (entrada, { sinAsignar = true, asignaciones = [], motivo = 'guardar' } = {}) => {
+    if (!entrada?.esquema_id) return
+    await persistirEsquemaDurable(API_URL, contratoId, hdrs, {
+      reporteId: reporte?.id,
+      entrada,
+      asignaciones,
+      sinAsignar,
+      motivo,
+    }).catch((e) => logErrorTecnico('persistirEsquemaDurable', e))
+  }, [API_URL, contratoId, hdrs, reporte?.id])
+
+  const abrirHistorial = useCallback(async (fila) => {
+    if (!fila?.esquema_id) return
+    setHistorialBusy(true)
+    setHistorialTarget(fila)
+    setHistorialVersiones([])
+    try {
+      const vers = await listarVersionesEsquema(API_URL, contratoId, hdrs, fila.esquema_id)
+      setHistorialVersiones(vers)
+    } catch (e) {
+      logErrorTecnico('historial', e)
+      setErr(mensajeErrorEsquemaUsuario(e, 'historial'))
+    } finally {
+      setHistorialBusy(false)
+    }
+  }, [API_URL, contratoId, hdrs])
+
+  const restaurarHistorial = useCallback(async (version) => {
+    if (!historialTarget?.esquema_id || version == null) return
+    setHistorialBusy(true)
+    try {
+      await restaurarVersionEsquema(API_URL, contratoId, hdrs, historialTarget.esquema_id, version)
+      const vers = await listarVersionesEsquema(API_URL, contratoId, hdrs, historialTarget.esquema_id)
+      setHistorialVersiones(vers)
+      // Reabrir editor con la versión restaurada (queda como nueva versión).
+      setEditTarget({ ...historialTarget })
+      setEditorOpen(true)
+      setHistorialTarget(null)
+    } catch (e) {
+      logErrorTecnico('restaurarHistorial', e)
+      setErr(mensajeErrorEsquemaUsuario(e, 'restaurar'))
+    } finally {
+      setHistorialBusy(false)
+    }
+  }, [API_URL, contratoId, hdrs, historialTarget])
 
   const ofrecerExportar = useCallback((title, extras) => {
     const ready = exportsReadyRef.current || {}
@@ -306,6 +360,7 @@ export default function SicoeEsquemasReporteModal({
           entrada,
         })
         if (!up?.ok) throw new Error(up?.error || 'No se pudo guardar el esquema')
+        await syncDurable(entrada, { sinAsignar: true, motivo: 'editar_sin_asignar' })
         await reloadSinAsignar()
       } else {
         // Editar asignado: SIEMPRE propagar PNG+escena(+cálculos) a los registros.
@@ -335,6 +390,11 @@ export default function SicoeEsquemasReporteModal({
           throw new Error('No se pudo guardar el esquema')
         }
         await aplicarPatches(patches)
+        await syncDurable(entrada, {
+          sinAsignar: false,
+          asignaciones: (target.registros || []).map((r) => ({ registro_id: r.id, numero_registro: r.numero_registro })),
+          motivo: 'editar_asignado',
+        })
         // Mantener copia Sin asignar sincronizada no aplica: está asignado.
       }
       // Exportar no bloquea: PDF/DXF pueden llegar después (onExportsReady).
@@ -385,6 +445,7 @@ export default function SicoeEsquemasReporteModal({
         entrada,
       })
       if (!up?.ok) throw new Error(up?.error || 'No se pudo guardar el esquema')
+      await syncDurable(entrada, { sinAsignar: true, motivo: 'guardar_nuevo' })
       await reloadSinAsignar()
       setPendingSave({
         dataUrl, extras, entrada, nombre, editTarget: null,
@@ -678,6 +739,14 @@ export default function SicoeEsquemasReporteModal({
                         <button type="button" onClick={() => abrirReasignar(row)} style={btnLink(ui)}>
                           Cambiar asignación
                         </button>
+                        <button
+                          type="button"
+                          data-testid="sicoe-esquema-historial"
+                          onClick={() => abrirHistorial(row)}
+                          style={btnLink(ui)}
+                        >
+                          Historial
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -687,6 +756,63 @@ export default function SicoeEsquemasReporteModal({
           </div>
         </div>
       </div>
+
+      {historialTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="sicoe-esquema-historial-modal"
+          style={{
+            position: 'fixed', inset: 0, zIndex: SICOE_POPUP_SOBRE_CARPETA_Z + 2,
+            background: 'rgba(15,23,42,0.45)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,
+          }}
+        >
+          <div style={{
+            width: 'min(520px, 96vw)', maxHeight: '80vh', overflow: 'auto',
+            background: ui.bg, borderRadius: 12, border: `1px solid ${ui.border}`, padding: 16,
+          }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div style={{ fontWeight: 800, color: ui.text }}>
+                Historial · {historialTarget.nombre || 'Esquema'}
+              </div>
+              <button type="button" onClick={() => setHistorialTarget(null)} style={btnLink(ui)}>Cerrar</button>
+            </div>
+            {historialBusy && <div style={{ color: ui.muted }}>Cargando…</div>}
+            {!historialBusy && historialVersiones.length === 0 && (
+              <div style={{ color: ui.muted }}>Aún no hay versiones guardadas en el servidor.</div>
+            )}
+            <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+              {historialVersiones.map((v) => (
+                <li
+                  key={`${v.esquema_id}-${v.version}`}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center',
+                    padding: '8px 0', borderTop: `1px solid ${ui.border}`,
+                  }}
+                >
+                  <div style={{ color: ui.text, fontSize: 13 }}>
+                    <div style={{ fontWeight: 700 }}>v{v.version} · {v.motivo || 'guardar'}</div>
+                    <div style={{ color: ui.muted }}>
+                      {v.created_at ? new Date(v.created_at).toLocaleString() : '—'}
+                      {v.created_by ? ` · ${v.created_by}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={historialBusy}
+                    onClick={() => restaurarHistorial(v.version)}
+                    style={btnLink(ui)}
+                  >
+                    Restaurar
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {editorOpen && (
         <EsquemaEditorModal
