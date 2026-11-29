@@ -11,6 +11,7 @@ on:
       - cursor/regen-memoria-cuadro-ancho-4315
       - cursor/regen-memoria-cotas-trapecio-4315
       - cursor/regen-memoria-contorno-real-4315
+      - cursor/regen-memoria-placa-trapecio-4315
     paths:
       - "frontend/src/components/esquema/**"
       - "backend/scripts/regenerar_png_memoria_ejes_solido.py"
