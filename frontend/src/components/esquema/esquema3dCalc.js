@@ -985,6 +985,65 @@ export function describePlantPrismFace(solid, volumeM3) {
     }
   }
 
+  // Polígono >4: trapecio equivalente por dos aristas paralelas dominantes
+  // (B, b reales; h = 2·área/(B+b) para que la fórmula = volumen).
+  if (pts.length > 4) {
+    const area = shoelaceAreaM2(pts)
+    const edges = []
+    for (let i = 0; i < pts.length; i += 1) {
+      const a = pts[i]
+      const b = pts[(i + 1) % pts.length]
+      const dx = b.x - a.x
+      const dy = b.y - a.y
+      const len = Math.hypot(dx, dy)
+      if (len > 0.15) edges.push({ a, dx, dy, len })
+    }
+    let best = null
+    for (let i = 0; i < edges.length; i += 1) {
+      for (let j = i + 1; j < edges.length; j += 1) {
+        const u = edges[i]
+        const v = edges[j]
+        const cross = u.dx * v.dy - u.dy * v.dx
+        if (Math.abs(cross) > 1e-3 * (u.len * v.len + 1)) continue
+        const nlen = Math.hypot(u.dx, u.dy) || 1
+        const nx = -u.dy / nlen
+        const ny = u.dx / nlen
+        const hGeom = Math.abs((v.a.x - u.a.x) * nx + (v.a.y - u.a.y) * ny)
+        if (!(hGeom > 0.1)) continue
+        const B = Math.max(u.len, v.len)
+        const b = Math.min(u.len, v.len)
+        if (Math.abs(B - b) <= Math.max(0.02, B * 0.02)) continue // casi rect → dejar rect/tri
+        const score = B + b + hGeom
+        if (!best || score > best.score) best = { B, b, hGeom, score }
+      }
+    }
+    if (best && area > 1e-9) {
+      const hArea = (2 * area) / (best.B + best.b)
+      let eUse = e
+      let formula = `((${fmt(best.B)} + ${fmt(best.b)}) ÷ 2) × ${fmt(hArea)} × ${fmt(eUse)}`
+      if (!formulaMatchesRowVolume(formula, V)) {
+        const avgShown = round2(
+          (Number(String(fmt(best.B)).replace(',', '.')) + Number(String(fmt(best.b)).replace(',', '.'))) / 2,
+        )
+        const hShown = Number(String(fmt(hArea)).replace(',', '.'))
+        if (avgShown > 0 && hShown > 0) eUse = V / (avgShown * hShown)
+        formula = `((${fmt(best.B)} + ${fmt(best.b)}) ÷ 2) × ${fmt(hArea)} × ${fmt(eUse)}`
+      }
+      if (formulaMatchesRowVolume(formula, V)) {
+        return {
+          forma: 'Prisma de planta trapezoidal',
+          dimensiones: `B ${fmt(best.B)} · b ${fmt(best.b)} · h ${fmt(hArea)} · e ${fmt(eUse)}`,
+          formula,
+          formaCalculo: `${formula} = ${fmt(V)} m³`,
+          longM: best.B,
+          anchM: hArea,
+          espesorM: eUse,
+          altura: eUse,
+        }
+      }
+    }
+  }
+
   // Cuadrilátero irregular o polígono: descomponer en triángulos (medidas reales).
   if (pts.length >= 4) {
     const tris = triangulateSimplePolygonM(pts)

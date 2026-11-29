@@ -155,8 +155,10 @@ describe('memoria · sin Volumen= (C-OUT-03)', () => {
 
     const placa = rows.find((r) => /placa|fondo/i.test(r.nombre) && !r.isNetRow)
     assert.ok(placa, 'falta fila de placa')
-    assert.ok(String(placa.detail?.dimensiones || '').trim())
+    assert.match(String(placa.detail?.dimensiones || ''), /B /)
+    assert.match(String(placa.detail?.formula || ''), /\(\(.+÷ 2\).+×/)
     assert.ok(!/Volumen\s*=/i.test(String(placa.detail?.formula || '')))
+    assert.equal(round2(placa.volumeM3), 1.14)
     assert.equal(formulaMatchesRowVolume(placa.detail.formula, placa.volumeM3), true)
 
     const cab = rows.filter((r) => /cabezal/i.test(r.nombre))
