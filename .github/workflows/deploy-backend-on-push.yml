@@ -34,6 +34,10 @@ jobs:
           SECRET_KEY: ci-smoke-secret
           ALGORITHM: HS256
         run: |
+          # lxml (xhtml2pdf/python-docx) a veces cae a sdist sin wheels; libs de sistema.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxml2-dev libxslt1-dev
+          python -m pip install -q --upgrade pip
           python -m pip install -q -r requirements.txt
           PYTHONPATH=. python -c "import main; assert hasattr(main, 'app'); print('import ok')"
 
