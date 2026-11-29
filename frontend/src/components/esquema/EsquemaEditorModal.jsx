@@ -93,7 +93,8 @@ import {
   closedEntityToContour,
   pickSubtractBase,
   refreshSolidFromSourceEntity,
-  sliceSolidByLine,
+  CUT_SOLID_MSG,
+  sliceSolidByViewLine,
   solidOsnapPoints,
   solidForSourceEntity,
   solidThicknessAlongViewM,
@@ -2573,6 +2574,7 @@ export default function EsquemaEditorModal({
   }, [])
 
   const applyUnite3d = useCallback(() => {
+    cutDraftRef.current = null
     // Segundo clic con menos de 2 sólidos → desactiva el comando.
     if (op3dRef.current === 'unir' && gatherSelectedSolids3d().length < 2) {
       setOp3d(null)
@@ -2598,6 +2600,7 @@ export default function EsquemaEditorModal({
   }, [consumeSolidOperands, gatherSelectedSolids3d])
 
   const applySubtract3d = useCallback(() => {
+    cutDraftRef.current = null
     // Segundo clic sin operandos suficientes → desactiva (no deja el comando pegado).
     if (op3dRef.current === 'sustraer' && gatherSelectedSolids3d().length < 2) {
       setOp3d(null)
@@ -2628,51 +2631,69 @@ export default function EsquemaEditorModal({
     setToolHint(`Sustracción · ${Number(r.solid.volumeM3).toFixed(2)} m³ · seleccione más sólidos y pulse Sustraer para continuar.`)
   }, [consumeSolidOperands, gatherSelectedSolids3d])
 
+  const cancelCut3d = useCallback((hint = CUT_SOLID_MSG.cancelled) => {
+    cutDraftRef.current = null
+    setOp3d(null)
+    setToolHint(hint)
+    lastPt.current = null
+    startPt.current = null
+    drawing.current = false
+    setPanTick((n) => n + 1)
+  }, [])
+
   const beginCut3d = useCallback(() => {
     if (!mode3dRef.current) {
       setToolHint('Active el modo 3D para cortar.')
       return
     }
     if (op3dRef.current === 'cortar') {
-      cutDraftRef.current = null
-      setOp3d(null)
-      setToolHint('Cortar desactivado.')
+      cancelCut3d(CUT_SOLID_MSG.cancelled)
+      return
+    }
+    if (!isEsquema3dDrawView(view3dRef.current)) {
+      setToolHint('Cambie a una vista plana para cortar.')
       return
     }
     const ids = selectedSolidIdsRef.current || []
-    if (ids.length !== 1) {
-      setOp3d('cortar')
-      setTool('seleccion')
-      setToolHint('Cortar: seleccione un sólido y trace la línea de corte.')
-      return
-    }
-    cutDraftRef.current = { solidId: ids[0], a: null, b: null }
     setOp3d('cortar')
     setTool('seleccion')
-    setToolHint('Cortar: pulse y arrastre una línea de corte sobre el sólido.')
-  }, [])
+    if (ids.length === 1) {
+      cutDraftRef.current = { phase: 'pick-a', solidId: ids[0], a: null, b: null }
+      setToolHint(CUT_SOLID_MSG.firstPoint)
+      return
+    }
+    cutDraftRef.current = { phase: 'pick-solid', solidId: null, a: null, b: null }
+    setToolHint(CUT_SOLID_MSG.pickSolid)
+  }, [cancelCut3d])
 
   const finishCut3d = useCallback((a, b) => {
     const draft = cutDraftRef.current
-    cutDraftRef.current = null
-    setOp3d(null)
     if (!draft?.solidId || !a || !b) {
-      setToolHint('Corte cancelado.')
+      // Sin sólido o puntos: no es cancelación del usuario — pedir lo que falta.
+      if (!draft?.solidId) setToolHint(CUT_SOLID_MSG.pickSolid)
+      else setToolHint(CUT_SOLID_MSG.firstPoint)
       setPanTick((n) => n + 1)
       return
     }
     if (Math.hypot(b.x - a.x, b.y - a.y) < 2) {
-      setToolHint('La línea de corte es demasiado corta.')
+      setToolHint(CUT_SOLID_MSG.tooShort)
+      cutDraftRef.current = { phase: 'pick-a', solidId: draft.solidId, a: null, b: null }
       setPanTick((n) => n + 1)
       return
     }
     const solid = (solids3dRef.current || []).find((s) => s.id === draft.solidId)
-    const r = sliceSolidByLine(solid, a, b)
+    const r = sliceSolidByViewLine(solid, a, b, view3dRef.current || 'top')
     if (!r.ok) {
-      setToolHint(r.error || 'No se pudo cortar.')
+      setToolHint(r.error || CUT_SOLID_MSG.noThrough)
+      // Reintentar con el mismo sólido (aviso breve, sin cancelar el comando).
+      cutDraftRef.current = { phase: 'pick-a', solidId: draft.solidId, a: null, b: null }
+      lastPt.current = null
+      startPt.current = null
       setPanTick((n) => n + 1)
       return
     }
+    cutDraftRef.current = null
+    setOp3d(null)
     pushHistory()
     // El resultado del corte es entidad(es) sólida(s); se retira el contorno fuente.
     if (solid?.sourceEntityId) {
@@ -2684,7 +2705,7 @@ export default function EsquemaEditorModal({
     setSolids3d(next)
     setSelectedSolidIds(r.solids.map((s) => s.id))
     setDirty(true)
-    setToolHint(`Corte · ${r.solids.map((s) => `${s.volumeM3.toFixed(2)} m³`).join(' + ')}`)
+    setToolHint(`Corte · ${r.solids.map((s) => `${Number(s.volumeM3).toFixed(2)} m³`).join(' + ')}`)
     setPanTick((n) => n + 1)
   }, [])
 
@@ -2743,8 +2764,11 @@ export default function EsquemaEditorModal({
     setOrbitFree(false)
     orbitFreeRef.current = false
     setView3d(vid)
-    cutDraftRef.current = null
-    if (op3dRef.current === 'cortar') setOp3d(null)
+    if (op3dRef.current === 'cortar' || cutDraftRef.current) {
+      cutDraftRef.current = null
+      setOp3d(null)
+      setToolHint(CUT_SOLID_MSG.cancelled)
+    }
     // Cotas 3D: actualizar proyección 2D de la vista (hit-test y manijas).
     refreshBoundCotas3d(solids3dRef.current)
     const labels = {
@@ -4527,17 +4551,51 @@ export default function EsquemaEditorModal({
       return
     }
 
-    // Modo 3D: corte por línea (arrastre) y selección de sólidos.
+    // Modo 3D · Cortar: sólido → 1.er punto → 2.º punto (clics; OSNAP).
     if (mode3dRef.current && op3dRef.current === 'cortar') {
-      p = snapWorldPoint(p)
-      cutDraftRef.current = {
-        ...(cutDraftRef.current || {}),
-        a: { x: p.x, y: p.y },
-        b: null,
+      if (!isEsquema3dDrawView(view3dRef.current)) {
+        setToolHint('Cambie a una vista plana para cortar.')
+        return
       }
-      startPt.current = p
-      lastPt.current = p
-      drawing.current = true
+      p = snapWorldPoint(p)
+      const draft = cutDraftRef.current || { phase: 'pick-solid', solidId: null, a: null, b: null }
+      if (draft.phase === 'pick-solid' || !draft.solidId) {
+        const hitS = hitSolid3dAt(p)
+        if (!hitS) {
+          setToolHint(CUT_SOLID_MSG.pickSolid)
+          drawing.current = false
+          redraw()
+          return
+        }
+        selectSolidAndSource(hitS, { additive: false })
+        cutDraftRef.current = { phase: 'pick-a', solidId: hitS.id, a: null, b: null }
+        setToolHint(CUT_SOLID_MSG.firstPoint)
+        drawing.current = false
+        redraw()
+        return
+      }
+      if (draft.phase === 'pick-a' || !draft.a) {
+        cutDraftRef.current = {
+          phase: 'pick-b',
+          solidId: draft.solidId,
+          a: { x: p.x, y: p.y },
+          b: null,
+        }
+        startPt.current = p
+        lastPt.current = p
+        drawing.current = true
+        setToolHint(CUT_SOLID_MSG.secondPoint)
+        redraw()
+        return
+      }
+      // pick-b: segundo punto → cortar
+      const a = draft.a
+      const b = { x: p.x, y: p.y }
+      cutDraftRef.current = { ...draft, b }
+      drawing.current = false
+      finishCut3d(a, b)
+      lastPt.current = null
+      startPt.current = null
       redraw()
       return
     }
@@ -5311,7 +5369,12 @@ export default function EsquemaEditorModal({
       return
     }
 
-    if (mode3dRef.current && op3dRef.current === 'cortar' && cutDraftRef.current?.a && drawing.current) {
+    if (
+      mode3dRef.current
+      && op3dRef.current === 'cortar'
+      && cutDraftRef.current?.phase === 'pick-b'
+      && cutDraftRef.current?.a
+    ) {
       e.preventDefault()
       const snapped = snapWorldPoint(raw)
       lastPt.current = snapped
@@ -5724,13 +5787,14 @@ export default function EsquemaEditorModal({
       return
     }
 
-    if (mode3dRef.current && op3dRef.current === 'cortar' && cutDraftRef.current?.a) {
-      p = snapWorldPoint(p)
-      const a = cutDraftRef.current.a
-      finishCut3d(a, { x: p.x, y: p.y })
-      lastPt.current = null
-      startPt.current = null
-      redraw()
+    // Cortar usa dos clics (pointerdown); al soltar tras el 1.er punto solo
+    // se libera el flag de dibujo — no se finaliza ni se cancela el corte.
+    if (mode3dRef.current && op3dRef.current === 'cortar' && cutDraftRef.current?.phase === 'pick-b') {
+      drawing.current = false
+      return
+    }
+    if (mode3dRef.current && op3dRef.current === 'cortar') {
+      drawing.current = false
       return
     }
 
@@ -6491,6 +6555,11 @@ export default function EsquemaEditorModal({
   pasteClipboardRef.current = pasteClipboard
   deleteSelectedRef.current = deleteSelected
   escapeActionRef.current = () => {
+    if (op3dRef.current === 'cortar' || cutDraftRef.current) {
+      cancelCut3d(CUT_SOLID_MSG.cancelled)
+      redraw()
+      return true
+    }
     if (printAreaSelectingRef.current) {
       printAreaSelectingRef.current = false
       setPrintAreaSelecting(false)
@@ -8245,7 +8314,11 @@ export default function EsquemaEditorModal({
                       setMirrorPrompt(null)
                       anglePickRef.current = { lines: [], points: [] }
                       // Activar otro comando desactiva Unir/Sustraer/Cortar.
-                      setOp3d(null)
+                      if (op3dRef.current === 'cortar' || cutDraftRef.current) {
+                        cancelCut3d(CUT_SOLID_MSG.cancelled)
+                      } else {
+                        setOp3d(null)
+                      }
                       // Segundo clic sobre el mismo comando → vuelve a selección.
                       const next = (tool === tb.id && tb.id !== 'seleccion')
                         ? 'seleccion'
@@ -8651,8 +8724,8 @@ export default function EsquemaEditorModal({
               </button>
               <button
                 type="button"
-                title="Cortar: seleccione un sólido y trace la línea de corte"
-                data-cc-tooltip="Cortar: seleccione un sólido y trace la línea de corte"
+                title="Cortar: sólido y dos puntos de la línea de corte"
+                data-cc-tooltip="Cortar: sólido y dos puntos de la línea de corte"
                 data-cc-tooltip-variant="short"
                 aria-label="Cortar sólido"
                 onClick={beginCut3d}

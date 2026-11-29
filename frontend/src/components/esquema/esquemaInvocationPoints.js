@@ -194,7 +194,7 @@ export const ESQUEMA_PARITY_MARKERS = Object.freeze({
     /Solevar|confirmSolevar/,
     /applyUnite3d|Unir/,
     /applySubtract3d|Sustraer/,
-    /beginCut3d|Cortar/,
+    /beginCut3d|Cortar|sliceSolidByViewLine/,
     /orbitFree|Giro libre/,
   ],
   calculo: [

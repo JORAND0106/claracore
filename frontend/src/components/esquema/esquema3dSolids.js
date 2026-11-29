@@ -16,8 +16,10 @@ import {
 } from './esquemaGeometry.js'
 import {
   canvasDeltaToWorldMove,
+  cotaToWorldZ,
   depthAxisValueFromWorld,
   extrudeModeForView,
+  isEsquema3dDrawView,
   normalizeViewId,
   projectWorld3dToCanvas,
   viewProfileMeta,
@@ -1912,8 +1914,54 @@ export function subtractSolids(baseSolid, subtractList) {
   return { ok: true, solid }
 }
 
+/** Mensajes de Cortar (C-3D-09). «Corte cancelado» solo por Escape / desactivar. */
+export const CUT_SOLID_MSG = Object.freeze({
+  pickSolid: 'Seleccione el sólido',
+  firstPoint: 'Primer punto',
+  secondPoint: 'Segundo punto',
+  cancelled: 'Corte cancelado.',
+  noThrough: 'La línea no atraviesa el sólido',
+  tooShort: 'La línea de corte es demasiado corta.',
+})
+
+function solidsFromSplitCells(solid, leftCells, rightCells) {
+  if (!leftCells.length || !rightCells.length) {
+    return { ok: false, error: CUT_SOLID_MSG.noThrough }
+  }
+  const s1 = {
+    type: 'solid3d',
+    id: uid(),
+    color: solid.color,
+    extrudeAxis: solid.extrudeAxis || 'z',
+    viewPlane: solid.viewPlane || 'top',
+    cells: leftCells,
+  }
+  const s2 = {
+    type: 'solid3d',
+    id: uid(),
+    color: solid.color,
+    extrudeAxis: solid.extrudeAxis || 'z',
+    viewPlane: solid.viewPlane || 'top',
+    cells: rightCells,
+  }
+  // Volumen: conservar la suma exacta del original (clipping puede perder un hilo).
+  const vOrig = solidVolumeM3(solid)
+  const g1 = solidGeomVolumeM3(s1)
+  const g2 = solidGeomVolumeM3(s2)
+  const gSum = g1 + g2
+  if (gSum > 1e-12 && Number.isFinite(vOrig) && vOrig > 0) {
+    const v1 = vOrig * (g1 / gSum)
+    lockSolidVolume(s1, v1)
+    lockSolidVolume(s2, vOrig - v1)
+  } else {
+    lockSolidVolume(s1, g1)
+    lockSolidVolume(s2, g2)
+  }
+  return { ok: true, solids: [s1, s2] }
+}
+
 /**
- * Corta un sólido con una línea infinita en el plano XY (vista superior).
+ * Corta un sólido con una línea infinita en el plano XY (vista superior/inferior).
  * Devuelve dos sólidos.
  */
 export function sliceSolidByLine(solid, a, b) {
@@ -1921,7 +1969,7 @@ export function sliceSolidByLine(solid, a, b) {
   if (!a || !b) return { ok: false, error: 'Trace la línea de corte.' }
   const dx = b.x - a.x
   const dy = b.y - a.y
-  if (Math.hypot(dx, dy) < 1e-6) return { ok: false, error: 'La línea de corte es demasiado corta.' }
+  if (Math.hypot(dx, dy) < 1e-6) return { ok: false, error: CUT_SOLID_MSG.tooShort }
 
   // Semiplanos: usar un rectángulo enorme a cada lado de la línea y intersectar.
   const nx = -dy
@@ -1959,29 +2007,162 @@ export function sliceSolidByLine(solid, a, b) {
     rightCells.push(...cellsFromClippingPolys(right, cell.z0, cell.z1))
   }
 
-  if (!leftCells.length || !rightCells.length) {
-    return { ok: false, error: 'El corte no divide el sólido en dos partes.' }
+  return solidsFromSplitCells(solid, leftCells, rightCells)
+}
+
+/** Parte celdas por un plano Z = zCut (m de cota). */
+function splitCellsByZ(cells, zCut) {
+  const left = []
+  const right = []
+  const zc = Number(zCut)
+  for (const cell of cells || []) {
+    const lo = Math.min(Number(cell.z0) || 0, Number(cell.z1) || 0)
+    const hi = Math.max(Number(cell.z0) || 0, Number(cell.z1) || 0)
+    if (!(hi > lo + 1e-12)) continue
+    if (zc <= lo + 1e-9) {
+      right.push({ ...cell, ring: (cell.ring || []).map((p) => ({ ...p })), holes: (cell.holes || []).map((h) => h.map((p) => ({ ...p }))) })
+    } else if (zc >= hi - 1e-9) {
+      left.push({ ...cell, ring: (cell.ring || []).map((p) => ({ ...p })), holes: (cell.holes || []).map((h) => h.map((p) => ({ ...p }))) })
+    } else {
+      const base = {
+        ring: (cell.ring || []).map((p) => ({ ...p })),
+        holes: (cell.holes || []).map((h) => h.map((p) => ({ ...p }))),
+        analytic: undefined,
+      }
+      left.push({ ...base, z0: lo, z1: zc })
+      right.push({ ...base, z0: zc, z1: hi })
+    }
+  }
+  return { left, right }
+}
+
+/**
+ * Línea vertical en vista de alzado → línea de corte en planta XY
+ * (plano perpendicular a la vista).
+ */
+function elevationVerticalCutLineXy(alongCanvas, viewId) {
+  const BIG = 1e7
+  const t = Number(alongCanvas) || 0
+  const id = normalizeViewId(viewId)
+  switch (id) {
+    case 'back':
+      return [{ x: -t, y: -BIG }, { x: -t, y: BIG }]
+    case 'left':
+    case 'side':
+      return [{ x: -BIG, y: t }, { x: BIG, y: t }]
+    case 'right':
+      return [{ x: -BIG, y: -t }, { x: BIG, y: -t }]
+    case 'front':
+    default:
+      return [{ x: t, y: -BIG }, { x: t, y: BIG }]
+  }
+}
+
+/** Clip XY de una celda por media-plano vertical (along canvas constante). */
+function clipCellByAlong(cell, alongCut, viewId, sign) {
+  const [a, b] = elevationVerticalCutLineXy(alongCut, viewId)
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const nx = -dy
+  const ny = dx
+  const len = Math.hypot(nx, ny) || 1
+  const ux = (nx / len) * sign
+  const uy = (ny / len) * sign
+  const BIG = 1e7
+  const hp = [[[
+    [a.x - dx * BIG, a.y - dy * BIG],
+    [b.x + dx * BIG, b.y + dy * BIG],
+    [b.x + dx * BIG + ux * BIG, b.y + dy * BIG + uy * BIG],
+    [a.x - dx * BIG + ux * BIG, a.y - dy * BIG + uy * BIG],
+    [a.x - dx * BIG, a.y - dy * BIG],
+  ]]]
+  const poly = polygonsFromCell(cell)
+  if (!poly) return []
+  const clipped = polygonClipping.intersection(poly, hp)
+  return cellsFromClippingPolys(clipped, cell.z0, cell.z1)
+}
+
+/**
+ * Corte diagonal en alzado: losas en Z, cada una clipada por el along de la línea.
+ */
+function sliceSolidDiagonalElevation(solid, a, b, viewId) {
+  const leftCells = []
+  const rightCells = []
+  const dy = b.y - a.y
+  const alongAtCy = (cy) => {
+    if (Math.abs(dy) < 1e-12) return a.x
+    const t = (cy - a.y) / dy
+    return a.x + (b.x - a.x) * t
+  }
+  // Grosor de losa ~2 cm en cota para conservar volumen con buena precisión.
+  const SLAB_M = 0.02
+  for (const cell of solid.cells || []) {
+    const lo = Math.min(Number(cell.z0) || 0, Number(cell.z1) || 0)
+    const hi = Math.max(Number(cell.z0) || 0, Number(cell.z1) || 0)
+    if (!(hi > lo + 1e-12)) continue
+    const n = Math.max(1, Math.ceil((hi - lo) / SLAB_M))
+    const dz = (hi - lo) / n
+    for (let i = 0; i < n; i += 1) {
+      const z0 = lo + i * dz
+      const z1 = i === n - 1 ? hi : lo + (i + 1) * dz
+      const zMid = (z0 + z1) / 2
+      const cy = cotaToWorldZ(zMid, 0)
+      const along = alongAtCy(cy)
+      const slab = {
+        ring: (cell.ring || []).map((p) => ({ ...p })),
+        holes: (cell.holes || []).map((h) => h.map((p) => ({ ...p }))),
+        z0,
+        z1,
+      }
+      leftCells.push(...clipCellByAlong(slab, along, viewId, 1))
+      rightCells.push(...clipCellByAlong(slab, along, viewId, -1))
+    }
+  }
+  return solidsFromSplitCells(solid, leftCells, rightCells)
+}
+
+/**
+ * Corta un sólido con una línea en la vista activa (plano ⊥ a la vista).
+ * a,b = puntos de lienzo (con OSNAP). Vistas planas: top/bottom/front/back/left/right.
+ */
+export function sliceSolidByViewLine(solid, a, b, viewId = 'top') {
+  if (!solid?.cells?.length) return { ok: false, error: 'Seleccione un sólido.' }
+  if (!a || !b) return { ok: false, error: 'Trace la línea de corte.' }
+  const id = normalizeViewId(viewId)
+  if (!isEsquema3dDrawView(id)) {
+    return { ok: false, error: 'Cambie a una vista plana para cortar.' }
+  }
+  if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) {
+    return { ok: false, error: CUT_SOLID_MSG.tooShort }
   }
 
-  const s1 = {
-    type: 'solid3d',
-    id: uid(),
-    color: solid.color,
-    extrudeAxis: solid.extrudeAxis || 'z',
-    viewPlane: solid.viewPlane || 'top',
-    cells: leftCells,
+  if (id === 'top') {
+    return sliceSolidByLine(solid, a, b)
   }
-  const s2 = {
-    type: 'solid3d',
-    id: uid(),
-    color: solid.color,
-    extrudeAxis: solid.extrudeAxis || 'z',
-    viewPlane: solid.viewPlane || 'top',
-    cells: rightCells,
+  if (id === 'bottom') {
+    // Vista inferior: Y de lienzo invertida respecto a world Y.
+    return sliceSolidByLine(
+      solid,
+      { x: a.x, y: -a.y },
+      { x: b.x, y: -b.y },
+    )
   }
-  lockSolidVolume(s1, solidGeomVolumeM3(s1))
-  lockSolidVolume(s2, solidGeomVolumeM3(s2))
-  return { ok: true, solids: [s1, s2] }
+
+  // Alzados: línea en (along, altura). Horizontal → Z; vertical → planta; diagonal → losas.
+  const dAlong = b.x - a.x
+  const dVert = b.y - a.y
+  const len = Math.hypot(dAlong, dVert) || 1
+  if (Math.abs(dVert) <= len * 1e-3) {
+    const zCut = worldZToCota((a.y + b.y) / 2, 0)
+    const { left, right } = splitCellsByZ(solid.cells, zCut)
+    return solidsFromSplitCells(solid, left, right)
+  }
+  if (Math.abs(dAlong) <= len * 1e-3) {
+    const along = (a.x + b.x) / 2
+    const [pa, pb] = elevationVerticalCutLineXy(along, id)
+    return sliceSolidByLine(solid, pa, pb)
+  }
+  return sliceSolidDiagonalElevation(solid, a, b, id)
 }
 
 /** AABB 2D de un sólido en XY (para hit-test simple en vista superior). */
