@@ -329,6 +329,28 @@ export function normalizeDespiecePosition(pos) {
 
   if (Array.isArray(next.segments)) {
     next.segments = next.segments.map(migrateSegmentToMeters)
+    // Varilla por segmentos: turn left|right → ángulo con signo (C-DES-09).
+    if (next.shapeId === 'varilla_segmentos'
+      || next.segments.some((s) => s && ('turn' in s || s.kind === 'gancho' || s.kind === 'recto'))) {
+      next.segments = next.segments.map((s) => {
+        if (!s || typeof s !== 'object') return s
+        const out = { ...s }
+        if (out.kind !== 'gancho' && out.kind !== 'recto') out.kind = out.kind || 'recto'
+        if (out.turn === 'left' || out.turn === 'right') {
+          const raw = String(out.angleDeg ?? '').replace(',', '.').trim()
+          if (raw !== '') {
+            const v = Number(raw)
+            if (Number.isFinite(v)) {
+              out.angleDeg = String(out.turn === 'left' ? -Math.abs(v) : Math.abs(v))
+            }
+          }
+          delete out.turn
+        } else if ('turn' in out) {
+          delete out.turn
+        }
+        return out
+      })
+    }
   }
   if (next.spiral) {
     next.spiral = migrateSpiralToMeters(next.spiral)

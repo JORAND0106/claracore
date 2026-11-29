@@ -1,36 +1,69 @@
 /**
- * Constructor «Varilla por segmentos»: geometría dinámica desde longitudes,
- * ángulos de giro y sentido (izquierda/derecha).
+ * Constructor «Varilla por segmentos»: longitudes, ángulo con signo y tipo
+ * Recto | Gancho (arco). Longitud desarrollada = Σ longitudes (C-DES-03/09).
  *
- * Longitud desarrollada = Σ longitudes (promedio si variable); los ángulos
- * solo definen la forma dibujada, no alteran el cálculo de peso (C-DES-03).
+ * Ángulo (excepto recto inicial): positivo = horario; negativo = antihorario.
+ * Gancho: arco con longitud desarrollada y el mismo ángulo como barrido.
  */
 import { newDespieceId, segmentLengthM } from './esquemaDespiece.js'
 
 export const VARILLA_SEGMENTOS_ID = 'varilla_segmentos'
 export const ESCALONADA_Z_ID = 'escalonada_z'
 
-/** Ángulos rápidos del popup (grados). */
-export const DESPIECE_TURN_PRESETS = Object.freeze([45, 90, 135, 180])
+export const DESPIECE_SEG_KIND_RECTO = 'recto'
+export const DESPIECE_SEG_KIND_GANCHO = 'gancho'
+
+/**
+ * Migra legado turn left|right → ángulo con signo.
+ * Derecha → positivo; Izquierda → negativo. No altera magnitudes.
+ */
+export function migrateSegmentedTurnToSigned(seg) {
+  if (!seg || typeof seg !== 'object') return seg
+  const next = { ...seg }
+  if (next.kind !== DESPIECE_SEG_KIND_GANCHO && next.kind !== DESPIECE_SEG_KIND_RECTO) {
+    next.kind = DESPIECE_SEG_KIND_RECTO
+  }
+  if (next.turn === 'left' || next.turn === 'right') {
+    const raw = String(next.angleDeg ?? '').replace(',', '.').trim()
+    if (raw !== '') {
+      const v = Number(raw)
+      if (Number.isFinite(v)) {
+        const signed = next.turn === 'left' ? -Math.abs(v) : Math.abs(v)
+        // Conservar formato decimales del usuario cuando sea entero simple
+        next.angleDeg = String(signed)
+      }
+    }
+    delete next.turn
+  } else if ('turn' in next) {
+    delete next.turn
+  }
+  return next
+}
+
+export function migrateSegmentedSegments(segs) {
+  if (!Array.isArray(segs)) return segs
+  return segs.map(migrateSegmentedTurnToSigned)
+}
 
 /**
  * Segmento vacío del constructor.
- * El primero no tiene giro de entrada; los siguientes llevan angleDeg + turn.
+ * Recto inicial sin ángulo; ganchos y rectos siguientes llevan angleDeg firmado.
  */
-export function blankSegmentedSegment(index = 0) {
+export function blankSegmentedSegment(index = 0, { kind = DESPIECE_SEG_KIND_RECTO } = {}) {
   const n = Math.max(0, Number(index) | 0)
+  const isHook = kind === DESPIECE_SEG_KIND_GANCHO
   return {
     id: `seg_${n + 1}_${Math.random().toString(36).slice(2, 7)}`,
-    name: `Segmento ${n + 1}`,
+    name: isHook ? `Gancho ${n + 1}` : `Segmento ${n + 1}`,
+    kind: isHook ? DESPIECE_SEG_KIND_GANCHO : DESPIECE_SEG_KIND_RECTO,
     mode: 'unica',
     units: 'm',
     lengthM: '',
     minM: '',
     maxM: '',
     contrib: 1,
-    /** Giro respecto al segmento anterior (ignorado en el primero). */
-    angleDeg: n === 0 ? '' : '90',
-    turn: n === 0 ? 'right' : 'right',
+    /** Grados con signo; vacío hasta que el usuario escriba. */
+    angleDeg: '',
   }
 }
 
@@ -39,81 +72,145 @@ export function blankSegmentsForSegmented(count = 1) {
   return Array.from({ length: n }, (_, i) => blankSegmentedSegment(i))
 }
 
-function parseAngle(seg) {
-  if (!seg) return 0
-  const raw = String(seg.angleDeg ?? '').replace(',', '.').trim()
-  if (raw === '') return 0
+/** Parsea ángulo firmado (acepta − unicode y coma decimal). */
+export function parseSignedAngleDeg(segOrRaw) {
+  const raw0 = typeof segOrRaw === 'object' && segOrRaw
+    ? segOrRaw.angleDeg
+    : segOrRaw
+  const raw = String(raw0 ?? '')
+    .replace(/−/g, '-')
+    .replace(',', '.')
+    .trim()
+  if (raw === '' || raw === '-' || raw === '+') return NaN
   const v = Number(raw)
-  return Number.isFinite(v) ? v : 0
+  return Number.isFinite(v) ? v : NaN
+}
+
+function needsAngleField(seg, index) {
+  if (!seg) return false
+  if (seg.kind === DESPIECE_SEG_KIND_GANCHO) return true
+  return index > 0
 }
 
 /**
- * Construye paths SVG + viewBox a partir de los segmentos de la posición.
- * Escala: 1 m → 100 unidades SVG (cotas en cm ≈ valor × 100 en metros).
- *
- * @returns {{ viewBox: string, segments: Array<{id,name,path,labelAt}>, ok: boolean }}
+ * Construye paths SVG + viewBox (recto = L; gancho = arco A).
+ * Escala: 1 m → 100 u SVG.
  */
 export function buildSegmentedShapeGeometry(posOrSegs, {
-  /** Unidades SVG por metro. */
   scalePerM = 100,
   pad = 18,
 } = {}) {
-  const segs = Array.isArray(posOrSegs)
+  const rawSegs = Array.isArray(posOrSegs)
     ? posOrSegs
     : (posOrSegs?.segments || [])
+  const segs = migrateSegmentedSegments(rawSegs)
   if (!segs.length) {
-    return {
-      ok: false,
-      viewBox: '0 0 120 80',
-      segments: [],
-    }
+    return { ok: false, viewBox: '0 0 120 80', segments: [] }
   }
 
-  // Heading en SVG (Y↓): 0 = +X (derecha); derecha = +ángulo (horario).
-  let headingRad = -Math.PI / 2 // empieza hacia abajo (gancho típico)
+  // Heading SVG (Y↓): 0 = +X; positivo += horario.
+  let headingRad = -Math.PI / 2
   let x = 0
   let y = 0
-  const pts = [{ x, y }]
+  const samplePts = [{ x, y }]
   const built = []
 
   for (let i = 0; i < segs.length; i += 1) {
     const seg = segs[i]
-    if (i > 0) {
-      const ang = parseAngle(seg) * (Math.PI / 180)
-      const sign = seg.turn === 'left' ? -1 : 1
-      headingRad += sign * ang
-    }
+    const kind = seg.kind === DESPIECE_SEG_KIND_GANCHO
+      ? DESPIECE_SEG_KIND_GANCHO
+      : DESPIECE_SEG_KIND_RECTO
     let lenM = segmentLengthM(seg)
-    if (!Number.isFinite(lenM) || lenM <= 0) {
-      // Sin longitud aún: trazo placeholder corto para previsualizar el giro.
-      lenM = 0.35
-    }
+    if (!Number.isFinite(lenM) || lenM <= 0) lenM = 0.35
     const len = lenM * scalePerM
-    const x2 = x + Math.cos(headingRad) * len
-    const y2 = y + Math.sin(headingRad) * len
-    const mx = (x + x2) / 2
-    const my = (y + y2) / 2
-    const dx = x2 - x
-    const dy = y2 - y
-    const plen = Math.hypot(dx, dy) || 1
-    const ox = (-dy / plen) * 10
-    const oy = (dx / plen) * 10
-    built.push({
-      id: seg.id,
-      name: seg.name || `Segmento ${i + 1}`,
-      path: `M ${x.toFixed(2)} ${y.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)}`,
-      labelAt: { x: mx + ox, y: my + oy },
-    })
-    x = x2
-    y = y2
-    pts.push({ x, y })
+    const angDeg = parseSignedAngleDeg(seg)
+    const ang = Number.isFinite(angDeg) ? angDeg : (kind === DESPIECE_SEG_KIND_GANCHO ? 90 : 0)
+
+    if (kind === DESPIECE_SEG_KIND_RECTO) {
+      if (i > 0 && Number.isFinite(angDeg)) {
+        headingRad += angDeg * (Math.PI / 180)
+      } else if (i > 0 && !Number.isFinite(angDeg)) {
+        // Placeholder: sin ángulo aún, no gira
+      }
+      const x2 = x + Math.cos(headingRad) * len
+      const y2 = y + Math.sin(headingRad) * len
+      const mx = (x + x2) / 2
+      const my = (y + y2) / 2
+      const dx = x2 - x
+      const dy = y2 - y
+      const plen = Math.hypot(dx, dy) || 1
+      built.push({
+        id: seg.id,
+        name: seg.name || `Segmento ${i + 1}`,
+        kind,
+        path: `M ${x.toFixed(2)} ${y.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)}`,
+        labelAt: { x: mx + (-dy / plen) * 10, y: my + (dx / plen) * 10 },
+      })
+      x = x2
+      y = y2
+      samplePts.push({ x, y })
+    } else {
+      // Gancho: arco de barrido = ángulo firmado; L = longitud desarrollada.
+      const phiDeg = Number.isFinite(angDeg) ? angDeg : 90
+      const phi = phiDeg * (Math.PI / 180)
+      let path
+      let x2
+      let y2
+      let labelAt
+      if (Math.abs(phi) < 1e-8) {
+        x2 = x + Math.cos(headingRad) * len
+        y2 = y + Math.sin(headingRad) * len
+        path = `M ${x.toFixed(2)} ${y.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)}`
+        labelAt = { x: (x + x2) / 2, y: (y + y2) / 2 - 10 }
+        headingRad += 0
+      } else {
+        const R = len / Math.abs(phi)
+        const side = phi >= 0 ? 1 : -1
+        // Centro hacia el interior del giro horario (Y↓): CW_perp = (-sin, cos)
+        const cx = x + side * R * (-Math.sin(headingRad))
+        const cy = y + side * R * (Math.cos(headingRad))
+        const heading2 = headingRad + phi
+        x2 = cx - side * R * (-Math.sin(heading2))
+        y2 = cy - side * R * (Math.cos(heading2))
+        const large = Math.abs(phiDeg) > 180 ? 1 : 0
+        const sweep = phi >= 0 ? 1 : 0
+        path = `M ${x.toFixed(2)} ${y.toFixed(2)} A ${R.toFixed(3)} ${R.toFixed(3)} 0 ${large} ${sweep} ${x2.toFixed(2)} ${y2.toFixed(2)}`
+        // Punto medio del arco para la cota
+        const midH = headingRad + phi / 2
+        const mx = cx - side * R * (-Math.sin(midH))
+        const my = cy - side * R * (Math.cos(midH))
+        const ox = side * (-Math.sin(midH)) * 12
+        const oy = side * (Math.cos(midH)) * 12
+        labelAt = { x: mx + ox, y: my + oy }
+        // Muestrear arco para bbox
+        const steps = Math.max(4, Math.ceil(Math.abs(phiDeg) / 20))
+        for (let s = 1; s < steps; s += 1) {
+          const h = headingRad + (phi * s) / steps
+          samplePts.push({
+            x: cx - side * R * (-Math.sin(h)),
+            y: cy - side * R * (Math.cos(h)),
+          })
+        }
+        headingRad = heading2
+      }
+      built.push({
+        id: seg.id,
+        name: seg.name || `Gancho ${i + 1}`,
+        kind,
+        path,
+        labelAt,
+      })
+      x = x2
+      y = y2
+      samplePts.push({ x, y })
+    }
   }
 
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
-  for (const p of pts) {
+  for (const p of samplePts) {
     minX = Math.min(minX, p.x)
     minY = Math.min(minY, p.y)
     maxX = Math.max(maxX, p.x)
@@ -134,12 +231,23 @@ export function buildSegmentedShapeGeometry(posOrSegs, {
   const h = Math.max(30, maxY - minY)
   const shiftX = -minX + pad
   const shiftY = -minY + pad
+
+  const shiftPath = (pathStr) => {
+    // Desplaza comandos M/L/A conservando radios de A (rx ry no se desplazan).
+    return String(pathStr).replace(
+      /([ML])\s*(-?\d+\.?\d*)\s+(-?\d+\.?\d*)|A\s*(-?\d+\.?\d*)\s+(-?\d+\.?\d*)\s+(-?\d+\.?\d*)\s+(\d)\s+(\d)\s+(-?\d+\.?\d*)\s+(-?\d+\.?\d*)/gi,
+      (m, ml, mx, my, arx, ary, arot, large, sweep, ax, ay) => {
+        if (ml) {
+          return `${ml} ${(Number(mx) + shiftX).toFixed(2)} ${(Number(my) + shiftY).toFixed(2)}`
+        }
+        return `A ${arx} ${ary} ${arot} ${large} ${sweep} ${(Number(ax) + shiftX).toFixed(2)} ${(Number(ay) + shiftY).toFixed(2)}`
+      },
+    )
+  }
+
   const shifted = built.map((b) => ({
     ...b,
-    path: b.path.replace(
-      /(-?\d+\.?\d*)\s+(-?\d+\.?\d*)/g,
-      (_, px, py) => `${(Number(px) + shiftX).toFixed(2)} ${(Number(py) + shiftY).toFixed(2)}`,
-    ),
+    path: shiftPath(b.path),
     labelAt: b.labelAt
       ? { x: b.labelAt.x + shiftX, y: b.labelAt.y + shiftY }
       : undefined,
@@ -152,17 +260,16 @@ export function buildSegmentedShapeGeometry(posOrSegs, {
   }
 }
 
-/**
- * ShapeDef efectiva para dibujo (preview / PNG / miniaturas).
- * Si la forma es varilla_segmentos (o custom con kind segmented), regenera paths.
- */
 export function resolveShapeForDraw(shape, pos) {
   if (!shape) return null
   const isSeg = shape.id === VARILLA_SEGMENTOS_ID
     || shape.kind === 'segmented'
     || pos?.shapeId === VARILLA_SEGMENTOS_ID
   if (!isSeg) return shape
-  const geo = buildSegmentedShapeGeometry(pos?.segments?.length ? pos : { segments: shape.segments })
+  const segs = pos?.segments?.length
+    ? migrateSegmentedSegments(pos.segments)
+    : shape.segments
+  const geo = buildSegmentedShapeGeometry({ segments: segs })
   if (!geo.ok || !geo.segments.length) {
     return {
       ...shape,
@@ -181,11 +288,8 @@ export function resolveShapeForDraw(shape, pos) {
   }
 }
 
-/**
- * Congela la geometría actual como forma de biblioteca (disponible a todo el contrato).
- */
 export function buildCustomShapeFromSegmented(pos, { nombre } = {}) {
-  const segs = pos?.segments || []
+  const segs = migrateSegmentedSegments(pos?.segments || [])
   if (segs.length < 1) return null
   const geo = buildSegmentedShapeGeometry(segs)
   if (!geo.ok || !geo.segments.length) return null
@@ -201,14 +305,14 @@ export function buildCustomShapeFromSegmented(pos, { nombre } = {}) {
       path: s.path,
       labelAt: s.labelAt,
     })),
-    /** Metadatos del constructor (solo referencia; el dibujo ya está congelado). */
     source: 'varilla_segmentos',
     createdAt: new Date().toISOString(),
   }
 }
 
-/** ¿La forma debe ocultarse al crear posiciones nuevas? */
 export function isLegacyDespieceShape(shapeOrId) {
   const id = typeof shapeOrId === 'string' ? shapeOrId : shapeOrId?.id
   return id === ESCALONADA_Z_ID
 }
+
+export { needsAngleField }

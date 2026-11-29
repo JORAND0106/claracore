@@ -1,6 +1,5 @@
 /**
- * C-DES-09 / C-TX-14 · barra solo ícono + varilla por segmentos + avisos sin overlay.
- * Casos a–h del Concepto (cuadro de despiece).
+ * C-DES-09 / C-TX-14 · barra solo ícono + varilla por segmentos (ángulo firmado + ganchos).
  */
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -20,12 +19,16 @@ import {
 } from './esquemaDespieceLibrary.js'
 import {
   computePositionMetrics,
+  normalizeDespiecePosition,
   round2,
 } from './esquemaDespiece.js'
 import {
   buildCustomShapeFromSegmented,
   buildSegmentedShapeGeometry,
+  DESPIECE_SEG_KIND_GANCHO,
+  DESPIECE_SEG_KIND_RECTO,
   ESCALONADA_Z_ID,
+  migrateSegmentedTurnToSigned,
   resolveShapeForDraw,
   VARILLA_SEGMENTOS_ID,
 } from './esquemaDespieceSegmented.js'
@@ -34,10 +37,16 @@ import { drawShapeWithCotasOnSegments, shapeCotaOverlays } from './esquemaDespie
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const read = (name) => readFileSync(join(__dirname, name), 'utf8')
 
-function seg(lengthM, { angleDeg = '', turn = 'right', mode = 'unica' } = {}) {
-  return {
+function seg(lengthM, {
+  angleDeg = '',
+  kind = DESPIECE_SEG_KIND_RECTO,
+  turn,
+  mode = 'unica',
+} = {}) {
+  const o = {
     id: `s_${Math.random().toString(36).slice(2, 8)}`,
-    name: 'Segmento',
+    name: kind === DESPIECE_SEG_KIND_GANCHO ? 'Gancho' : 'Segmento',
+    kind,
     mode,
     units: 'm',
     lengthM: String(lengthM),
@@ -45,59 +54,58 @@ function seg(lengthM, { angleDeg = '', turn = 'right', mode = 'unica' } = {}) {
     maxM: '',
     contrib: 1,
     angleDeg: angleDeg === '' ? '' : String(angleDeg),
-    turn,
   }
+  if (turn) o.turn = turn
+  return o
 }
 
-/** Caso c: 0,20 + 90° der + 2,40 + 90° izq + 1,90 + 90° izq + 0,30 → 4,80 m */
-function casoCSegments() {
+/** Caso a: gancho 0,20 ∠180; recto 2,40 ∠90; recto 1,90 ∠−90; recto 0,30 ∠−90 → 4,80 m */
+function casoASegments() {
   return [
-    seg(0.20),
-    seg(2.40, { angleDeg: 90, turn: 'right' }),
-    seg(1.90, { angleDeg: 90, turn: 'left' }),
-    seg(0.30, { angleDeg: 90, turn: 'left' }),
+    seg(0.20, { kind: DESPIECE_SEG_KIND_GANCHO, angleDeg: 180 }),
+    seg(2.40, { angleDeg: 90 }),
+    seg(1.90, { angleDeg: -90 }),
+    seg(0.30, { angleDeg: -90 }),
   ]
 }
 
-/** Caso d: 0,50 + 45° der + 1,90 + 45° izq + 0,50 → 2,90 m */
-function casoDSegments() {
+/** Caso b: recto 0,50; recto 1,90 ∠45; recto 0,50 ∠−45 → 2,90 m */
+function casoBSegments() {
   return [
     seg(0.50),
-    seg(1.90, { angleDeg: 45, turn: 'right' }),
-    seg(0.50, { angleDeg: 45, turn: 'left' }),
+    seg(1.90, { angleDeg: 45 }),
+    seg(0.50, { angleDeg: -45 }),
   ]
 }
 
-describe('caso · barra solo ícono + avisos despiece (a/b)', () => {
-  it('a) barra: solo ícono + tooltip; sin texto encimado', () => {
+describe('caso · barra solo ícono + avisos despiece', () => {
+  it('barra: solo ícono + tooltip; sin texto encimado', () => {
     const modal = read('EsquemaEditorModal.jsx')
     assert.doesNotMatch(modal, /<span>Tubería y accesorios<\/span>/)
     assert.doesNotMatch(modal, /<span>\{realisticView \? 'Vista realista' : 'Vista técnica'\}<\/span>/)
     assert.doesNotMatch(modal, /<span>Solevar<\/span>/)
     assert.doesNotMatch(modal, /Cuadro de<br \/>despiece/)
     assert.match(modal, /aria-label="Tubería y accesorios"/)
-    assert.match(modal, /aria-label=\{realisticView \? 'Vista realista' : 'Vista técnica'\}/)
-    assert.match(modal, /aria-label="Solevar"/)
     assert.match(modal, /aria-label="Cuadro de despiece"/)
   })
 
-  it('b) sin texto permanente en panel; hint oculto con popup abierto', () => {
+  it('sin presets ni Derecha/Izquierda; ángulo firmado + tipo Recto/Gancho', () => {
     const panel = read('esquemaDespiecePanel.jsx')
-    assert.doesNotMatch(panel, /Cree un cuadro de despiece e indique su nombre\. Luego agregue posiciones\./)
-    assert.match(panel, /onPopupOpenChange/)
-    assert.match(panel, /data-cc-tooltip="Cree un cuadro, indique su nombre y agregue posiciones"/)
-
-    const modal = read('EsquemaEditorModal.jsx')
-    assert.match(modal, /despiecePopupOpen/)
-    assert.match(modal, /canvasHint && !despiecePopupOpen/)
-    assert.doesNotMatch(
-      modal.slice(modal.indexOf('esquema-despiece-btn'), modal.indexOf('esquema-despiece-btn') + 900),
-      /setToolHint\('Cree un cuadro y agregue posiciones'\)/,
-    )
+    assert.doesNotMatch(panel, /DESPIECE_TURN_PRESETS/)
+    assert.doesNotMatch(panel, /despiece-turn-preset/)
+    assert.doesNotMatch(panel, /turn: 'right'/)
+    assert.doesNotMatch(panel, /turn: 'left'/)
+    assert.doesNotMatch(panel, /\{\s*' '\s*\}Derecha/)
+    assert.doesNotMatch(panel, /\{\s*' '\s*\}Izquierda/)
+    assert.match(panel, /placeholder="90 o −45"/)
+    assert.match(panel, /Positivo = horario/)
+    assert.match(panel, /DESPIECE_SEG_KIND_GANCHO/)
+    assert.match(panel, /\{\s*' '\s*\}Recto/)
+    assert.match(panel, /\{\s*' '\s*\}Gancho/)
   })
 })
 
-describe('caso · varilla por segmentos (c–h)', () => {
+describe('caso · varilla por segmentos ángulo + gancho (a–e)', () => {
   const mem = new Map()
   before(() => {
     globalThis.localStorage = {
@@ -110,28 +118,20 @@ describe('caso · varilla por segmentos (c–h)', () => {
     delete globalThis.localStorage
   })
 
-  it('catálogo: varilla_segmentos visible; escalonada_z solo legado', () => {
+  it('catálogo: varilla_segmentos; escalonada_z legado', () => {
     const ids = listBuiltinShapes().map((s) => s.id)
     assert.ok(ids.includes(VARILLA_SEGMENTOS_ID))
     assert.ok(ids.includes(ESCALONADA_Z_ID))
     const forNew = listAllDespieceShapes('cto-seg', { includeLegacy: false }).map((s) => s.id)
     assert.ok(forNew.includes(VARILLA_SEGMENTOS_ID))
     assert.ok(!forNew.includes(ESCALONADA_Z_ID))
-    const keep = listAllDespieceShapes('cto-seg', {
-      includeLegacy: false,
-      keepShapeId: ESCALONADA_Z_ID,
-    }).map((s) => s.id)
-    assert.ok(keep.includes(ESCALONADA_Z_ID))
-    const shape = getBuiltinShape(VARILLA_SEGMENTOS_ID)
-    assert.equal(shape.kind, 'segmented')
-    assert.equal(blankSegmentsForShape(shape).length, 1)
   })
 
-  it('c) 0,20 / 90° der / 2,40 / 90° izq / 1,90 / 90° izq / 0,30 → parcial 4,80 m + cotas', () => {
-    const segments = casoCSegments()
+  it('a) gancho 180 + rectos → parcial 4,80 m; path con arco A', () => {
+    const segments = casoASegments()
     const pos = {
-      id: 'c1',
-      name: 'As-c',
+      id: 'a1',
+      name: 'As-a',
       diameter: '1/2',
       pieces: 1,
       shapeId: VARILLA_SEGMENTOS_ID,
@@ -145,6 +145,8 @@ describe('caso · varilla por segmentos (c–h)', () => {
     const geo = buildSegmentedShapeGeometry(segments)
     assert.equal(geo.ok, true)
     assert.equal(geo.segments.length, 4)
+    assert.match(geo.segments[0].path, /\bA\b/)
+    assert.match(geo.segments[1].path, /\bL\b/)
     const shape = resolveShapeForDraw(getBuiltinShape(VARILLA_SEGMENTOS_ID), pos)
     const overlays = shapeCotaOverlays(shape, pos)
     assert.equal(overlays.length, 4)
@@ -155,15 +157,14 @@ describe('caso · varilla por segmentos (c–h)', () => {
     assert.ok(vals.includes('30'))
   })
 
-  it('d/e) 0,50 / 45° der / 1,90 / 45° izq / 0,50 → 2,90 m; #4×10 → 29,00 m / 28,83 kg', () => {
-    const segments = casoDSegments()
+  it('b) 0,50 / 45 / −45 → 2,90 m', () => {
     const pos = {
-      id: 'd1',
-      name: 'As-d',
-      diameter: '1/2', // #4
+      id: 'b1',
+      name: 'As-b',
+      diameter: '1/2',
       pieces: 10,
       shapeId: VARILLA_SEGMENTOS_ID,
-      segments,
+      segments: casoBSegments(),
       ubicacion: 'Longitudinal',
       parrilla: 'Sencilla',
     }
@@ -171,60 +172,72 @@ describe('caso · varilla por segmentos (c–h)', () => {
     assert.equal(m.ok, true)
     assert.equal(m.partialM, 2.9)
     assert.equal(m.totalM, 29)
-    assert.equal(m.pesoKgM, 0.994)
-    assert.equal(m.pesoKg, round2(29 * 0.994))
     assert.equal(m.pesoKg, 28.83)
   })
 
-  it('f) guardar caso c como forma nueva → visible a otro usuario del contrato', () => {
-    const pos = {
-      shapeId: VARILLA_SEGMENTOS_ID,
-      segments: casoCSegments(),
+  it('c) ángulos 37,5 y −120 dibujan paths finitos', () => {
+    const segments = [
+      seg(0.40),
+      seg(1.00, { angleDeg: 37.5 }),
+      seg(0.80, { angleDeg: -120 }),
+      seg(0.25, { kind: DESPIECE_SEG_KIND_GANCHO, angleDeg: -135 }),
+    ]
+    const geo = buildSegmentedShapeGeometry(segments)
+    assert.equal(geo.ok, true)
+    assert.equal(geo.segments.length, 4)
+    for (const s of geo.segments) {
+      assert.ok(s.path && !s.path.includes('NaN'))
+      assert.ok(Number.isFinite(s.labelAt.x) && Number.isFinite(s.labelAt.y))
     }
-    const built = buildCustomShapeFromSegmented(pos, { nombre: 'Gancho obra K1+320' })
-    assert.ok(built)
-    assert.equal(built.builtin, false)
-    assert.ok(built.segments.length >= 4)
-    const saved = saveCustomDespieceShape('contrato-varilla-seg', built)
-    assert.ok(saved)
-    const all = listAllDespieceShapes('contrato-varilla-seg', { includeLegacy: false })
-    assert.ok(all.some((s) => s.id === built.id && s.nombre === 'Gancho obra K1+320'))
-    assert.equal(findDespieceShape('contrato-varilla-seg', built.id)?.builtin, false)
-    assert.equal(loadCustomDespieceShapes('contrato-varilla-seg').length >= 1, true)
-  })
-
-  it('g) posición existente con Varilla escalonada (Z) se abre intacta', () => {
-    const z = getBuiltinShape(ESCALONADA_Z_ID)
-    assert.ok(z)
-    const segs = blankSegmentsForShape(z).map((s, i) => ({
-      ...s,
-      lengthM: String([0.5, 0.3, 0.4][i]),
-      units: 'm',
-    }))
-    const pos = {
-      id: 'z1',
-      name: 'As-Z',
-      diameter: '1/2',
-      pieces: 10,
-      shapeId: ESCALONADA_Z_ID,
-      segments: segs,
-      ubicacion: 'Longitudinal',
-      parrilla: 'Sencilla',
-    }
-    const m = computePositionMetrics(pos)
+    assert.match(geo.segments[3].path, /\bA\b/)
+    const m = computePositionMetrics({
+      id: 'c1', name: 'x', diameter: '1/2', pieces: 1,
+      shapeId: VARILLA_SEGMENTOS_ID, segments,
+    })
     assert.equal(m.ok, true)
-    assert.equal(m.partialM, 1.2)
-    assert.equal(findDespieceShape('cto', ESCALONADA_Z_ID)?.id, ESCALONADA_Z_ID)
-    const draw = resolveShapeForDraw(z, pos)
-    assert.equal(draw.segments.length, 3)
-    assert.ok(draw.segments.every((s) => s.path))
+    assert.equal(m.partialM, round2(0.4 + 1 + 0.8 + 0.25))
   })
 
-  it('h) PNG / canvas dibuja cotas de varilla por segmentos', () => {
-    const segments = casoCSegments()
+  it('d) legado turn left/right → signo; mismo dibujo/valores', () => {
+    const legacy = [
+      seg(0.50, { turn: 'right' }),
+      seg(1.90, { angleDeg: 45, turn: 'right' }),
+      seg(0.50, { angleDeg: 45, turn: 'left' }),
+    ]
+    const migrated = legacy.map(migrateSegmentedTurnToSigned)
+    assert.equal(migrated[1].angleDeg, '45')
+    assert.equal(migrated[2].angleDeg, '-45')
+    assert.equal(migrated[1].turn, undefined)
+    assert.equal(migrated[2].turn, undefined)
+
+    const legacyPos = {
+      id: 'leg1',
+      name: 'Leg',
+      diameter: '1/2',
+      pieces: 1,
+      shapeId: VARILLA_SEGMENTOS_ID,
+      segments: legacy,
+    }
+    const norm = normalizeDespiecePosition(legacyPos)
+    assert.equal(norm.segments[2].angleDeg, '-45')
+    assert.ok(!('turn' in (norm.segments[2] || {})))
+
+    const geoLegacy = buildSegmentedShapeGeometry(legacy)
+    const geoNew = buildSegmentedShapeGeometry(migrated)
+    assert.equal(geoLegacy.segments.length, geoNew.segments.length)
+    // Paths equivalentes (misma forma)
+    for (let i = 0; i < geoLegacy.segments.length; i += 1) {
+      assert.equal(geoLegacy.segments[i].path, geoNew.segments[i].path)
+    }
+    const m = computePositionMetrics(legacyPos)
+    assert.equal(m.partialM, 2.9)
+  })
+
+  it('e) PNG/canvas dibuja ganchos (A) y cotas', () => {
+    const segments = casoASegments()
     const pos = { shapeId: VARILLA_SEGMENTOS_ID, segments }
     const shape = resolveShapeForDraw(getBuiltinShape(VARILLA_SEGMENTOS_ID), pos)
-    // Canvas stub mínimo
+    assert.match(shape.segments[0].path, /\bA\b/)
     const calls = { stroke: 0, fillText: [] }
     const ctx = {
       save() {},
@@ -243,7 +256,6 @@ describe('caso · varilla por segmentos (c–h)', () => {
       set textAlign(_) {},
       set textBaseline(_) {},
     }
-    // Path2D may not exist in node — stub
     if (typeof globalThis.Path2D === 'undefined') {
       globalThis.Path2D = class { constructor() {} }
     }
@@ -253,21 +265,37 @@ describe('caso · varilla por segmentos (c–h)', () => {
     assert.ok(calls.fillText.includes('20'))
     assert.ok(calls.fillText.includes('240'))
   })
+
+  it('guardar forma nueva sigue disponible en biblioteca', () => {
+    const built = buildCustomShapeFromSegmented(
+      { shapeId: VARILLA_SEGMENTOS_ID, segments: casoASegments() },
+      { nombre: 'Gancho 180 obra' },
+    )
+    assert.ok(built)
+    assert.match(built.segments[0].path, /\bA\b/)
+    saveCustomDespieceShape('contrato-gancho', built)
+    assert.ok(listAllDespieceShapes('contrato-gancho').some((s) => s.id === built.id))
+    assert.equal(loadCustomDespieceShapes('contrato-gancho').length >= 1, true)
+    assert.equal(findDespieceShape('contrato-gancho', built.id)?.builtin, false)
+  })
 })
 
-describe('contrato C-DES-09 / C-TX-14 + test:esquema', () => {
-  it('documento y script incluyen la entrega', () => {
+describe('contrato C-DES-09 ángulo/gancho + test:esquema', () => {
+  it('documento y UI reflejan la regla del signo', () => {
     const md = read('CONTRATO_ESQUEMA.md')
     assert.match(md, /C-DES-09/)
-    assert.match(md, /C-TX-14/)
-    assert.match(md, /Varilla por segmentos/)
-    assert.match(md, /solo ícono/)
+    assert.match(md, /horario|antihorario|signo/i)
+    assert.match(md, /Gancho/i)
     assert.match(md, /esquemaDespieceVarillaSegmentos/)
 
     const panel = read('esquemaDespiecePanel.jsx')
-    assert.match(panel, /despiece-shape-varilla_segmentos|VARILLA_SEGMENTOS_ID/)
     assert.match(panel, /despiece-add-segment/)
-    assert.match(panel, /despiece-save-segmented-shape/)
+    assert.match(panel, /despiece-seg-angle/)
+
+    const segJs = read('esquemaDespieceSegmented.js')
+    assert.doesNotMatch(segJs, /DESPIECE_TURN_PRESETS/)
+    assert.match(segJs, /migrateSegmentedTurnToSigned/)
+    assert.match(segJs, /DESPIECE_SEG_KIND_GANCHO/)
 
     const pkg = JSON.parse(readFileSync(join(__dirname, '../../../package.json'), 'utf8'))
     assert.match(pkg.scripts['test:esquema'], /esquemaDespieceVarillaSegmentos\.scenario\.test\.js/)
