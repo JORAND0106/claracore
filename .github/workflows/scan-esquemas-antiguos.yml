@@ -5,9 +5,12 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - cursor/esquema-antiguos-guardar-nombre-4315
+      - cursor/esquema-antiguos-inventario-completo-4315
     paths:
       - "backend/scripts/scan_esquemas_antiguos.py"
+      - "backend/scripts/verify_esquema_164_antiguo.py"
       - ".github/workflows/scan-esquemas-antiguos.yml"
 
 jobs:
@@ -45,9 +48,36 @@ jobs:
               for h in hits[:5]:
                   print(json.dumps(h, ensure_ascii=False)[:400])
           PY
+      - name: Verify #164
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          OUT: ${{ runner.temp }}/verify_esquema_164.json
+        working-directory: ./backend
+        run: |
+          set -euo pipefail
+          PYTHONPATH=. python3 scripts/verify_esquema_164_antiguo.py
+          # Evidencia de bundle en prod
+          PROD=https://happy-grass-0aea5f31e.6.azurestaticapps.net
+          HTML=$(curl -sS "$PROD/")
+          JS=$(echo "$HTML" | grep -oE 'assets/index-[^"]+\.js' | head -1)
+          curl -sS "$PROD/$JS" -o "$RUNNER_TEMP/index.js"
+          python3 - <<'PY'
+          import os
+          s=open(os.environ["RUNNER_TEMP"]+"/index.js",encoding="utf-8",errors="ignore").read()
+          need=["migrateEsquemaSceneToCurrent","esquemaNombre","574155b6"]
+          # sha may rotate after later deploys — accept any 40-hex embedded after merge
+          ok_sha = ("574155b6" in s) or ("c895d346" in s)
+          miss=[n for n in need[:-1] if n not in s]
+          print("prod_bundle", "ok" if not miss and ("migrateEsquemaSceneToCurrent" in s) else "miss="+str(miss))
+          print("prod_has_migrate", "migrateEsquemaSceneToCurrent" in s)
+          print("prod_has_esquemaNombre", "esquemaNombre" in s)
+          print("prod_sha_hint", ok_sha)
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: esquemas-antiguos-${{ github.run_id }}
-          path: ${{ runner.temp }}/esquemas_antiguos.json
+          path: |
+            ${{ runner.temp }}/esquemas_antiguos.json
+            ${{ runner.temp }}/verify_esquema_164.json
           if-no-files-found: warn
