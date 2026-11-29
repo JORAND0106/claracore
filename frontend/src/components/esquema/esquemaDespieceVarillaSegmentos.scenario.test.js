@@ -100,8 +100,9 @@ describe('caso · barra solo ícono + avisos despiece', () => {
     assert.match(panel, /placeholder="90 o −45"/)
     assert.match(panel, /Positivo = horario/)
     assert.match(panel, /DESPIECE_SEG_KIND_GANCHO/)
-    assert.match(panel, /\{\s*' '\s*\}Recto/)
-    assert.match(panel, /\{\s*' '\s*\}Gancho/)
+    assert.match(panel, /despiece-seg-table/)
+    assert.match(panel, /option value=\{DESPIECE_SEG_KIND_RECTO\}>Recto/)
+    assert.match(panel, /option value=\{DESPIECE_SEG_KIND_GANCHO\}>Gancho/)
   })
 })
 
