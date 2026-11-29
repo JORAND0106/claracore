@@ -10,9 +10,26 @@ import {
 } from './sicoeEsquemasReporte.js'
 import { mergeEsquemasLista } from './sicoeEsquemasSinAsignar.js'
 
-/** Escena editable: siempre gana la del editor (extras), nunca la stale del target. */
+/** ¿La escena tiene dibujo/sólidos/cálculos? */
+export function escenaTieneContenido(scene) {
+  if (!scene || typeof scene !== 'object') return false
+  const nO = Array.isArray(scene.objects) ? scene.objects.length : 0
+  const nS = Array.isArray(scene.solids3d) ? scene.solids3d.length : 0
+  const nSold = Array.isArray(scene.solids) ? scene.solids.length : 0
+  const nC = Array.isArray(scene.volumeCalcs) ? scene.volumeCalcs.length : 0
+  const nD = Array.isArray(scene.despieceSchedules) ? scene.despieceSchedules.length : 0
+  return (nO + nS + nSold + nC + nD) > 0
+}
+
+/**
+ * Escena editable: gana la del editor si trae contenido.
+ * Nunca pisa una escena previa con contenido por una vacía (C-OUT-18 / no pérdida).
+ */
 export function resolverEscenaGuardado(extras, sceneFallback = null) {
-  return extras?.scene || extras?.esquema_scene || sceneFallback || null
+  const fromEditor = extras?.scene || extras?.esquema_scene || null
+  if (escenaTieneContenido(fromEditor)) return fromEditor
+  if (escenaTieneContenido(sceneFallback)) return sceneFallback
+  return fromEditor || sceneFallback || null
 }
 
 /**
