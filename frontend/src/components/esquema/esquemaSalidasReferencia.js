@@ -20,7 +20,8 @@ import { cotaToWorldZ } from './esquema3dViews.js'
 import {
   extrudeClosedEntity,
   sliceSolidByViewLine,
-  solidKnifeCutDrawStats,
+  solidGeomVolumeM3,
+  subtractSolids,
 } from './esquema3dSolids.js'
 
 const __esquemaDir = dirname(fileURLToPath(import.meta.url))
@@ -169,14 +170,27 @@ export const ESQUEMA_SALIDAS_REFERENCIAS = Object.freeze([
   },
   {
     id: 'esquema-corte-cara-limpia',
-    label: 'Sólido cortado → cara de corte limpia sin abanico (C-3D-09)',
+    label: 'Corte esquina ≡ Sustraer triángulo (C-3D-09)',
     requires: {
       header: true,
       iso: true,
       exportView: 'iso-ne',
       hasSolids: true,
       cleanCutFace: true,
+      cutMatchesSubtract: true,
       knifeCutPngFixture: 'fixtures/esquema-corte-cara-limpia.png',
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+    },
+  },
+  {
+    id: 'esquema-corte-u-oblicua',
+    label: 'U oblicua cortada sin deformar (C-3D-09)',
+    requires: {
+      header: true,
+      iso: true,
+      exportView: 'iso-ne',
+      hasSolids: true,
+      cleanCutFace: true,
       minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
     },
   },
@@ -429,14 +443,13 @@ export function verifySalidaAgainstReference(meta, refId) {
   }
   if (req.cleanCutFace) {
     if (m.cleanCutFace !== true) {
-      errors.push('La cara de corte debe ser limpia (sin abanico ni líneas internas)')
-    }
-    if (m.hasKnifeDraw === false) {
-      errors.push('El sólido cortado debe dibujarse con cutDraw/loftDraw tipo cuchillo')
+      errors.push('La cara de corte debe ser limpia (sin cutDraw/knifeCut ni deformación)')
     }
   }
+  if (req.cutMatchesSubtract && m.cutMatchesSubtract !== true) {
+    errors.push('El resultado de Cortar debe coincidir con Sustraer la región opuesta')
+  }
   if (req.knifeCutPngFixture) {
-    // La existencia del PNG la comprueban las pruebas (Node); aquí basta la meta.
     if (m.knifeCutPngOk === false) {
       errors.push(`Falta o es inválida la fixture PNG: ${req.knifeCutPngFixture}`)
     }
@@ -641,7 +654,7 @@ export function runApprovedSalidasVerification(opts = {}) {
     width: planCoords.header?.width || 1600,
   }, 'tabla-coordenadas'))
 
-  // 9) Corte tipo cuchillo · cara limpia (C-3D-09 / fixture PNG)
+  // 9) Corte esquina ≡ Sustraer (C-3D-09 / fixture PNG)
   const mw = (v) => metersToWorld(v)
   const wallCut = extrudeClosedEntity(
     { type: 'rect', id: 'muro-cut', x1: 0, y1: 0, x2: mw(6), y2: mw(0.25) },
@@ -654,7 +667,36 @@ export function runApprovedSalidasVerification(opts = {}) {
     'front',
   )
   const cutSolids = sliced.ok ? sliced.solids : []
-  const cutStats = cutSolids.map((s) => solidKnifeCutDrawStats(s))
+  const isCleanPiece = (s) => !!(s?.cells?.length) && !s.cutDraw && !s.loftDraw?.knifeCut
+  let cutMatchesSubtract = false
+  if (cutSolids.length === 2) {
+    const tri = {
+      type: 'polilinea',
+      closed: true,
+      id: 'tri-ref',
+      points: [
+        { x: 0, y: cotaToWorldZ(2, 0) },
+        { x: 0, y: cotaToWorldZ(3, 0) },
+        { x: mw(1.5), y: cotaToWorldZ(3, 0) },
+      ],
+    }
+    const wedge = extrudeClosedEntity(tri, {
+      viewId: 'front',
+      lengthM: 0.5,
+      faceDepthWorld: -mw(0.1),
+    })
+    const vs = cutSolids.map((s) => s.volumeM3).sort((a, b) => a - b)
+    const volsOk = Math.abs(vs[0] - 0.1875) < 1e-6 && Math.abs(vs[1] - 4.3125) < 1e-6
+    let geomOk = false
+    if (wedge.ok) {
+      const sub = subtractSolids(wallCut, [wedge.solid])
+      if (sub.ok) {
+        const mainCut = [...cutSolids].sort((a, b) => b.volumeM3 - a.volumeM3)[0]
+        geomOk = Math.abs(solidGeomVolumeM3(sub.solid) - solidGeomVolumeM3(mainCut)) < 1e-4
+      }
+    }
+    cutMatchesSubtract = volsOk && geomOk && cutSolids.every(isCleanPiece)
+  }
   const planCut = planEsquemaExportSalida({
     title: 'Muro cortado — cara limpia',
     solids3d: cutSolids.length ? cutSolids : solidFixture,
@@ -671,12 +713,53 @@ export function runApprovedSalidasVerification(opts = {}) {
     hasHeader: true,
     hasIso: true,
     hasSolids: true,
-    cleanCutFace: cutStats.length > 0 && cutStats.every((s) => s.cleanCutFace),
-    hasKnifeDraw: cutStats.length > 0 && cutStats.every((s) => s.hasKnifeDraw),
+    cleanCutFace: cutSolids.length > 0 && cutSolids.every(isCleanPiece),
+    cutMatchesSubtract,
     knifeCutPngOk,
     cellFontPx: Math.max(1, (planCut.header?.width || 1600) / 55),
     width: planCut.header?.width || 1600,
   }, 'esquema-corte-cara-limpia'))
+
+  // 10) U oblicua cortada (sin deformar)
+  const uPoly = {
+    type: 'polilinea',
+    id: 'u-ref',
+    closed: true,
+    points: [
+      { x: mw(0), y: mw(0) },
+      { x: mw(4), y: mw(0) },
+      { x: mw(4.5), y: mw(0.8) },
+      { x: mw(3.5), y: mw(1.0) },
+      { x: mw(3.2), y: mw(0.3) },
+      { x: mw(0.8), y: mw(0.3) },
+      { x: mw(0.5), y: mw(1.0) },
+      { x: mw(-0.5), y: mw(0.8) },
+    ],
+  }
+  const uSolid = extrudeClosedEntity(uPoly, {
+    viewId: 'top', cotaSuperior: 3, cotaInferior: 0, color: '#0f766e',
+  }).solid
+  const uCut = sliceSolidByViewLine(
+    uSolid,
+    { x: mw(-0.5), y: cotaToWorldZ(2, 0) },
+    { x: mw(0.5), y: cotaToWorldZ(3, 0) },
+    'front',
+  )
+  const uPieces = uCut.ok ? uCut.solids : []
+  const planU = planEsquemaExportSalida({
+    title: 'U oblicua cortada',
+    solids3d: uPieces.length ? uPieces : solidFixture,
+    calcSnapshots: [snap],
+  })
+  results.push(verifySalidaAgainstReference({
+    ...planU,
+    hasHeader: true,
+    hasIso: true,
+    hasSolids: true,
+    cleanCutFace: uPieces.length > 0 && uPieces.every(isCleanPiece),
+    cellFontPx: Math.max(1, (planU.header?.width || 1600) / 55),
+    width: planU.header?.width || 1600,
+  }, 'esquema-corte-u-oblicua'))
 
   const failed = results.filter((r) => !r.ok)
   return {
