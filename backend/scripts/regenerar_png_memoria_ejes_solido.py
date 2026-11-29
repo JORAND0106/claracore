@@ -1,3 +1,4 @@
+# regen: cuadro-ancho + fórmulas completas / 2→3 dec
 #!/usr/bin/env python3
 """
 Regenera PNG de memoria con medidas en ejes propios del sólido (C-OUT-03).
