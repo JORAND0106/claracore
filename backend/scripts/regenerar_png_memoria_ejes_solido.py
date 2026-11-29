@@ -212,7 +212,114 @@ def find_scene_235(sb) -> Tuple[dict, dict]:
                 return meta, scene
             print("match 235 sin scene en historial", g.get("esquema_id"), g.get("numero"), "keys", list(g.keys())[:12])
 
+    # 3) Blob privado .scene.json / logs valor_anterior
+    scene_blob = _try_scene_from_blobs(ESQUEMA_235_ID, GRAFICO_235)
+    if scene_blob:
+        return {
+            "esquema_id": ESQUEMA_235_ID,
+            "numero": GRAFICO_235,
+            "nombre": "Cabezal de Descole",
+            "contrato_id": 3,
+            "_rescateFuente": "blob_scene",
+        }, scene_blob
+
+    scene_log = _try_scene_from_logs(sb, ESQUEMA_235_ID)
+    if scene_log:
+        return {
+            "esquema_id": ESQUEMA_235_ID,
+            "numero": GRAFICO_235,
+            "nombre": "Cabezal de Descole",
+            "contrato_id": 3,
+            "_rescateFuente": "log_campos_modificados",
+        }, scene_log
+
     raise SystemExit("Escena Esquema #235 no encontrada")
+
+
+def _try_scene_from_blobs(esquema_id: str, numero: int) -> Optional[dict]:
+    try:
+        from azure.storage.blob import BlobServiceClient
+
+        cs = (os.getenv("AZURE_STORAGE_CONNECTION_STRING") or "").strip()
+        if not cs:
+            return None
+        priv = (os.getenv("AZURE_STORAGE_CONTAINER_PRIVADO") or "claracore-privado").strip()
+        bsc = BlobServiceClient.from_connection_string(cs)
+        container = bsc.get_container_client(priv)
+        prefixes = [
+            f"esquemas/3/",
+            f"esquemas/3/sicoe-obra/",
+            f"esquemas/3/sicoe/",
+        ]
+        needles = (str(esquema_id), f"grafico_{numero}", str(numero), "235")
+        for pref in prefixes:
+            for blob in container.list_blobs(name_starts_with=pref):
+                name = blob.name or ""
+                low = name.lower()
+                if not any(n.lower() in low for n in needles):
+                    continue
+                if not (low.endswith(".scene.json") or "scene" in low.split("/")[-1] or low.endswith(".json")):
+                    continue
+                try:
+                    data = container.get_blob_client(name).download_blob().readall()
+                    j = json.loads(data.decode("utf-8"))
+                    if isinstance(j, dict) and (j.get("solids3d") or j.get("volumeCalcs") or j.get("objects")):
+                        print("scene from blob", name)
+                        return j.get("scene") if isinstance(j.get("scene"), dict) else j
+                except Exception as e:
+                    print("blob read", name, e)
+    except Exception as e:
+        print("blob scene search:", e)
+    return None
+
+
+def _try_scene_from_logs(sb, esquema_id: str) -> Optional[dict]:
+    try:
+        rows = (
+            sb.table("log_campos_modificados")
+            .select("id,valor_anterior,valor_nuevo,detalle,created_at")
+            .eq("contrato_id", 3)
+            .order("id", desc=True)
+            .limit(200)
+            .execute()
+            .data
+            or []
+        )
+    except Exception as e:
+        print("logs lookup:", e)
+        return None
+    for row in rows:
+        for key in ("valor_anterior", "valor_nuevo", "detalle"):
+            raw = row.get(key)
+            if not raw:
+                continue
+            text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+            if str(esquema_id) not in text and "Cabezal de Descole" not in text and '"numero": 235' not in text and '"numero":235' not in text:
+                continue
+            try:
+                j = json.loads(text) if isinstance(raw, str) else raw
+            except Exception:
+                continue
+            # Puede ser lista de historial o un dict con scene
+            cands = j if isinstance(j, list) else [j]
+            for item in cands:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("esquema_id") and str(item.get("esquema_id")) != str(esquema_id):
+                    if item.get("numero") not in (235, "235"):
+                        continue
+                scene = _scene_from_entry(item)
+                if scene:
+                    print("scene from log", row.get("id"))
+                    return scene
+                # historial anidado
+                for g in _parse_hist(item.get("graficos_historial") or item.get("historial")):
+                    if _is_235(g):
+                        sc = _scene_from_entry(g)
+                        if sc:
+                            print("scene from log historial", row.get("id"))
+                            return sc
+    return None
 
 
 def find_scene_preliminares(sb) -> Optional[Tuple[dict, dict]]:
