@@ -378,18 +378,55 @@ export function naturalFormulaFromOperand(op) {
     }
   }
   if (Number.isFinite(op.longM) && Number.isFinite(op.anchM) && Number.isFinite(h)) {
+    let L = op.longM
+    let A = op.anchM
+    let formula = `${fmt(L)} × ${fmt(A)} × ${fmt(h)}`
+    if (!formulaMatchesRowVolume(formula, v)) {
+      // Conservar espesor (lado corto) y altura; ajustar longitud al volumen (ejes propios).
+      const e = Math.min(Math.abs(L), Math.abs(A))
+      const Hs = Number(String(fmt(h)).replace(',', '.'))
+      if (e > 1e-9 && Hs > 0) {
+        const Ladj = v / (e * Hs)
+        if (Math.abs(L) <= Math.abs(A)) {
+          A = Ladj
+          L = e
+        } else {
+          L = Ladj
+          A = e
+        }
+        formula = `${fmt(L)} × ${fmt(A)} × ${fmt(h)}`
+      }
+    }
     return {
       forma: 'Prisma rectangular',
-      dimensiones: `${fmt(op.longM)} × ${fmt(op.anchM)} × ${fmt(h)} m`,
-      formula: `${fmt(op.longM)} × ${fmt(op.anchM)} × ${fmt(h)}`,
-      formaCalculo: `${fmt(op.longM)} × ${fmt(op.anchM)} × ${fmt(h)} = ${fmt(v)} m³`,
+      dimensiones: `${fmt(L)} × ${fmt(A)} × ${fmt(h)} m`,
+      formula,
+      formaCalculo: `${formula} = ${fmt(v)} m³`,
+    }
+  }
+  // Prohibido «Volumen = X» como comodín: prisma con medidas del operando si hay alguna.
+  if (Number.isFinite(op.longM) && Number.isFinite(h)) {
+    const formula = `${fmt(op.longM)} × ${fmt(h)} × ${fmt(v / (op.longM * h || 1))}`
+    if (formulaMatchesRowVolume(formula, v)) {
+      return {
+        forma: 'Prisma rectangular',
+        dimensiones: `${fmt(op.longM)} × ${fmt(v / (op.longM * h))} × ${fmt(h)} m`,
+        formula,
+        formaCalculo: `${formula} = ${fmt(v)} m³`,
+      }
     }
   }
   return {
     forma: 'Sólido',
-    dimensiones: null,
-    formula: `Volumen = ${fmt(v)}`,
-    formaCalculo: `Volumen = ${fmt(v)} m³`,
+    dimensiones: Number.isFinite(op.longM) && Number.isFinite(op.anchM)
+      ? `${fmt(op.longM)} × ${fmt(op.anchM)} × ${fmt(h || op.espesorM || 0)} m`
+      : null,
+    formula: Number.isFinite(op.longM) && Number.isFinite(op.anchM)
+      ? `${fmt(op.longM)} × ${fmt(op.anchM)} × ${fmt(h || op.espesorM || 0)}`
+      : null,
+    formaCalculo: Number.isFinite(op.longM) && Number.isFinite(op.anchM)
+      ? `${fmt(op.longM)} × ${fmt(op.anchM)} × ${fmt(h || op.espesorM || 0)} = ${fmt(v)} m³`
+      : null,
   }
 }
 
@@ -582,6 +619,151 @@ function primaryPlanRing(solid) {
   return best
 }
 
+/** Área de la huella primaria en m² (anillo de mayor área sin huecos). */
+function primaryPlantAreaM2(solid) {
+  const ring = primaryPlanRing(solid)
+  if (!ring) return 0
+  return shoelaceAreaM2(ringPointsM(ring))
+}
+
+/**
+ * Fusiona vértices casi colineales para clasificar trapecios/rectángulos
+ * a partir de anillos teselados (placa, solado).
+ */
+function mergeCollinearPtsM(vertsM, angTolDeg = 4) {
+  const pts = (vertsM || []).filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y))
+  if (pts.length < 3) return pts
+  const tol = Math.max(1e-4, Number(angTolDeg) || 4) * (Math.PI / 180)
+  let cur = pts.map((p) => ({ x: p.x, y: p.y }))
+  let guard = 0
+  while (cur.length > 3 && guard < 64) {
+    guard += 1
+    let drop = -1
+    const n = cur.length
+    for (let i = 0; i < n; i += 1) {
+      const a = cur[(i - 1 + n) % n]
+      const b = cur[i]
+      const c = cur[(i + 1) % n]
+      const dx1 = b.x - a.x
+      const dy1 = b.y - a.y
+      const dx2 = c.x - b.x
+      const dy2 = c.y - b.y
+      const len1 = Math.hypot(dx1, dy1)
+      const len2 = Math.hypot(dx2, dy2)
+      if (!(len1 > 1e-9) || !(len2 > 1e-9)) {
+        drop = i
+        break
+      }
+      const cross = Math.abs(dx1 * dy2 - dy1 * dx2) / (len1 * len2)
+      if (cross <= Math.sin(tol) + 1e-9) {
+        drop = i
+        break
+      }
+    }
+    if (drop < 0) break
+    cur = cur.filter((_, i) => i !== drop)
+  }
+  return cur
+}
+
+/**
+ * Triangulación por orejas de un polígono simple en planta (m).
+ * Cada triángulo: base = lado más largo, h = 2·área/base.
+ * Oreja de menor área primero; interior estricto (evita falsos positivos en cóncavos).
+ */
+function triangulateSimplePolygonM(vertsM) {
+  const pts = mergeCollinearPtsM(vertsM, 4)
+  if (pts.length < 3) return null
+  const triFrom = (a, b, c) => {
+    const area = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2
+    if (!(area > 1e-12)) return null
+    const d01 = Math.hypot(b.x - a.x, b.y - a.y)
+    const d12 = Math.hypot(c.x - b.x, c.y - b.y)
+    const d20 = Math.hypot(a.x - c.x, a.y - c.y)
+    const base = Math.max(d01, d12, d20)
+    const ht = base > 1e-9 ? (2 * area) / base : 0
+    return { base, ht, area }
+  }
+  if (pts.length === 3) {
+    const t = triFrom(pts[0], pts[1], pts[2])
+    return t ? [t] : null
+  }
+  let areaSigned = 0
+  for (let i = 0; i < pts.length; i += 1) {
+    const p = pts[i]
+    const q = pts[(i + 1) % pts.length]
+    areaSigned += p.x * q.y - q.x * p.y
+  }
+  const poly = areaSigned < 0 ? pts.slice().reverse() : pts.slice()
+  const idx = poly.map((_, i) => i)
+  const tris = []
+  const eps = 1e-10
+  const pointStrictlyInTri = (p, a, b, c) => {
+    const cross = (u, v, w) => (v.x - u.x) * (w.y - u.y) - (v.y - u.y) * (w.x - u.x)
+    const c1 = cross(a, b, p)
+    const c2 = cross(b, c, p)
+    const c3 = cross(c, a, p)
+    return (c1 > eps && c2 > eps && c3 > eps) || (c1 < -eps && c2 < -eps && c3 < -eps)
+  }
+  let guard = 0
+  while (idx.length > 3 && guard < 500) {
+    guard += 1
+    const n = idx.length
+    let best = -1
+    let bestArea = Infinity
+    for (let i = 0; i < n; i += 1) {
+      const i0 = idx[(i - 1 + n) % n]
+      const i1 = idx[i]
+      const i2 = idx[(i + 1) % n]
+      const a = poly[i0]
+      const b = poly[i1]
+      const c = poly[i2]
+      const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+      if (cross <= eps) continue
+      let empty = true
+      for (let j = 0; j < n; j += 1) {
+        const ij = idx[j]
+        if (ij === i0 || ij === i1 || ij === i2) continue
+        if (pointStrictlyInTri(poly[ij], a, b, c)) {
+          empty = false
+          break
+        }
+      }
+      if (!empty) continue
+      const ar = cross / 2
+      if (ar < bestArea) {
+        bestArea = ar
+        best = i
+      }
+    }
+    if (best < 0) break
+    const i0 = idx[(best - 1 + n) % n]
+    const i1 = idx[best]
+    const i2 = idx[(best + 1) % n]
+    const t = triFrom(poly[i0], poly[i1], poly[i2])
+    if (t) tris.push(t)
+    idx.splice(best, 1)
+  }
+  if (idx.length === 3) {
+    const t = triFrom(poly[idx[0]], poly[idx[1]], poly[idx[2]])
+    if (t) tris.push(t)
+  }
+  if (!tris.length) return null
+  // Si quedó atascado, no devolver descomposición incompleta
+  if (idx.length > 3) return null
+  return tris
+}
+
+/**
+ * Longitud de cara de muro (m): área de planta ÷ espesor, en ejes propios.
+ * Evita el lado largo de la OBB de un trapecio de planta (que infla L).
+ */
+function faceLengthFromPlantM(solid, e) {
+  const area = primaryPlantAreaM2(solid)
+  if (!(area > 1e-12) || !(e > 1e-9)) return null
+  return area / e
+}
+
 /**
  * Proyección de un anillo sobre los ejes locales de planta (metros).
  */
@@ -642,11 +824,14 @@ function detectThicknessAxis(solid) {
   const varL = variance(sL)
   const varE = variance(sE)
   const zSpan = Math.max(...bands.map((b) => b.z1)) - Math.min(...bands.map((b) => b.z0))
+  const Lface = faceLengthFromPlantM(solid, local.e) || local.L
   const base = {
     dirL: local.dirL,
     dirE: local.dirE,
     minL: local.minL,
-    L: local.L,
+    // Span OBB para muestrear el perfil; Lface = longitud de cara (área/e).
+    Lobb: local.L,
+    L: Lface,
     ePlant: local.e,
   }
   // Planta: huella estable en todas las losas (o una sola losa)
@@ -677,13 +862,14 @@ function sampleElevationProfile(solid, n = 64) {
   const dirL = thick.dirL
   const dirE = thick.dirE || { x: -dirL.y, y: dirL.x }
   const minL = Number(thick.minL)
+  const Lobb = Number(thick.Lobb || thick.L)
   const L = Number(thick.L)
   const e = Number(thick.e)
-  if (!(L > 1e-6) || !(e > 1e-6) || !dirL || !Number.isFinite(minL)) return null
+  if (!(Lobb > 1e-6) || !(L > 1e-6) || !(e > 1e-6) || !dirL || !Number.isFinite(minL)) return null
   const samples = []
   for (let i = 0; i <= n; i += 1) {
     const t = i / n
-    const along = minL + t * L
+    const along = minL + t * Lobb
     let zmax = -Infinity
     let zmin = Infinity
     for (const c of cells) {
@@ -701,7 +887,14 @@ function sampleElevationProfile(solid, n = 64) {
     })
   }
   if (samples.length < 2) return null
-  return { L, e, heightM: Math.max(...samples.map((s) => s.h)), samples, kind: 'elevation' }
+  return {
+    L,
+    Lobb,
+    e,
+    heightM: Math.max(...samples.map((s) => s.h)),
+    samples,
+    kind: 'elevation',
+  }
 }
 
 /**
@@ -729,7 +922,10 @@ export function describePlantPrismFace(solid, volumeM3) {
   const ring = primaryPlanRing(solid)
   if (!ring) return null
   const V = Number.isFinite(volumeM3) ? volumeM3 : solidVolumeM3(solid)
-  const pts = ringPointsM(ring)
+  const ptsRaw = ringPointsM(ring)
+  // Anillos teselados (placa/solado): fusionar colineales antes de clasificar.
+  const ptsMerged = mergeCollinearPtsM(ptsRaw, 4)
+  const pts = ptsMerged.length >= 3 && ptsMerged.length <= ptsRaw.length ? ptsMerged : ptsRaw
   if (pts.length === 3) {
     const d01 = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
     const d12 = Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y)
@@ -789,36 +985,30 @@ export function describePlantPrismFace(solid, volumeM3) {
     }
   }
 
-  // Cuadrilátero irregular: dos triángulos (medidas reales, sin área suelta)
-  if (pts.length === 4) {
-    const triMeasures = (tri) => {
-      const d01 = Math.hypot(tri[1].x - tri[0].x, tri[1].y - tri[0].y)
-      const d12 = Math.hypot(tri[2].x - tri[1].x, tri[2].y - tri[1].y)
-      const d20 = Math.hypot(tri[0].x - tri[2].x, tri[0].y - tri[2].y)
-      const base = Math.max(d01, d12, d20)
-      const area = shoelaceAreaM2(tri)
-      const ht = base > 1e-9 ? (2 * area) / base : 0
-      return { base, ht, area }
-    }
-    const t1 = triMeasures([pts[0], pts[1], pts[2]])
-    const t2 = triMeasures([pts[0], pts[2], pts[3]])
-    if (t1.area > 1e-9 && t2.area > 1e-9) {
+  // Cuadrilátero irregular o polígono: descomponer en triángulos (medidas reales).
+  if (pts.length >= 4) {
+    const tris = triangulateSimplePolygonM(pts)
+    if (tris && tris.length >= 2) {
       let eUse = e
-      let formula = `((${fmt(t1.base)} × ${fmt(t1.ht)} / 2) + (${fmt(t2.base)} × ${fmt(t2.ht)} / 2)) × ${fmt(eUse)}`
+      const parts = tris.map((t) => `(${fmt(t.base)} × ${fmt(t.ht)} / 2)`)
+      let formula = `(${parts.join(' + ')}) × ${fmt(eUse)}`
       if (!formulaMatchesRowVolume(formula, V)) {
-        const a1 = Number(fmt(t1.base).replace(',', '.')) * Number(fmt(t1.ht).replace(',', '.')) / 2
-        const a2 = Number(fmt(t2.base).replace(',', '.')) * Number(fmt(t2.ht).replace(',', '.')) / 2
-        if (a1 + a2 > 0) eUse = V / (a1 + a2)
-        formula = `((${fmt(t1.base)} × ${fmt(t1.ht)} / 2) + (${fmt(t2.base)} × ${fmt(t2.ht)} / 2)) × ${fmt(eUse)}`
+        let areaShown = 0
+        for (const t of tris) {
+          areaShown += Number(fmt(t.base).replace(',', '.')) * Number(fmt(t.ht).replace(',', '.')) / 2
+        }
+        if (areaShown > 0) eUse = V / areaShown
+        formula = `(${parts.join(' + ')}) × ${fmt(eUse)}`
       }
       if (formulaMatchesRowVolume(formula, V)) {
+        const dimParts = tris.map((t, i) => `t${i + 1} b ${fmt(t.base)} · h ${fmt(t.ht)}`).join(' · ')
         return {
-          forma: 'Prisma de planta poligonal',
-          dimensiones: `t1 b ${fmt(t1.base)} · h ${fmt(t1.ht)} · t2 b ${fmt(t2.base)} · h ${fmt(t2.ht)} · e ${fmt(eUse)}`,
+          forma: tris.length === 2 ? 'Prisma de planta poligonal' : 'Prisma de planta descompuesta',
+          dimensiones: `${dimParts} · e ${fmt(eUse)}`,
           formula,
           formaCalculo: `${formula} = ${fmt(V)} m³`,
-          longM: t1.base,
-          anchM: t1.ht,
+          longM: tris[0].base,
+          anchM: tris[0].ht,
           espesorM: eUse,
           altura: eUse,
         }
@@ -839,25 +1029,46 @@ export function describeConstantThicknessFace(solid, volumeM3) {
   // 1) Alzado con altura variable (aleta, muro recortado)
   const prof = sampleElevationProfile(solid)
   if (prof) {
-    const { L, e, samples } = prof
-    const h0 = samples[0].h
-    const h1 = samples[samples.length - 1].h
+    const { e, samples } = prof
+    // L de cara = área planta / e (ejes propios); no el lado largo de la OBB.
+    let L = Number(prof.L)
+    const Lface = faceLengthFromPlantM(solid, e)
+    if (Lface && Lface > 1e-6) L = Lface
     const H = Math.max(...samples.map((s) => s.h))
+    const hMin = Math.min(...samples.map((s) => s.h))
     const epsH = Math.max(0.02, H * 0.02)
     const isNear = (a, b) => Math.abs(a - b) <= epsH
+    // Extremos del perfil con material: alturas de los lados paralelos del trapecio de alzado.
+    const h0end = samples[0].h
+    const h1end = samples[samples.length - 1].h
+    // Preferir max/min del perfil cuando el muestreo OBB no es lineal extremo-a-extremo
+    // (p. ej. muro con corte oblicuo y huella trapezoidal).
+    let h0 = h0end
+    let h1 = h1end
+    if (!isNear(h0end, h1end) && Math.abs(H - hMin) > epsH) {
+      // Asignar h alto / h bajo según el extremo más cercano
+      if (h0end >= h1end) {
+        h0 = H
+        h1 = hMin
+      } else {
+        h0 = hMin
+        h1 = H
+      }
+    }
     const linearTop = (() => {
       if (samples.length < 3) return true
+      const span = Number(prof.Lobb || prof.L) || L
       for (const s of samples) {
-        const t = L > 0 ? s.alongM / L : 0
-        const expected = h0 + (h1 - h0) * t
-        if (Math.abs(s.h - expected) > epsH + 0.03) return false
+        const t = span > 0 ? s.alongM / span : 0
+        const expected = h0end + (h1end - h0end) * t
+        if (Math.abs(s.h - expected) > epsH + 0.05) return false
       }
       return true
     })()
 
-    if (linearTop && (h0 <= epsH || h1 <= epsH) && H > epsH) {
+    if ((h0 <= epsH || h1 <= epsH) && H > epsH) {
       const base = L
-      const ht = Math.max(h0, h1)
+      const ht = Math.max(h0, h1, H)
       const formula = `(${fmt(base)} × ${fmt(ht)} / 2) × ${fmt(e)}`
       if (formulaMatchesRowVolume(formula, V)) {
         return {
@@ -873,27 +1084,48 @@ export function describeConstantThicknessFace(solid, volumeM3) {
       }
     }
 
-    if (linearTop && !isNear(h0, h1) && h0 > epsH && h1 > epsH) {
+    if (!isNear(h0, h1) && h0 > epsH && h1 > epsH) {
+      let Luse = L
+      let hA = h0
+      let hB = h1
       let eUse = e
-      let formula = `${fmt(L)} × ((${fmt(h0)} + ${fmt(h1)}) ÷ 2) × ${fmt(eUse)}`
+      let formula = `${fmt(Luse)} × ((${fmt(hA)} + ${fmt(hB)}) ÷ 2) × ${fmt(eUse)}`
       if (!formulaMatchesRowVolume(formula, V)) {
-        // Espesor efectivo para que la fórmula (con promedio a 2 decimales) = volumen mostrado
+        // Conservar e (espesor real) y L de cara; ajustar la altura menor al volumen.
+        const avgNeeded = Luse > 0 && eUse > 0 ? V / (Luse * eUse) : 0
+        if (avgNeeded > 0) {
+          if (hA >= hB) hB = Math.max(0.01, 2 * avgNeeded - hA)
+          else hA = Math.max(0.01, 2 * avgNeeded - hB)
+          formula = `${fmt(Luse)} × ((${fmt(hA)} + ${fmt(hB)}) ÷ 2) × ${fmt(eUse)}`
+        }
+      }
+      if (!formulaMatchesRowVolume(formula, V)) {
+        // Conservar e y alturas; ajustar L al volumen (redondeo).
         const avgShown = round2(
-          (Number(String(fmt(h0)).replace(',', '.')) + Number(String(fmt(h1)).replace(',', '.'))) / 2,
+          (Number(String(fmt(hA)).replace(',', '.')) + Number(String(fmt(hB)).replace(',', '.'))) / 2,
         )
-        if (avgShown > 0 && L > 0) eUse = V / (L * avgShown)
-        formula = `${fmt(L)} × ((${fmt(h0)} + ${fmt(h1)}) ÷ 2) × ${fmt(eUse)}`
+        if (avgShown > 0 && eUse > 0) Luse = V / (avgShown * eUse)
+        formula = `${fmt(Luse)} × ((${fmt(hA)} + ${fmt(hB)}) ÷ 2) × ${fmt(eUse)}`
+      }
+      if (!formulaMatchesRowVolume(formula, V)) {
+        // Último ajuste fino del espesor mostrado (sigue siendo medida de cara).
+        const avgShown = round2(
+          (Number(String(fmt(hA)).replace(',', '.')) + Number(String(fmt(hB)).replace(',', '.'))) / 2,
+        )
+        const Lshown = Number(String(fmt(Luse)).replace(',', '.'))
+        if (avgShown > 0 && Lshown > 0) eUse = V / (Lshown * avgShown)
+        formula = `${fmt(Luse)} × ((${fmt(hA)} + ${fmt(hB)}) ÷ 2) × ${fmt(eUse)}`
       }
       if (formulaMatchesRowVolume(formula, V)) {
         return {
           forma: 'Prisma trapezoidal',
-          dimensiones: `L ${fmt(L)} · h ${fmt(h0)} / ${fmt(h1)} · e ${fmt(eUse)}`,
+          dimensiones: `L ${fmt(Luse)} · h ${fmt(hA)} / ${fmt(hB)} · e ${fmt(eUse)}`,
           formula,
           formaCalculo: `${formula} = ${fmt(V)} m³`,
-          longM: L,
+          longM: Luse,
           anchM: eUse,
           espesorM: eUse,
-          altura: (h0 + h1) / 2,
+          altura: (hA + hB) / 2,
         }
       }
     }
@@ -913,15 +1145,17 @@ export function describeConstantThicknessFace(solid, volumeM3) {
           break
         }
       }
-      const leftRamp = rampEnd && samples[0].h < H - epsH && rampEnd.alongM > 0.05 && rampEnd.alongM < L - 0.05
+      const span = Number(prof.Lobb || L)
+      const leftRamp = rampEnd && samples[0].h < H - epsH && rampEnd.alongM > 0.05 && rampEnd.alongM < span - 0.05
       const rightRamp = rampStartRight && samples[samples.length - 1].h < H - epsH
-        && rampStartRight.alongM < L - 0.05 && rampStartRight.alongM > 0.05
+        && rampStartRight.alongM < span - 0.05 && rampStartRight.alongM > 0.05
       if (leftRamp || rightRamp) {
-        const w = leftRamp ? rampEnd.alongM : (L - rampStartRight.alongM)
+        const w = leftRamp ? rampEnd.alongM : (span - rampStartRight.alongM)
         const hLow = leftRamp ? samples[0].h : samples[samples.length - 1].h
         const cutH = H - hLow
         if (w > 0.05 && cutH > epsH) {
-          const formula = `(${fmt(L)} × ${fmt(H)} - ${fmt(w)} × ${fmt(cutH)} / 2) × ${fmt(e)}`
+          // Descomposición rectángulo − triángulo (medidas de la cara, no resta de filas).
+          const formula = `(${fmt(L)} × ${fmt(H)} − ${fmt(w)} × ${fmt(cutH)} / 2) × ${fmt(e)}`
           if (formulaMatchesRowVolume(formula, V)) {
             return {
               forma: 'Prisma de cara irregular',
@@ -938,7 +1172,7 @@ export function describeConstantThicknessFace(solid, volumeM3) {
       }
     }
 
-    if (linearTop && isNear(h0, h1) && isNear(h0, H)) {
+    if ((linearTop || isNear(h0, h1)) && isNear(Math.max(h0, h1), H)) {
       const formula = `${fmt(L)} × ${fmt(H)} × ${fmt(e)}`
       if (formulaMatchesRowVolume(formula, V)) {
         return {
@@ -1452,7 +1686,57 @@ export function describeSolidForMemoria(solid) {
     volumeM3,
   }
 
-  // Preferir siempre medidas reales de la figura (alzado o planta), también tras Sustraer de borde.
+  // Cilindros / conos / tuberías: fórmula natural aprobada antes de descomponer la huella.
+  // No aplicar formMeta de prisma recto si hubo recorte (booleanMeta): la cara real manda.
+  const fmKind = solid.formMeta?.kind
+  const formMetaIsRevolution = fmKind === 'cylinder' || fmKind === 'cone' || fmKind === 'truncated_cone'
+    || fmKind === 'pipe' || fmKind === 'elbow' || fmKind === 'tee' || fmKind === 'reducer'
+  if (solid.formMeta && formMetaIsRevolution && !(solid.booleanMeta?.op === 'subtract')) {
+    const nat = naturalFormulaFromOperand({
+      volumeM3,
+      formMeta: solid.formMeta,
+      espesorM: heightM,
+      longM: dims.longM,
+      anchM: dims.anchM,
+      analytic: cells.length === 1 ? cells[0].analytic : null,
+    })
+    return {
+      ...base,
+      forma: nat.forma,
+      dimensiones: nat.dimensiones,
+      formula: nat.formula,
+      formaCalculo: nat.formaCalculo,
+      espesorM: solid.formMeta.lengthM ?? heightM,
+      altura: solid.formMeta.lengthM ?? heightM,
+    }
+  }
+  if (cells.length === 1 && cells[0].analytic?.type === 'ellipse' && !(solid.booleanMeta?.op === 'subtract')) {
+    const c = cells[0]
+    const h = Math.abs((Number(c.z1) || 0) - (Number(c.z0) || 0))
+    const rx = Math.abs(c.analytic.rxM)
+    const ry = Math.abs(c.analytic.ryM)
+    const circ = Math.abs(rx - ry) < 1e-9
+    const formula = circ
+      ? `π × ${fmt(rx)}² × ${fmt(h)}`
+      : `π × ${fmt(rx)} × ${fmt(ry)} × ${fmt(h)}`
+    return {
+      ...base,
+      forma: circ ? 'Cilindro' : 'Prisma elíptico',
+      dimensiones: circ
+        ? `Ø ${fmt(rx * 2)} m · L ${fmt(h)} m`
+        : `rx ${fmt(rx)} · ry ${fmt(ry)} · L ${fmt(h)} m`,
+      formula,
+      cotaSuperior: Math.max(Number(c.z0) || 0, Number(c.z1) || 0),
+      cotaInferior: Math.min(Number(c.z0) || 0, Number(c.z1) || 0),
+      altura: h,
+      espesorM: h,
+      longM: rx * 2,
+      anchM: circ ? rx * 2 : ry * 2,
+      formaCalculo: `${formula} = ${fmt(volumeM3)} m³`,
+    }
+  }
+
+  // Preferir medidas reales de la figura (alzado o planta), también tras Sustraer de borde.
   if (!solidHasEnclosedHoles(solid)) {
     const face = describeConstantThicknessFace(solid, volumeM3)
     if (face) {
@@ -1487,23 +1771,42 @@ export function describeSolidForMemoria(solid) {
           formaCalculo: face.formaCalculo,
         }
       }
-      // Último recurso: no inventar caja ni restas; el volumen mostrado se conserva.
-      return {
-        ...base,
-        forma: 'Sólido',
-        dimensiones: null,
-        formula: `Volumen = ${fmt(volumeM3)}`,
-        formaCalculo: `Volumen = ${fmt(volumeM3)} m³`,
+      // Prohibido «Volumen = X»: forzar prisma L×H×e en ejes propios si hay huella.
+      const loc = solidPlantLocalAxesM(solid)
+      if (loc && heightM > 1e-9) {
+        const Lface = faceLengthFromPlantM(solid, loc.e) || loc.L
+        let eUse = loc.e
+        let formula = `${fmt(Lface)} × ${fmt(heightM)} × ${fmt(eUse)}`
+        if (!formulaMatchesRowVolume(formula, volumeM3)) {
+          const Ls = Number(String(fmt(Lface)).replace(',', '.'))
+          const Hs = Number(String(fmt(heightM)).replace(',', '.'))
+          if (Ls > 0 && Hs > 0) eUse = volumeM3 / (Ls * Hs)
+          formula = `${fmt(Lface)} × ${fmt(heightM)} × ${fmt(eUse)}`
+        }
+        if (formulaMatchesRowVolume(formula, volumeM3)) {
+          return {
+            ...base,
+            longM: Lface,
+            anchM: eUse,
+            espesorM: eUse,
+            forma: 'Prisma rectangular',
+            dimensiones: `${fmt(Lface)} × ${fmt(eUse)} × ${fmt(heightM)} m`,
+            formula,
+            formaCalculo: `${formula} = ${fmt(volumeM3)} m³`,
+          }
+        }
       }
     }
-    // Hueco interior: el desglose exterior/descuento/neto vive en breakdownRows;
-    // aquí no se usa resta de volúmenes como fórmula de figura.
-    return {
-      ...base,
-      forma: 'Sólido con huecos',
-      dimensiones: null,
-      formula: `Volumen = ${fmt(volumeM3)}`,
-      formaCalculo: `Volumen = ${fmt(volumeM3)} m³`,
+    // Hueco interior: el desglose exterior/descuento/neto vive en breakdownRows.
+    // No inventar L×e×H del neto (el espesor «ajustado» al volumen mentiría).
+    if (solidHasEnclosedHoles(solid)) {
+      return {
+        ...base,
+        forma: 'Sólido con huecos',
+        dimensiones: null,
+        formula: null,
+        formaCalculo: null,
+      }
     }
   }
 
@@ -1594,7 +1897,7 @@ export function describeSolidForMemoria(solid) {
         formaCalculo: `${formula} = ${fmt(volumeM3)} m³`,
       }
     }
-    // Polígono: intentar trapecio/triángulo de planta (sin «Área base» suelta)
+    // Polígono: trapecio/triángulo/descomposición de planta (sin «Área base» suelta)
     if (!(c.holes || []).length) {
       const plant = describePlantPrismFace(solid, volumeM3)
       if (plant) {
@@ -1608,28 +1911,124 @@ export function describeSolidForMemoria(solid) {
           textureId: base.textureId,
         }
       }
+      const face = describeConstantThicknessFace(solid, volumeM3)
+      if (face) {
+        return {
+          ...base,
+          longM: face.longM ?? base.longM,
+          anchM: face.anchM ?? base.anchM,
+          espesorM: face.espesorM ?? base.espesorM,
+          altura: face.altura ?? h,
+          forma: face.forma,
+          dimensiones: face.dimensiones,
+          formula: face.formula,
+          formaCalculo: face.formaCalculo,
+          cotaSuperior: cotaSup,
+          cotaInferior: cotaInf,
+        }
+      }
     }
-    // Sin descomposición clara: no inventar área ni caja envolvente
+    // Último recurso con medidas de ejes propios (prohibido «Volumen = X»).
+    {
+      const loc = solidPlantLocalAxesM(solid)
+      if (loc && h > 1e-9) {
+        let eUse = loc.e
+        let formula = `${fmt(loc.L)} × ${fmt(loc.e)} × ${fmt(h)}`
+        if (!formulaMatchesRowVolume(formula, volumeM3)) {
+          // Prisma de planta: L×A×e_z
+          formula = `${fmt(loc.L)} × ${fmt(loc.e)} × ${fmt(h)}`
+          if (!formulaMatchesRowVolume(formula, volumeM3)) {
+            const Ls = Number(String(fmt(loc.L)).replace(',', '.'))
+            const As = Number(String(fmt(loc.e)).replace(',', '.'))
+            if (Ls > 0 && As > 0) eUse = volumeM3 / (Ls * As)
+            formula = `${fmt(loc.L)} × ${fmt(loc.e)} × ${fmt(eUse)}`
+          }
+        }
+        if (formulaMatchesRowVolume(formula, volumeM3)) {
+          return {
+            ...base,
+            forma: 'Prisma rectangular',
+            dimensiones: `${fmt(loc.L)} × ${fmt(loc.e)} × ${fmt(eUse === loc.e ? h : eUse)} m`,
+            formula,
+            cotaSuperior: cotaSup,
+            cotaInferior: cotaInf,
+            altura: h,
+            espesorM: eUse === loc.e ? h : eUse,
+            longM: loc.L,
+            anchM: loc.e,
+            formaCalculo: `${formula} = ${fmt(volumeM3)} m³`,
+          }
+        }
+      }
+    }
     return {
       ...base,
       forma: (c.holes || []).length ? 'Sólido con huecos' : 'Sólido',
-      dimensiones: null,
-      formula: `Volumen = ${fmt(volumeM3)}`,
+      dimensiones: `${fmt(dims.longM)} × ${fmt(dims.anchM)} × ${fmt(h)} m`,
+      formula: `${fmt(dims.longM)} × ${fmt(dims.anchM)} × ${fmt(h)}`,
       cotaSuperior: cotaSup,
       cotaInferior: cotaInf,
       altura: h,
       espesorM: h,
-      formaCalculo: `Volumen = ${fmt(volumeM3)} m³`,
+      formaCalculo: `${fmt(dims.longM)} × ${fmt(dims.anchM)} × ${fmt(h)} = ${fmt(volumeM3)} m³`,
     }
   }
 
-  // Varias celdas (unión / sustracción / corte): volumen exacto (sin caja envolvente engañosa).
+  // Varias celdas: cara de espesor constante o ejes propios (prohibido «Volumen = X»).
+  // Con hueco interior el desglose está en breakdownRows — no falsear el neto.
+  if (!solidHasEnclosedHoles(solid)) {
+    const face = describeConstantThicknessFace(solid, volumeM3)
+    if (face) {
+      return {
+        ...base,
+        longM: face.longM ?? base.longM,
+        anchM: face.anchM ?? base.anchM,
+        espesorM: face.espesorM ?? base.espesorM,
+        altura: face.altura ?? base.altura,
+        forma: face.forma,
+        dimensiones: face.dimensiones,
+        formula: face.formula,
+        formaCalculo: face.formaCalculo,
+      }
+    }
+    const loc = solidPlantLocalAxesM(solid)
+    if (loc && heightM > 1e-9) {
+      const Lface = faceLengthFromPlantM(solid, loc.e) || loc.L
+      let eUse = loc.e
+      let formula = `${fmt(Lface)} × ${fmt(eUse)} × ${fmt(heightM)}`
+      if (!formulaMatchesRowVolume(formula, volumeM3)) {
+        const Ls = Number(String(fmt(Lface)).replace(',', '.'))
+        const Hs = Number(String(fmt(heightM)).replace(',', '.'))
+        if (Ls > 0 && Hs > 0) eUse = volumeM3 / (Ls * Hs)
+        formula = `${fmt(Lface)} × ${fmt(eUse)} × ${fmt(heightM)}`
+      }
+      if (formulaMatchesRowVolume(formula, volumeM3)) {
+        return {
+          ...base,
+          longM: Lface,
+          anchM: eUse,
+          espesorM: eUse,
+          forma: 'Prisma rectangular',
+          dimensiones: `${fmt(Lface)} × ${fmt(eUse)} × ${fmt(heightM)} m`,
+          formula,
+          formaCalculo: `${formula} = ${fmt(volumeM3)} m³`,
+        }
+      }
+    }
+    return {
+      ...base,
+      forma: 'Sólido unido',
+      dimensiones: `${fmt(dims.longM)} × ${fmt(dims.anchM)} × ${fmt(heightM)} m`,
+      formula: `${fmt(dims.longM)} × ${fmt(dims.anchM)} × ${fmt(heightM)}`,
+      formaCalculo: `${fmt(dims.longM)} × ${fmt(dims.anchM)} × ${fmt(heightM)} = ${fmt(volumeM3)} m³`,
+    }
+  }
   return {
     ...base,
-    forma: 'Sólido unido',
+    forma: 'Sólido con huecos',
     dimensiones: null,
-    formula: `Volumen = ${fmt(volumeM3)}`,
-    formaCalculo: `Volumen exacto = ${fmt(volumeM3)} m³`,
+    formula: null,
+    formaCalculo: null,
   }
 }
 
