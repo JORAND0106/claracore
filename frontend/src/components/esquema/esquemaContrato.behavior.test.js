@@ -149,7 +149,7 @@ describe('contrato · documento', () => {
     assert.match(md, /sicoeEsquemasReporte/)
     assert.match(md, /caso 44|44\./)
     assert.match(md, /C-OUT-20/)
-    assert.match(md, /Guardar sin hacer esperar|exportsPending/)
+    assert.match(md, /Guardar en máximo 2 segundos|máximo 2 segundos|exportsPending|fingerprintEsquemaScene/)
     assert.match(md, /caso 50|50\./)
     assert.match(md, /C-OUT-21/)
     assert.match(md, /isométrico NE|vista superior/)

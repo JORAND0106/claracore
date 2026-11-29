@@ -268,6 +268,16 @@ import { filterEsquemaRegistroAdjuntos } from './esquemaRegistroAdjuntos'
 import {
   normalizeEsquemaScene,
 } from './esquemaScenePersist'
+import {
+  fingerprintEsquemaScene,
+  shouldSkipEsquemaRegen,
+} from './esquemaSceneFingerprint.js'
+import {
+  completeEsquemaRenderJob,
+  enqueueEsquemaRenderJob,
+  ESQUEMA_SAVE_CONTROL_BUDGET_MS,
+  startEsquemaBgJob,
+} from './esquemaBackgroundSave.js'
 import { generarEsquemaIa, fetchEsquemaIaUso } from './esquemaIaApi'
 import {
   hydrateIaObjects,
@@ -825,6 +835,9 @@ export default function EsquemaEditorModal({
   const autosaveTimerRef = useRef(null)
   const autosavingRef = useRef(false)
   const draftSaveStatusTimerRef = useRef(null)
+  /** Huella del último contenido guardado con salidas (C-OUT-20). */
+  const lastSavedFingerprintRef = useRef('')
+  const assetsGeneratingRef = useRef(false)
   /**
    * Ventana iPad/portátil: tamaño preferido del usuario (bordes/esquina),
    * acotado al viewport; celular = pantalla completa.
@@ -7303,6 +7316,7 @@ export default function EsquemaEditorModal({
     draftHydratedRef.current = true
     applyDraftSnapshot(snap)
     setDirty(false)
+    lastSavedFingerprintRef.current = fingerprintEsquemaScene(snap)
     setToolHint('Esquema editable restaurado. Puede modificar y guardar de nuevo.')
     return undefined
   }, [initialSceneSnapshot, applyDraftSnapshot])
@@ -7380,97 +7394,160 @@ export default function EsquemaEditorModal({
   const confirmarGuardar = async () => {
     const titleTxt = String(savePrompt?.title || '').trim() || 'Esquema'
     setSavePrompt(null)
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()
+    const sceneSnap = normalizeEsquemaScene({
+      ...collectDraftSnapshot(),
+      title: titleTxt,
+    })
+    const nextFp = fingerprintEsquemaScene(sceneSnap)
+
+    // Sin cambios de contenido → no regenerar nada; control inmediato (C-OUT-20).
+    if (shouldSkipEsquemaRegen(nextFp, lastSavedFingerprintRef.current)) {
+      setDirty(false)
+      setDraftSaveStatus('saved')
+      setBusy(false)
+      if (closeAfterSaveRef.current) {
+        closeAfterSaveRef.current = false
+        onClose?.()
+      }
+      return
+    }
+
     setBusy(true)
+    setDraftSaveStatus('saving')
+    assetsGeneratingRef.current = true
+    let serverJobId = null
     try {
       moveGuideRef.current = null
-      await preloadHatchRegions(objectsRef.current)
-      await new Promise((r) => requestAnimationFrame(r))
-      const nodes = objectsRef.current.filter((o) => o.type === 'nodo')
-      const solids = solids3dRef.current || []
-      // C-OUT-21: con sólidos → iso-ne; sin → top. Independiente de la vista activa.
-      const exportView = resolveEsquemaExportView3d(solids)
-      const exportOrbit = solids.length
-        ? solidsViewCamera(exportView, solids, { orbitFree: false })
-        : null
-      // Congela cálculos ANTES de componer: la PNG principal incluye
-      // encabezado institucional + memoria bajo el isométrico si hay cálculo.
-      const { adjuntos: calcAdj, snapshots } = await buildVolumeCalcAdjuntos()
-      const despieceAdj = await buildDespieceScheduleAdjuntos()
-      const composed = await composeEsquemaExport({
-        title: titleTxt,
-        objects: objectsRef.current,
-        nodes,
-        drawObject,
-        solids3d: solids.length ? solids : null,
-        view3d: exportView,
-        orbit: exportOrbit,
-        drawSolid: solids.length ? drawSolid3d : null,
-        calcSnapshots: snapshots,
-        despieceSchedules: despieceSchedulesRef.current || [],
-      })
-      if (!isEsquemaPngDataUrl(composed)) {
-        throw new Error('El esquema debe guardarse como PNG.')
-      }
-      // Registro: SOLO PNG (memoria/despiece). PDF/DXF NUNCA van al registro (C-OUT-13).
-      const adjuntos = filterEsquemaRegistroAdjuntos([
-        ...(calcAdj || []),
-        ...(despieceAdj || []),
+      // Persistencia inmediata del dibujo editable (borrador + job en servidor).
+      let tok = ''
+      try {
+        tok = localStorage.getItem('cc_token') || sessionStorage.getItem('cc_token') || ''
+      } catch { /* ignore */ }
+      const fastPersist = Promise.all([
+        saveEsquemaDraft({ silent: true }).catch(() => null),
+        (async () => {
+          if (!tok || contratoIdProp == null || !sceneSnap) return null
+          const enq = await enqueueEsquemaRenderJob({
+            token: tok,
+            contratoId: contratoIdProp,
+            modulo: draftModule || iaDoc?.ambito || 'esquema',
+            reporteId: null,
+            registroId: draftEntityId ?? iaDoc?.docKey ?? 'draft',
+            title: titleTxt,
+            scene: sceneSnap,
+            fingerprint: nextFp,
+          })
+          if (enq?.ok && enq.job_id) serverJobId = enq.job_id
+          return enq
+        })(),
       ])
-      const sceneSnap = normalizeEsquemaScene({
-        ...collectDraftSnapshot(),
-        title: titleTxt,
-      })
-      const safeName = titleTxt.replace(/[^\w\-áéíóúÁÉÍÓÚñÑ]+/g, '_').slice(0, 48) || 'esquema'
-      // Guardar rápido (C-OUT-20): PNG + escena + adjuntos de registro YA.
-      // PDF/DXF/carpeta en segundo plano — el usuario recupera el control de inmediato.
-      const saveResult = await onSave?.(composed, {
-        title: titleTxt,
-        adjuntos,
-        calcSnapshots: snapshots,
-        mime: 'image/png',
-        formato: 'png',
-        scene: sceneSnap,
-        exports: { pdf: null, dxf: null },
-        exportsPending: true,
-        coordRows: Array.isArray(coordRowsRef.current)
-          ? coordRowsRef.current.map((r) => ({ ...(r || {}) }))
-          : [],
-        dibujoTipo: dibujoTipoRef.current || 'nodo',
-      })
-      const keepDraft = !!(saveResult && saveResult.keepDraft)
-      if (!keepDraft) {
-        setDirty(false)
-        if (resolvedDraftKeyRef.current) {
-          await esquemaDraftClear(resolvedDraftKeyRef.current)
-        }
-        setDraftSaveStatus('saved')
-      } else {
-        setDraftSaveStatus('unsaved')
-        void saveEsquemaDraft({ silent: true })
-      }
-      // Liberar UI de inmediato tras persistir PNG/escena («Guardado»).
+      const budget = Math.max(400, ESQUEMA_SAVE_CONTROL_BUDGET_MS - 200)
+      await Promise.race([
+        fastPersist,
+        new Promise((r) => setTimeout(r, budget)),
+      ])
+      // No bloquear más: el dibujo ya está en borrador/servidor.
+      setDirty(false)
       setBusy(false)
-      if (closeAfterSaveRef.current && !keepDraft) {
+      const elapsed = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0
+      if (typeof console !== 'undefined' && console.info) {
+        console.info('[esquema] Guardar control ms', Math.round(elapsed), 'fp', nextFp)
+      }
+      if (closeAfterSaveRef.current) {
         closeAfterSaveRef.current = false
         onClose?.()
       }
 
-      if (!keepDraft) {
-        const calcAdjBg = calcAdj
-        const despieceAdjBg = despieceAdj
-        const composedBg = composed
-        const sceneBg = sceneSnap
-        const deferPopup = deferExportPopup
-        const notifyExports = onExportsReady
-        void (async () => {
+      const solidsSnap = (solids3dRef.current || []).map((s) => s)
+      const objectsSnap = objectsRef.current
+      const volumeCalcsSnap = (volumeCalcsRef.current || []).map((c) => ({ ...(c || {}) }))
+      const despieceSnap = despieceSchedulesRef.current || []
+      const coordSnap = Array.isArray(coordRowsRef.current)
+        ? coordRowsRef.current.map((r) => ({ ...(r || {}) }))
+        : []
+      const dibujoTipoSnap = dibujoTipoRef.current || 'nodo'
+      const deferPopup = deferExportPopup
+      const notifyExports = onExportsReady
+      const saveFn = onSave
+      const jobToken = tok
+      const jobContrato = contratoIdProp
+      const jobModulo = draftModule || iaDoc?.ambito || 'esquema'
+      const jobRegistro = draftEntityId ?? iaDoc?.docKey ?? 'draft'
+      const safeName = titleTxt.replace(/[^\w\-áéíóúÁÉÍÓÚñÑ]+/g, '_').slice(0, 48) || 'esquema'
+      const draftKey = resolvedDraftKeyRef.current
+
+      startEsquemaBgJob(`save-${nextFp}-${Date.now()}`, async () => {
+        const runOnce = async () => {
+          await preloadHatchRegions(objectsSnap)
+          const nodes = (objectsSnap || []).filter((o) => o.type === 'nodo')
+          const solids = solidsSnap || []
+          const exportView = resolveEsquemaExportView3d(solids)
+          const exportOrbit = solids.length
+            ? solidsViewCamera(exportView, solids, { orbitFree: false })
+            : null
+          const calcs = volumeCalcsSnap || []
+          const solidsMap = new Map(solids.map((s) => [s.id, s]))
+          const snapshots = calcs.map((c) => freezeCalcSnapshot(c, solids))
+          const calcAdj = []
+          for (const snap of snapshots) {
+            if (!esquemaSnapshotTieneMemoria(snap)) continue
+            const rows = await buildCalcAdjuntos(snap, solidsMap)
+            calcAdj.push(...rows)
+          }
+          const despieceAdj = despieceSnap.length
+            ? await buildDespieceAdjuntos(despieceSnap, { contratoId: jobContrato })
+            : []
+          const composed = await composeEsquemaExport({
+            title: titleTxt,
+            objects: objectsSnap,
+            nodes,
+            drawObject,
+            solids3d: solids.length ? solids : null,
+            view3d: exportView,
+            orbit: exportOrbit,
+            drawSolid: solids.length ? drawSolid3d : null,
+            calcSnapshots: snapshots,
+            despieceSchedules: despieceSnap,
+          })
+          if (!isEsquemaPngDataUrl(composed)) {
+            throw new Error('El esquema debe guardarse como PNG.')
+          }
+          const adjuntos = filterEsquemaRegistroAdjuntos([
+            ...(calcAdj || []),
+            ...(despieceAdj || []),
+          ])
+          const saveResult = await saveFn?.(composed, {
+            title: titleTxt,
+            adjuntos,
+            calcSnapshots: snapshots,
+            mime: 'image/png',
+            formato: 'png',
+            scene: sceneSnap,
+            exports: { pdf: null, dxf: null },
+            exportsPending: true,
+            assetsPending: false,
+            coordRows: coordSnap,
+            dibujoTipo: dibujoTipoSnap,
+          })
+          const keepDraft = !!(saveResult && saveResult.keepDraft)
+          if (!keepDraft) {
+            if (draftKey) {
+              await esquemaDraftClear(draftKey)
+            }
+          } else {
+            throw new Error('Host conservó borrador (falló persistencia de salidas)')
+          }
+
+          // PDF / DXF / carpeta
           const buildExports = async () => {
             let exportPdf = null
             let exportDxf = null
             try {
               const pdfAdj = await composeEsquemaPdf({
                 title: titleTxt,
-                esquemaPng: composedBg,
-                adjuntos: [...(calcAdjBg || []), ...(despieceAdjBg || [])],
+                esquemaPng: composed,
+                adjuntos: [...(calcAdj || []), ...(despieceAdj || [])],
               })
               if (pdfAdj?.dataUri) {
                 exportPdf = {
@@ -7485,7 +7562,7 @@ export default function EsquemaEditorModal({
               console.error('composeEsquemaPdf bg', err)
             }
             try {
-              const dxfRes = composeEsquemaDxf(sceneBg || collectDraftSnapshot())
+              const dxfRes = composeEsquemaDxf(sceneSnap)
               const dxfUri = esquemaDxfToDataUri(dxfRes.dxf)
               if (dxfUri) {
                 exportDxf = {
@@ -7503,42 +7580,29 @@ export default function EsquemaEditorModal({
             }
             return { exportPdf, exportDxf }
           }
-
           let { exportPdf, exportDxf } = await buildExports()
-          // Un reintento silencioso si falló la generación.
           if (!exportPdf && !exportDxf) {
             try {
               await new Promise((r) => setTimeout(r, 400))
               ;({ exportPdf, exportDxf } = await buildExports())
             } catch { /* ignore */ }
           }
-
           try {
-            notifyExports?.({
-              title: titleTxt,
-              pdf: exportPdf,
-              dxf: exportDxf,
-            })
+            notifyExports?.({ title: titleTxt, pdf: exportPdf, dxf: exportDxf })
           } catch (err) {
             console.error('onExportsReady', err)
           }
-
-          // Subir PDF/DXF a la carpeta del contrato (Archivos del esquema).
           const uploadOnce = async () => {
-            let tok = ''
-            try {
-              tok = localStorage.getItem('cc_token') || sessionStorage.getItem('cc_token') || ''
-            } catch { /* ignore */ }
-            if (!tok || contratoIdProp == null || (!exportPdf && !exportDxf)) return
+            if (!jobToken || jobContrato == null || (!exportPdf && !exportDxf)) return
             const { uploadEsquemaAssetBundle } = await import('./esquemaAssetsApi.js')
             await uploadEsquemaAssetBundle({
-              token: tok,
+              token: jobToken,
               folder: {
-                contratoId: contratoIdProp,
-                modulo: draftModule || iaDoc?.ambito || 'esquema',
+                contratoId: jobContrato,
+                modulo: jobModulo,
                 reporteId: null,
                 reporteNombre: null,
-                registroId: draftEntityId ?? iaDoc?.docKey ?? 'draft',
+                registroId: jobRegistro,
                 registroNombre: titleTxt,
               },
               title: titleTxt,
@@ -7554,18 +7618,8 @@ export default function EsquemaEditorModal({
             await uploadOnce()
           } catch (err) {
             console.error('upload exports bg', err)
-            try {
-              await new Promise((r) => setTimeout(r, 600))
-              await uploadOnce()
-            } catch (err2) {
-              console.error('upload exports bg retry', err2)
-              setDraftNotice({
-                kind: 'info',
-                title: 'No se pudo generar el archivo',
-                message: 'El esquema quedó guardado. Si PDF/DXF no aparecen en Archivos del esquema, vuelva a Guardar.',
-                confirmLabel: 'Entendido',
-              })
-            }
+            await new Promise((r) => setTimeout(r, 600))
+            await uploadOnce()
           }
           if (!deferPopup) {
             try {
@@ -7579,8 +7633,59 @@ export default function EsquemaEditorModal({
               console.error('presentEsquemaExportPopup', err)
             }
           }
-        })()
-      }
+          if (serverJobId && jobToken && jobContrato != null) {
+            await completeEsquemaRenderJob({
+              token: jobToken,
+              jobId: serverJobId,
+              contratoId: jobContrato,
+              ok: true,
+            })
+          }
+          lastSavedFingerprintRef.current = nextFp
+        }
+
+        try {
+          await runOnce()
+        } catch (err) {
+          console.error('esquema bg save', err)
+          try {
+            await new Promise((r) => setTimeout(r, 600))
+            await runOnce()
+          } catch (err2) {
+            console.error('esquema bg save retry', err2)
+            if (serverJobId && jobToken && jobContrato != null) {
+              await completeEsquemaRenderJob({
+                token: jobToken,
+                jobId: serverJobId,
+                contratoId: jobContrato,
+                ok: false,
+                error: err2?.message || String(err2),
+              })
+            }
+            setDraftNotice({
+              kind: 'info',
+              title: 'No se pudo generar el archivo',
+              message: 'El dibujo quedó guardado. Si la imagen o PDF/DXF no se actualizan, vuelva a Guardar.',
+              confirmLabel: 'Entendido',
+            })
+            setDraftSaveStatus('unsaved')
+            assetsGeneratingRef.current = false
+            throw err2
+          }
+        }
+        assetsGeneratingRef.current = false
+        setDraftSaveStatus('saved')
+      })
+    } catch (err) {
+      console.error('confirmarGuardar fast', err)
+      setDraftSaveStatus('unsaved')
+      assetsGeneratingRef.current = false
+      setDraftNotice({
+        kind: 'info',
+        title: 'No se pudo guardar',
+        message: err?.message || 'Intente de nuevo.',
+        confirmLabel: 'Entendido',
+      })
     } finally {
       setBusy(false)
     }
