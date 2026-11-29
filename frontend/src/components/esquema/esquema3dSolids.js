@@ -631,21 +631,24 @@ export function refreshSolidFromSourceEntity(solid, entity) {
 
 /**
  * Edita cotas o longitud de un sólido ya extruido (mismo id, volumen nuevo).
- * Requiere entidad fuente; no aplica a resultados booleanos.
+ * Si fue Sustraer/Cortar, re-extruye la base y vuelve a aplicar los operandos
+ * guardados en booleanMeta.replay.
  */
 export function updateExtrudedSolid(solid, entity, values = {}) {
   if (!solid || solid.type !== 'solid3d') {
     return { ok: false, error: 'Sólido no válido.' }
   }
-  if (solid.booleanMeta) {
+  const replay = solid.booleanMeta?.replay
+  const isBooleanEdit = !!(solid.booleanMeta && replay?.baseSolid)
+  if (solid.booleanMeta && !isBooleanEdit) {
     return { ok: false, error: 'No se edita la extrusión de un resultado de Unir/Sustraer/Cortar.' }
   }
-  if (!entity) {
-    return { ok: false, error: 'No hay contorno fuente para reeditar la extrusión.' }
-  }
-  const params = { ...(solid.extrudeParams || {}) }
-  const viewId = params.viewId || solid.viewPlane || 'top'
-  const mode = extrudeModeForView(viewId)
+  const baseForExtrude = isBooleanEdit ? replay.baseSolid : solid
+  const params = { ...(baseForExtrude.extrudeParams || solid.extrudeParams || {}) }
+  const viewId = params.viewId || baseForExtrude.viewPlane || solid.viewPlane || 'top'
+  const mode = (params.lengthM != null && Number(params.lengthM) > 0)
+    ? 'length'
+    : extrudeModeForView(viewId)
   let cotaSuperior = params.cotaSuperior
   let cotaInferior = params.cotaInferior
   let lengthM = params.lengthM
@@ -665,18 +668,37 @@ export function updateExtrudedSolid(solid, entity, values = {}) {
     cotaSuperior = undefined
     cotaInferior = undefined
   }
-  const r = extrudeClosedEntity(entity, {
+
+  // Preferir entidad viva; si se consumió tras Sustraer, reconstruir desde celdas base.
+  let ent = entity
+  if (!ent && isBooleanEdit) {
+    const cell0 = (replay.baseSolid.cells || [])[0]
+    if (cell0?.ring?.length >= 3) {
+      ent = {
+        id: replay.baseSolid.sourceEntityId || `replay-${solid.id}`,
+        type: 'polilinea',
+        closed: true,
+        points: cell0.ring.map((p) => ({ x: p.x, y: p.y })),
+      }
+    }
+  }
+  if (!ent) {
+    return { ok: false, error: 'No hay contorno fuente para reeditar la extrusión.' }
+  }
+
+  const r = extrudeClosedEntity(ent, {
     viewId,
     cotaSuperior,
     cotaInferior,
     lengthM,
     color: solid.color,
-    id: solid.id,
+    id: isBooleanEdit ? undefined : solid.id,
     faceDepthWorld: params.faceDepthWorld ?? values.faceDepthWorld ?? 0,
   })
   if (!r.ok) return r
-  r.solid.sourceEntityId = entity.id
-  r.solid.name = solid.name
+  r.solid.sourceEntityId = ent.id
+  r.solid.nombre = solid.nombre || solid.name
+  r.solid.name = solid.name || solid.nombre
   r.solid.extrudeParams = {
     ...(r.solid.extrudeParams || {}),
     viewId,
@@ -685,13 +707,47 @@ export function updateExtrudedSolid(solid, entity, values = {}) {
       ? { cotaSuperior, cotaInferior }
       : { lengthM }),
   }
-  return r
+
+  if (!isBooleanEdit) {
+    r.solid.id = solid.id
+    return r
+  }
+
+  // Reaplicar Sustraer sobre la base re-extruida (conserva huecos/recorte).
+  const cutters = (replay.cutters || []).map((c) => cloneSolidForBoolean(c))
+  // Ajustar Z de cortadores a la nueva extrusión cuando el corte era por cotas.
+  if (mode === 'cotas' && Number.isFinite(cotaSuperior) && Number.isFinite(cotaInferior)) {
+    const z0 = Math.min(cotaSuperior, cotaInferior)
+    const z1 = Math.max(cotaSuperior, cotaInferior)
+    for (const c of cutters) {
+      for (const cell of c.cells || []) {
+        // Conservar huecos que no cubren todo el espesor (pases); expandir si coincidían con la base.
+        const cz0 = Math.min(Number(cell.z0) || 0, Number(cell.z1) || 0)
+        const cz1 = Math.max(Number(cell.z0) || 0, Number(cell.z1) || 0)
+        const oldParams = replay.baseSolid.extrudeParams || {}
+        const oldZ0 = Math.min(Number(oldParams.cotaInferior) || cz0, Number(oldParams.cotaSuperior) || cz1)
+        const oldZ1 = Math.max(Number(oldParams.cotaInferior) || cz0, Number(oldParams.cotaSuperior) || cz1)
+        const coversOld = Math.abs(cz0 - oldZ0) < 1e-6 && Math.abs(cz1 - oldZ1) < 1e-6
+        if (coversOld) {
+          cell.z0 = z0
+          cell.z1 = z1
+        }
+      }
+    }
+  }
+  const sub = subtractSolids(r.solid, cutters)
+  if (!sub.ok) return sub
+  sub.solid.id = solid.id
+  sub.solid.color = solid.color
+  sub.solid.nombre = solid.nombre || solid.name
+  return sub
 }
 
 /** ¿El sólido admite reedición de extrusión (cotas o longitud)? */
 export function solidCanEditExtrusion(solid) {
-  if (!solid || solid.type !== 'solid3d' || solid.booleanMeta) return false
-  const p = solid.extrudeParams
+  if (!solid || solid.type !== 'solid3d') return false
+  if (solid.booleanMeta && !solid.booleanMeta.replay?.baseSolid) return false
+  const p = solid.extrudeParams || solid.booleanMeta?.replay?.baseSolid?.extrudeParams
   if (!p) return false
   if (p.lengthM != null && Number(p.lengthM) > 0) return true
   if (p.cotaSuperior != null && p.cotaInferior != null) return true
@@ -1854,6 +1910,9 @@ export function subtractSolids(baseSolid, subtractList) {
   solid.color = baseSolid.color || solid.color
   if (baseSolid.nombre) solid.nombre = baseSolid.nombre
   if (baseSolid.formMeta) solid.formMeta = baseSolid.formMeta
+  // Conservar params de extrusión (cotas/longitud) para reeditar desde el panel;
+  // no copiar sourceEntityId: el contorno se consume (C-3D-04 / entidad única).
+  if (baseSolid.extrudeParams) solid.extrudeParams = { ...baseSolid.extrudeParams }
 
   // Huecos curvos: conservar profileDraw de operandos (y previos) para dibujo liso.
   const prevHoles = Array.isArray(baseSolid.curveHoles) ? baseSolid.curveHoles : []
@@ -1908,11 +1967,22 @@ export function subtractSolids(baseSolid, subtractList) {
   const absoluteNet = round2(exteriorVol - allSubR)
   lockSolidVolume(solid, Math.max(0, absoluteNet))
 
+  const prevReplay = prevMeta?.replay || null
+  const baseClone = cloneSolidForBoolean(prevReplay?.baseSolid || baseSolid)
+  const cutterClones = [
+    ...((prevReplay?.cutters || []).map((c) => cloneSolidForBoolean(c))),
+    ...withShare.map((c) => cloneSolidForBoolean(c)),
+  ]
   solid.booleanMeta = {
     op: 'subtract',
     base: exteriorBase || operandSnapshot(baseSolid, baseR),
     subtracted: allSubs,
     netVolumeM3: solid.volumeM3,
+    // Receta para reeditar extrusión: re-extruir base y volver a sustraer.
+    replay: {
+      baseSolid: baseClone,
+      cutters: cutterClones,
+    },
   }
   return { ok: true, solid }
 }
@@ -2157,13 +2227,19 @@ function cloneSolidForBoolean(solid) {
     type: 'solid3d',
     id: solid?.id || uid(),
     color: solid?.color,
+    nombre: solid?.nombre,
     extrudeAxis: solid?.extrudeAxis || 'z',
     viewPlane: solid?.viewPlane || 'top',
+    sourceEntityId: solid?.sourceEntityId || null,
+    extrudeParams: solid?.extrudeParams ? { ...solid.extrudeParams } : undefined,
+    formMeta: solid?.formMeta ? { ...solid.formMeta } : undefined,
+    profileDraw: solid?.profileDraw || undefined,
     cells: (solid?.cells || []).map((c) => ({
       ring: (c.ring || []).map((p) => ({ ...p })),
       holes: (c.holes || []).map((h) => h.map((p) => ({ ...p }))),
       z0: Number(c.z0) || 0,
       z1: Number(c.z1) || 0,
+      analytic: c.analytic ? { ...c.analytic } : null,
     })),
   }
 }

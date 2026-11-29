@@ -299,6 +299,20 @@ export const ESQUEMA_SALIDAS_REFERENCIAS = Object.freeze([
       exportView: 'iso-ne',
     },
   },
+  {
+    id: 'memoria-trapecio-h-perpendicular',
+    label: 'Memoria: trapecio con h = distancia perpendicular entre bases (acotado)',
+    requires: {
+      header: true,
+      iso: true,
+      memoriaTable: true,
+      plantTrapezoidPerpH: true,
+      formulaMatchesVolume: true,
+      columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+      exportView: 'iso-ne',
+    },
+  },
 ])
 
 /**
@@ -588,6 +602,9 @@ export function verifySalidaAgainstReference(meta, refId) {
   }
   if (req.formulasDimsCompletas && m.formulasDimsCompletas !== true) {
     errors.push('Fórmulas o dimensiones aparecen cortadas en la memoria')
+  }
+  if (req.plantTrapezoidPerpH && m.plantTrapezoidPerpH !== true) {
+    errors.push('h del trapecio debe ser la distancia perpendicular entre bases (acotado)')
   }
 
   return { ok: errors.length === 0, errors, refId }
@@ -1200,6 +1217,51 @@ export function runApprovedSalidasVerification(opts = {}) {
     cellFontPx: Math.max(1, (planAncho.header?.width || 1600) / 55),
     width: planAncho.header?.width || 1600,
   }, 'memoria-cuadro-ancho'))
+
+  // 16) Memoria · trapecio h perpendicular (= acotado), no lado inclinado
+  const trapEnt = {
+    type: 'polilinea', closed: true, id: 'trap-perp',
+    points: [
+      { x: metersToWorld(0), y: metersToWorld(0) },
+      { x: metersToWorld(3), y: metersToWorld(0) },
+      { x: metersToWorld(2.5), y: metersToWorld(1.32) },
+      { x: metersToWorld(0.5), y: metersToWorld(1.32) },
+    ],
+  }
+  const trapSolid = extrudeClosedEntity(trapEnt, {
+    viewId: 'top', cotaSuperior: 0.20, cotaInferior: 0, color: '#a16207',
+  }).solid
+  trapSolid.id = 'trap-perp'
+  const trapCalc = createVolumeCalc('Trapecio h⊥')
+  trapCalc.lines = [createCalcLine({
+    solidId: 'trap-perp', nombre: 'Placa trapecio', op: 'sum',
+  })]
+  const trapSnap = freezeCalcSnapshot(trapCalc, [trapSolid])
+  const trapRows = memoriaDisplayRows(trapSnap)
+  const trapRow = trapRows[0]
+  const trapDims = String(trapRow?.detail?.dimensiones || '')
+  const trapFormula = String(trapRow?.detail?.formula || '')
+  const plantTrapezoidPerpH = /h 1,32/.test(trapDims)
+    && /1,32/.test(trapFormula)
+    && !/h 1,84/.test(trapDims)
+    && formulaMatchesRowVolume(trapFormula, trapRow?.volumeM3)
+    && round2(trapRow?.volumeM3) === 0.66
+  const planTrap = planEsquemaExportSalida({
+    title: 'Memoria trapecio h perpendicular',
+    solids3d: [trapSolid],
+    calcSnapshots: [trapSnap],
+  })
+  results.push(verifySalidaAgainstReference({
+    ...planTrap,
+    hasHeader: true,
+    hasIso: true,
+    hasMemoriaTable: true,
+    columns: planTrap.columnsRequired,
+    plantTrapezoidPerpH,
+    formulaMatchesVolume: plantTrapezoidPerpH,
+    cellFontPx: Math.max(1, (planTrap.header?.width || 1600) / 55),
+    width: planTrap.header?.width || 1600,
+  }, 'memoria-trapecio-h-perpendicular'))
 
   const failed = results.filter((r) => !r.ok)
   return {

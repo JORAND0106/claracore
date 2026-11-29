@@ -108,6 +108,7 @@ import {
   translateSolidInView,
   uniteSolids,
   updateExtrudedSolid,
+  solidCanEditExtrusion,
 } from './esquema3dSolids'
 import {
   initialCotasFromSolid,
@@ -134,6 +135,7 @@ import {
   Esquema3dSolevarPanel,
   Esquema3dViewToolbar,
   Esquema3dVolumeHint,
+  EsquemaSolidExtrudeFields,
 } from './esquema3dUi'
 import { EsquemaPipeLibraryPopup, EsquemaPipeParamsPopup } from './esquema3dPipeUi.jsx'
 import {
@@ -2331,6 +2333,33 @@ export default function EsquemaEditorModal({
     setToolHint(`Sólido creado · ${r.solid.volumeM3.toFixed(2)} m³`)
     setPanTick((n) => n + 1)
   }, [extrudePrompt])
+
+  /** Edición de cotas/longitud desde el panel de propiedades (sólido seleccionado). */
+  const applyExtrudeToSolid = useCallback((solidId, values, setError) => {
+    const solid = (solids3dRef.current || []).find((s) => s.id === solidId)
+    if (!solid || !solidCanEditExtrusion(solid)) {
+      setError?.('Seleccione un sólido extruido.')
+      return
+    }
+    const ent = solid.sourceEntityId
+      ? objectsRef.current.find((o) => o.id === solid.sourceEntityId)
+      : null
+    const r = updateExtrudedSolid(solid, ent, values)
+    if (!r.ok) {
+      setError?.(r.error || 'No se pudo actualizar la extrusión.')
+      setToolHint(r.error || 'No se pudo actualizar la extrusión.')
+      return
+    }
+    pushHistory()
+    const next = (solids3dRef.current || []).map((s) => (s.id === r.solid.id ? r.solid : s))
+    solids3dRef.current = next
+    setSolids3d(next)
+    refreshBoundCotas3d(next)
+    setSelectedSolidIds([r.solid.id])
+    setDirty(true)
+    setToolHint(`Extrusión actualizada · ${Number(r.solid.volumeM3 || 0).toFixed(2)} m³`)
+    setPanTick((n) => n + 1)
+  }, [])
 
   const closeSolevarPanel = useCallback(() => {
     setSolevarPrompt(null)
@@ -9371,6 +9400,7 @@ export default function EsquemaEditorModal({
                     solid={selectedSolidIds.length === 1
                       ? solids3d.find((s) => s.id === selectedSolidIds[0])
                       : solidForSourceEntity(solids3d, selectedObj.id)}
+                    onApplyExtrude={applyExtrudeToSolid}
                     embedded
                   />
                 ) : !selectedObj && selectedSolidIds.length === 1 ? (
@@ -9380,6 +9410,7 @@ export default function EsquemaEditorModal({
                     solid={solids3d.find((s) => s.id === selectedSolidIds[0])}
                     onColor={(c) => applySolidColor(selectedSolidIds[0], c)}
                     onTexture={(tid) => applySolidTexture(selectedSolidIds[0], tid)}
+                    onApplyExtrude={applyExtrudeToSolid}
                     embedded
                   />
                 ) : selectedIds.length > 1 ? (
@@ -10184,6 +10215,7 @@ export default function EsquemaEditorModal({
                     solid={selectedSolidIds.length === 1
                       ? solids3d.find((s) => s.id === selectedSolidIds[0])
                       : solidForSourceEntity(solids3d, selectedObj.id)}
+                    onApplyExtrude={applyExtrudeToSolid}
                     embedded
                   />
                 ) : !selectedObj && selectedSolidIds.length === 1 ? (
@@ -10193,6 +10225,7 @@ export default function EsquemaEditorModal({
                     solid={solids3d.find((s) => s.id === selectedSolidIds[0])}
                     onColor={(c) => applySolidColor(selectedSolidIds[0], c)}
                     onTexture={(tid) => applySolidTexture(selectedSolidIds[0], tid)}
+                    onApplyExtrude={applyExtrudeToSolid}
                     embedded
                   />
                 ) : selectedIds.length > 1 ? (
@@ -11573,14 +11606,16 @@ function MapaPropiedadesPanel({
   )
 }
 
-function SolidPropiedadesPanel({ t, ui, solid, embedded = false, onColor, onTexture }) {
+function SolidPropiedadesPanel({ t, ui, solid, embedded = false, onColor, onTexture, onApplyExtrude }) {
   if (!solid || solid.type !== 'solid3d') return null
-  const params = solid.extrudeParams || {}
+  const params = solid.extrudeParams || solid.booleanMeta?.replay?.baseSolid?.extrudeParams || {}
   const z0 = params.cotaInferior
   const z1 = params.cotaSuperior
   const colorVal = String(solid.color || '#0f766e')
   const texId = normalizeSolidTextureId(solid.textureId) || SOLID_TEXTURE_NONE
   const vol = solidVolumeM3(solid)
+  const canEdit = solidCanEditExtrusion(solid) && typeof onApplyExtrude === 'function'
+  const extrudeMode = (params.lengthM != null && Number(params.lengthM) > 0) ? 'length' : 'cotas'
   return (
     <div
       data-testid="esquema-solid-props"
@@ -11618,7 +11653,17 @@ function SolidPropiedadesPanel({ t, ui, solid, embedded = false, onColor, onText
       <div style={{ fontSize: 'var(--cc-caption)', color: t.text, fontWeight: 700 }}>
         V = {formatVolumeM3(vol)}
       </div>
-      {Number.isFinite(Number(z1)) && Number.isFinite(Number(z0)) ? (
+      {canEdit ? (
+        <EsquemaSolidExtrudeFields
+          key={`extrude-${solid.id}-${z1}-${z0}-${params.lengthM}`}
+          t={t}
+          ui={ui}
+          mode={extrudeMode}
+          initialCotas={extrudeMode === 'cotas' ? initialCotasFromSolid({ extrudeParams: params }) : null}
+          defaultLengthM={extrudeMode === 'length' ? Number(params.lengthM) : null}
+          onApply={(values, setError) => onApplyExtrude(solid.id, values, setError)}
+        />
+      ) : Number.isFinite(Number(z1)) && Number.isFinite(Number(z0)) ? (
         <div style={{ fontSize: 'var(--cc-caption)', color: ui?.muted || t.textMuted, lineHeight: 1.4 }}>
           Cota superior {Number(z1).toFixed(2)} m
           <br />
@@ -11692,12 +11737,15 @@ function SolidPropiedadesPanel({ t, ui, solid, embedded = false, onColor, onText
 function PropiedadesPanel({
   t, ui, obj, measureW, measureH, onMeasureW, onMeasureH, onApplyDims, onColor, onWidth,
   onLineStyle, onFontSize, onRotationDeg, selectMode, onSelectMode, scaleLocked = false,
-  embedded = false, solid = null,
+  embedded = false, solid = null, onApplyExtrude = null,
 }) {
   const isShape = SHAPE_TOOLS.has(obj.type)
   const isBox = BOX_TOOLS.has(obj.type)
   const circle = isNearCircle(obj)
   const pathLen = PATH_TYPES.has(obj.type) ? formatMeters(pathLengthWorld(obj)) : ''
+  const solidParams = solid?.extrudeParams || solid?.booleanMeta?.replay?.baseSolid?.extrudeParams || {}
+  const canEditExtrude = solid && solidCanEditExtrusion(solid) && typeof onApplyExtrude === 'function'
+  const extrudeMode = (solidParams.lengthM != null && Number(solidParams.lengthM) > 0) ? 'length' : 'cotas'
 
   return (
     <div
@@ -11738,9 +11786,25 @@ function PropiedadesPanel({
       {solid ? (
         <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 700, color: t.text }}>
           V = {formatVolumeM3(solidVolumeM3(solid))}
-          {solid.extrudeParams?.cotaSuperior != null && solid.extrudeParams?.cotaInferior != null ? (
+          {canEditExtrude ? (
+            <div style={{ marginTop: 6 }}>
+              <EsquemaSolidExtrudeFields
+                key={`props-extrude-${solid.id}-${solidParams.cotaSuperior}-${solidParams.cotaInferior}-${solidParams.lengthM}`}
+                t={t}
+                ui={ui}
+                mode={extrudeMode}
+                initialCotas={extrudeMode === 'cotas' ? initialCotasFromSolid({ extrudeParams: solidParams }) : null}
+                defaultLengthM={extrudeMode === 'length' ? Number(solidParams.lengthM) : null}
+                onApply={(values, setError) => onApplyExtrude(solid.id, values, setError)}
+              />
+            </div>
+          ) : solidParams.cotaSuperior != null && solidParams.cotaInferior != null ? (
             <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 600, color: ui?.muted || t.textMuted, marginTop: 2 }}>
-              Cotas {Number(solid.extrudeParams.cotaSuperior).toFixed(2)} → {Number(solid.extrudeParams.cotaInferior).toFixed(2)} m
+              Cotas {Number(solidParams.cotaSuperior).toFixed(2)} → {Number(solidParams.cotaInferior).toFixed(2)} m
+            </div>
+          ) : Number.isFinite(Number(solidParams.lengthM)) ? (
+            <div style={{ fontSize: 'var(--cc-caption)', fontWeight: 600, color: ui?.muted || t.textMuted, marginTop: 2 }}>
+              Longitud {Number(solidParams.lengthM).toFixed(2)} m
             </div>
           ) : null}
         </div>
