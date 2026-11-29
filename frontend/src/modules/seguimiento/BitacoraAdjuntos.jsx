@@ -495,6 +495,9 @@ export default function BitacoraAdjuntos({
         <EsquemaEditorModal
           t={t}
           title="Esquema · Bitácora"
+          esquemaNombre={
+            String(editScene?.title || list[editTargetIdx]?.nombre || list[editTargetIdx]?.name || '').trim()
+          }
           contratoId={contratoId}
           mapLocation={mapLocation}
           iaDoc={{ ambito: 'bitacora', docKey: `bitacora-${entradaId != null ? entradaId : 'draft'}` }}
@@ -524,12 +527,17 @@ export default function BitacoraAdjuntos({
                     && !(entradaId != null && onUploadPersisted)
                   ) {
                     const next = [...list]
+                    const nombreNuevo = String(extras?.title || '').trim()
+                      || String(payload?.nombre || '').replace(/\.png$/i, '').trim()
+                      || next[editTargetIdx].nombre
+                      || next[editTargetIdx].name
                     next[editTargetIdx] = {
                       ...next[editTargetIdx],
                       data_uri: payload.dataUri,
                       mime_type: payload.mime || 'image/png',
                       origen: 'esquema',
                       kind: 'esquema',
+                      ...(nombreNuevo ? { nombre: nombreNuevo, name: nombreNuevo } : {}),
                       esquema_scene: payload.scene || payload.esquema_scene || extras?.scene || null,
                       scene: payload.scene || payload.esquema_scene || extras?.scene || null,
                       updated_at: new Date().toISOString(),

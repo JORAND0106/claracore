@@ -83,7 +83,12 @@ export function hasEditableEsquemaScene(meta) {
  */
 export function sceneFromSaveExtras(extras) {
   if (!extras || typeof extras !== 'object') return null
-  return normalizeEsquemaScene(extras.scene || extras.esquema_scene || extras.snapshot)
+  const title = String(extras.title || '').trim()
+  // Al guardar: migrar a formato actual y fijar título del popup si venía vacío.
+  return migrateEsquemaSceneToCurrent(
+    extras.scene || extras.esquema_scene || extras.snapshot,
+    { nombre: title },
+  )
 }
 
 /**
@@ -152,4 +157,39 @@ export function canShowEditarEsquema({
   if (sealed) return false
   if (!canEdit) return false
   return !!(hasScene || hasDraft)
+}
+
+/**
+ * Convierte una escena de versión antigua (o ausente) al formato actual
+ * sin perder geometría/cálculos/cuadros/coords. Asigna título si faltaba.
+ * @param {object|null|undefined} scene
+ * @param {{ nombre?: string }} [opts]
+ * @returns {object|null}
+ */
+export function migrateEsquemaSceneToCurrent(scene, opts = {}) {
+  const nombre = String(opts?.nombre || '').trim()
+  const n = normalizeEsquemaScene(scene)
+  if (!n) {
+    if (!nombre) return null
+    return normalizeEsquemaScene({
+      version: ESQUEMA_SCENE_VERSION,
+      title: nombre,
+      objects: [],
+      solids3d: [],
+      volumeCalcs: [],
+      despieceSchedules: [],
+      coordRows: [],
+    })
+  }
+  if (nombre && !String(n.title || '').trim()) n.title = nombre
+  n.version = ESQUEMA_SCENE_VERSION
+  return n
+}
+
+/** ¿La escena carece de version actual o de título estable? (legacy). */
+export function isLegacyEsquemaScene(scene) {
+  if (!scene || typeof scene !== 'object') return true
+  const ver = Number(scene.version)
+  if (!Number.isFinite(ver) || ver < ESQUEMA_SCENE_VERSION) return true
+  return false
 }

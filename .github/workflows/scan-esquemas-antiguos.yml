@@ -1,0 +1,53 @@
+# Inventario de esquemas de versión antigua (C-OUT-10). Solo lectura.
+name: Scan esquemas antiguos
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cursor/esquema-antiguos-guardar-nombre-4315
+    paths:
+      - "backend/scripts/scan_esquemas_antiguos.py"
+      - ".github/workflows/scan-esquemas-antiguos.yml"
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: python -m pip install -q azure-identity azure-mgmt-web supabase
+      - name: Scan
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+        working-directory: ./backend
+        run: |
+          set -euo pipefail
+          if [ -z "${AZURE_CREDENTIALS}" ]; then echo "AZURE_CREDENTIALS ausente"; exit 1; fi
+          PYTHONPATH=. python3 scripts/scan_esquemas_antiguos.py --out "$RUNNER_TEMP/esquemas_antiguos.json"
+          python3 - <<'PY'
+          import json, os
+          p = os.environ["RUNNER_TEMP"] + "/esquemas_antiguos.json"
+          d = json.load(open(p))
+          print("stats", json.dumps(d.get("stats"), ensure_ascii=False))
+          print("antiguos_count", d.get("antiguos_count"), "todos_count", d.get("todos_count"))
+          flags = {}
+          for a in d.get("antiguos") or []:
+              for f in a.get("flags") or []:
+                  flags[f] = flags.get(f, 0) + 1
+          print("flags_antiguos", flags)
+          for n in (164, 235):
+              hits = [a for a in (d.get("antiguos") or []) + (d.get("highlights") or []) if a.get("numero") == n]
+              print(f"numero_{n}", len(hits))
+              for h in hits[:5]:
+                  print(json.dumps(h, ensure_ascii=False)[:400])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: esquemas-antiguos-${{ github.run_id }}
+          path: ${{ runner.temp }}/esquemas_antiguos.json
+          if-no-files-found: warn

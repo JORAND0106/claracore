@@ -104,8 +104,11 @@ export default function SicoeGraficosWizardPanel({
       const numR = await sicoeFetchJsonOThrow(resN)
       const numero = sicoeNumeroDesdeNextApi(numR)
       if (numero == null) throw new Error('No se obtuvo el consecutivo de gráfico')
+      const nombreIn = String(opts.nombre || '').trim()
+        || String(file?.name || '').replace(/\.png$/i, '').trim()
+        || `Grafico-Registro-${numero}`
       fd.append('numero', String(numero))
-      fd.append('descripcion', `Grafico-Registro-${numero}`)
+      fd.append('descripcion', nombreIn)
       const r = await fetch(`${API_URL}/sicoe-obra/${contrato_id}/upload-grafico`, {
         method: 'POST',
         headers: { Authorization: hdrs.Authorization },
@@ -119,7 +122,7 @@ export default function SicoeGraficosWizardPanel({
         origen,
         mime: file?.type || (isPdfUpload ? 'application/pdf' : null),
         mime_type: file?.type || (isPdfUpload ? 'application/pdf' : null),
-        nombre: file?.name || null,
+        nombre: nombreIn,
         kind: origen === 'esquema-calculo'
           ? (isPdfUpload ? 'memoria-calculo' : 'grafico-isometrico')
           : (origen === 'esquema' ? 'esquema' : undefined),
@@ -158,10 +161,11 @@ export default function SicoeGraficosWizardPanel({
   const guardarEsquemaComoGrafico = async (dataUrl, extras) => {
     if (!dataUrl || subiendo) return { keepDraft: true }
     try {
-      const file = await dataUriEsquemaAFile(dataUrl, 'esquema')
+      const nombreEsquema = String(extras?.title || '').trim() || 'Esquema'
+      const file = await dataUriEsquemaAFile(dataUrl, nombreEsquema)
       if (!file) throw new Error('No se pudo convertir el esquema')
       const scene = extras?.scene || extras?.esquema_scene || null
-      await subirArchivo(file, { origen: 'esquema', scene })
+      await subirArchivo(file, { origen: 'esquema', scene, nombre: nombreEsquema })
       // Solo PNG de memoria/despiece al historial; PDF/DXF no van al registro (C-OUT-13).
       const { applyEsquemaCalcAdjuntos, dataUriToFile } = await import('../../components/esquema/esquemaSaveExtras.js')
       const { filterEsquemaRegistroAdjuntos } = await import('../../components/esquema/esquemaRegistroAdjuntos.js')
@@ -304,6 +308,12 @@ export default function SicoeGraficosWizardPanel({
         <EsquemaEditorModal
           t={t}
           title={actual ? 'Editar esquema · gráfico del registro' : 'Crear esquema · gráfico del registro'}
+          esquemaNombre={String(
+            esquemaInitialScene?.title
+            || actual?.nombre
+            || actual?.descripcion
+            || '',
+          ).trim()}
           initialDataUri={esquemaInitialDataUri}
           initialSceneSnapshot={esquemaInitialScene}
           contratoId={contrato_id}

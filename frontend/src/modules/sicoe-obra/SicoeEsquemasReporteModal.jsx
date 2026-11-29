@@ -35,6 +35,7 @@ import {
   necesitaReuploadPng,
   resolverEscenaGuardado,
 } from './sicoeEsquemasFlujo.js'
+import { migrateEsquemaSceneToCurrent } from '../../components/esquema/esquemaScenePersist.js'
 
 function logErrorTecnico(contexto, err) {
   try {
@@ -147,7 +148,9 @@ export default function SicoeEsquemasReporteModal({
 
   const [editorOpen, setEditorOpen] = useState(false)
   const [editTarget, setEditTarget] = useState(null) // esquema row or null=nuevo
+  const editTargetRef = useRef(null)
   const [pendingSave, setPendingSave] = useState(null) // { dataUrl, extras, entrada, editTarget }
+  useEffect(() => { editTargetRef.current = editTarget }, [editTarget])
   const [assignOpen, setAssignOpen] = useState(false)
   const [assignMode, setAssignMode] = useState('nuevo') // nuevo | editar | reasignar
   const [busy, setBusy] = useState(false)
@@ -349,7 +352,8 @@ export default function SicoeEsquemasReporteModal({
       const { entrada, nombre } = await uploadYEntrada(dataUrl, extras, {
         esquemaId: target?.esquema_id,
         numero: target?.numero,
-        nombreIn: target?.nombre,
+        // El título del popup (extras.title) prevalece sobre el nombre anterior.
+        nombreIn: extras?.title || target?.nombre,
         // Fallback solo si el editor no envió escena; NUNCA pisar extras.scene.
         sceneFallback: target?.scene || null,
       })
@@ -422,9 +426,11 @@ export default function SicoeEsquemasReporteModal({
       dxf: extras?.exports?.dxf || null,
       title: extras?.title || '',
     }
-    if (editTarget) {
+    // Ref: el guardado por detrás (C-OUT-20) puede correr tras cerrar el modal.
+    const target = editTargetRef.current || editTarget
+    if (target) {
       try {
-        await persistirNuevaVersion(dataUrl, extras, editTarget)
+        await persistirNuevaVersion(dataUrl, extras, target)
         setEditorOpen(false)
         return { keepDraft: false }
       } catch (e) {
@@ -820,10 +826,14 @@ export default function SicoeEsquemasReporteModal({
           title={editTarget
             ? `Editar esquema · ${editTarget.nombre}`
             : `Nuevo esquema · Reporte #${reporte?.numero_reporte ?? ''}`}
+          esquemaNombre={editTarget?.nombre || ''}
           contratoId={contratoId}
           draftModule="sicoe_reporte_esquema"
           draftEntityId={`${reporte?.id || 'rep'}-${editTarget?.esquema_id || 'nuevo'}`}
-          initialSceneSnapshot={editTarget?.scene || null}
+          initialSceneSnapshot={migrateEsquemaSceneToCurrent(
+            editTarget?.scene || null,
+            { nombre: editTarget?.nombre || '' },
+          )}
           initialDataUri={null}
           deferExportPopup
           onExportsReady={onExportsReady}

@@ -267,6 +267,7 @@ import { presentEsquemaExportPopup } from './esquemaExportHost'
 import { filterEsquemaRegistroAdjuntos } from './esquemaRegistroAdjuntos'
 import {
   normalizeEsquemaScene,
+  migrateEsquemaSceneToCurrent,
 } from './esquemaScenePersist'
 import {
   fingerprintEsquemaScene,
@@ -554,6 +555,11 @@ const LINE_STYLE_TYPES = new Set(['linea', 'flecha', 'rect', 'elipse', 'triangul
 export default function EsquemaEditorModal({
   t,
   title = 'Crear esquema',
+  /**
+   * Nombre del esquema (lista / galería). Prefija el popup «Título del esquema»
+   * y se guarda en extras.title. Independiente del título de ventana del modal.
+   */
+  esquemaNombre = '',
   initialDataUri = null,
   contratoId: contratoIdProp = null,
   iaDoc = null,
@@ -837,7 +843,11 @@ export default function EsquemaEditorModal({
   const draftSaveStatusTimerRef = useRef(null)
   /** Huella del último contenido guardado con salidas (C-OUT-20). */
   const lastSavedFingerprintRef = useRef('')
+  /** Último nombre persistido (para no omitir Guardar solo por renombrar). */
+  const lastSavedTitleRef = useRef('')
   const assetsGeneratingRef = useRef(false)
+  const esquemaNombreRef = useRef(esquemaNombre)
+  esquemaNombreRef.current = esquemaNombre
   /**
    * Ventana iPad/portátil: tamaño preferido del usuario (bordes/esquina),
    * acotado al viewport; celular = pantalla completa.
@@ -3031,7 +3041,7 @@ export default function EsquemaEditorModal({
         ? ` Escala real: ${span.widthM.toFixed(1)} m × ${span.heightM.toFixed(1)} m.`
         : ''
       setToolHint(`Mapa insertado como fondo.${scaleHint} Puede dibujar encima y guardar el esquema.`)
-      setSavePrompt({ title: '' })
+      setSavePrompt({ title: String(esquemaNombreRef.current || '').trim() })
     } finally {
       setBusy(false)
       setPanTick((n) => n + 1)
@@ -7033,7 +7043,15 @@ export default function EsquemaEditorModal({
       return
     }
     if (!dirty) return
-    setSavePrompt({ title: '' })
+    const snapTitle = String(
+      collectDraftSnapshot()?.title
+      || esquemaNombreRef.current
+      || '',
+    ).trim()
+    // No usar el título de ventana («Editar esquema · …») como nombre.
+    const prefill = /^(Editar|Nuevo)\s+esquema/i.test(snapTitle) ? '' : snapTitle
+    const fromProp = String(esquemaNombreRef.current || '').trim()
+    setSavePrompt({ title: fromProp || prefill || '' })
   }
 
   const buildVolumeCalcAdjuntos = async () => {
@@ -7166,8 +7184,9 @@ export default function EsquemaEditorModal({
     mapBasemap,
     mapGeoOrigin: mapGeoOriginRef.current,
     originLngLat: mapGeoOriginRef.current,
-    title: title || '',
-  }), [activeCalcId, activeDespieceId, mapOpacity, mapBasemap, title])
+    // Nombre del esquema (no el título de ventana «Editar esquema · …»).
+    title: String(esquemaNombreRef.current || '').trim() || '',
+  }), [activeCalcId, activeDespieceId, mapOpacity, mapBasemap])
 
   const saveEsquemaDraft = useCallback(async ({ silent = false } = {}) => {
     const key = resolvedDraftKeyRef.current
@@ -7308,15 +7327,25 @@ export default function EsquemaEditorModal({
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- montaje único
 
-  // Al abrir con escena guardada (C-OUT-09): restaurar dibujo editable.
+  // Al abrir con escena guardada (C-OUT-09/10): migrar legacy → formato actual
+  // y restaurar dibujo editable (transversal a todos los invocadores).
   useEffect(() => {
     if (draftHydratedRef.current) return undefined
-    const snap = normalizeEsquemaScene(initialSceneSnapshot)
+    const snap = migrateEsquemaSceneToCurrent(initialSceneSnapshot, {
+      nombre: String(esquemaNombreRef.current || '').trim(),
+    })
     if (!snap) return undefined
     draftHydratedRef.current = true
     applyDraftSnapshot(snap)
     setDirty(false)
     lastSavedFingerprintRef.current = fingerprintEsquemaScene(snap)
+    const resolvedTitle = String(
+      snap.title || esquemaNombreRef.current || '',
+    ).trim()
+    lastSavedTitleRef.current = resolvedTitle
+    if (resolvedTitle && !String(esquemaNombreRef.current || '').trim()) {
+      esquemaNombreRef.current = resolvedTitle
+    }
     setToolHint('Esquema editable restaurado. Puede modificar y guardar de nuevo.')
     return undefined
   }, [initialSceneSnapshot, applyDraftSnapshot])
@@ -7324,7 +7353,9 @@ export default function EsquemaEditorModal({
   // Al abrir: restaurar borrador automáticamente (cero pérdida; sin popup interruptivo).
   useEffect(() => {
     if (draftHydratedRef.current) return undefined
-    if (normalizeEsquemaScene(initialSceneSnapshot)) return undefined
+    if (migrateEsquemaSceneToCurrent(initialSceneSnapshot, {
+      nombre: String(esquemaNombreRef.current || '').trim(),
+    })) return undefined
     const key = resolvedDraftKey
     if (!key) return undefined
     let cancelled = false
@@ -7401,8 +7432,12 @@ export default function EsquemaEditorModal({
     })
     const nextFp = fingerprintEsquemaScene(sceneSnap)
 
-    // Sin cambios de contenido → no regenerar nada; control inmediato (C-OUT-20).
-    if (shouldSkipEsquemaRegen(nextFp, lastSavedFingerprintRef.current)) {
+    // Sin cambios de contenido NI de nombre → no regenerar; control inmediato (C-OUT-20).
+    const titleChanged = titleTxt !== String(lastSavedTitleRef.current || '').trim()
+    if (
+      shouldSkipEsquemaRegen(nextFp, lastSavedFingerprintRef.current)
+      && !titleChanged
+    ) {
       setDirty(false)
       setDraftSaveStatus('saved')
       setBusy(false)
@@ -7642,6 +7677,7 @@ export default function EsquemaEditorModal({
             })
           }
           lastSavedFingerprintRef.current = nextFp
+          lastSavedTitleRef.current = titleTxt
         }
 
         try {

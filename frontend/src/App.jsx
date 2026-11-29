@@ -3902,9 +3902,11 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
   const guardarEsquemaComoGrafico = async (dataUrl, extras) => {
     if (!dataUrl || uploadingGraf) return
     try {
+      const nombreEsquema = String(extras?.title || '').trim()
+        || `esquema_reg${registro.numero_registro ?? registro.id}`
       const file = await dataUriEsquemaAFile(
         dataUrl,
-        `esquema_reg${registro.numero_registro ?? registro.id}`,
+        nombreEsquema,
       )
       if (!file) throw new Error('No se pudo convertir el esquema')
       setEsquemaOpen(false)
@@ -3921,7 +3923,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
         const fd = new FormData()
         fd.append('file', prepared)
         fd.append('numero', String(numero))
-        fd.append('descripcion', '')
+        fd.append('descripcion', nombreEsquema)
         const up = await fetch(`${API}/sicoe-obra/${contrato_id}/upload-grafico`, {
           method: 'POST',
           headers: { Authorization: hdrs.Authorization },
@@ -3931,6 +3933,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
         await persistirGraficoEnRegistro(res.url, res.numero ?? numero, 'esquema', {
           mime: 'image/png',
           kind: 'esquema',
+          nombre: nombreEsquema,
           scene,
           esquema_scene: scene,
         })
@@ -5955,6 +5958,12 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
               title={grafVista
                 ? `Editar esquema · registro ${registro.numero_registro ?? ''}`
                 : `Crear esquema · registro ${registro.numero_registro ?? ''}`}
+              esquemaNombre={String(
+                esquemaInitialScene?.title
+                || graficosLista?.[graficoIdx]?.nombre
+                || graficosLista?.[graficoIdx]?.descripcion
+                || '',
+              ).trim()}
               initialDataUri={esquemaInitialDataUri}
               initialSceneSnapshot={esquemaInitialScene}
               draftModule="sicoe-obra"
