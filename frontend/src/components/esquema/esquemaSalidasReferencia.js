@@ -265,6 +265,21 @@ export const ESQUEMA_SALIDAS_REFERENCIAS = Object.freeze([
       exportView: 'iso-ne',
     },
   },
+  {
+    id: 'memoria-sin-volumen-igual',
+    label: 'Memoria: prohibido «Volumen = X»; medidas reales en cada fila',
+    requires: {
+      header: true,
+      iso: true,
+      memoriaTable: true,
+      noVolumenIgual: true,
+      formulaMatchesVolume: true,
+      noLooseAreaOrVolSubtract: true,
+      columns: [...ESQUEMA_MEMORIA_TABLE_COLUMNS],
+      minFontFrac: ESQUEMA_DOC_MIN_FONT_FRAC,
+      exportView: 'iso-ne',
+    },
+  },
 ])
 
 /**
@@ -542,6 +557,9 @@ export function verifySalidaAgainstReference(meta, refId) {
   }
   if (req.localAxesInvariant && m.localAxesInvariant !== true) {
     errors.push('Medidas de memoria deben ser invariantes al giro (ejes propios, no AABB)')
+  }
+  if (req.noVolumenIgual && m.noVolumenIgual !== true) {
+    errors.push('Ninguna fila de memoria puede mostrar «Volumen = X» ni quedar sin medidas')
   }
 
   return { ok: errors.length === 0, errors, refId }
@@ -1085,6 +1103,44 @@ export function runApprovedSalidasVerification(opts = {}) {
     cellFontPx: Math.max(1, (planYaw.header?.width || 1600) / 55),
     width: planYaw.header?.width || 1600,
   }, 'memoria-muros-girados'))
+
+  // 14) Memoria · prohibido «Volumen = X» (aletas + placa + muros girados)
+  const noVolRows = [
+    ...memoriaDisplayRows(edgeSnap || yawSnap),
+    ...memoriaDisplayRows(placaSnap),
+    ...memoriaDisplayRows(yawSnap),
+  ]
+  const noVolumenIgual = noVolRows.every((r) => {
+    const dims = String(r.detail?.dimensiones || '')
+    const formula = String(r.detail?.formula || '')
+    const forma = String(r.detail?.formaCalculo || '')
+    if (/Volumen\s*=/i.test(dims) || /Volumen\s*=/i.test(formula) || /Volumen\s*=/i.test(forma)) {
+      return false
+    }
+    if (r.isNetRow) return true
+    return !!(dims.trim() || formula.trim())
+  })
+  const noVolFormulaOk = noVolRows.every((r) => (
+    r.isNetRow || !r.detail?.formula
+    || formulaMatchesRowVolume(r.detail.formula, r.volumeM3)
+  ))
+  const planNoVol = planEsquemaExportSalida({
+    title: 'Memoria sin Volumen=',
+    solids3d: solidFixture,
+    calcSnapshots: [edgeSnap || yawSnap, placaSnap, yawSnap].filter(Boolean),
+  })
+  results.push(verifySalidaAgainstReference({
+    ...planNoVol,
+    hasHeader: true,
+    hasIso: true,
+    hasMemoriaTable: true,
+    columns: planNoVol.columnsRequired,
+    noVolumenIgual,
+    formulaMatchesVolume: noVolFormulaOk,
+    noLooseAreaOrVolSubtract: checkNoLoose(noVolRows),
+    cellFontPx: Math.max(1, (planNoVol.header?.width || 1600) / 55),
+    width: planNoVol.header?.width || 1600,
+  }, 'memoria-sin-volumen-igual'))
 
   const failed = results.filter((r) => !r.ok)
   return {
