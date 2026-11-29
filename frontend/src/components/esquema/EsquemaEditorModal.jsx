@@ -267,6 +267,7 @@ import { presentEsquemaExportPopup } from './esquemaExportHost'
 import { filterEsquemaRegistroAdjuntos } from './esquemaRegistroAdjuntos'
 import {
   normalizeEsquemaScene,
+  migrateEsquemaSceneToCurrent,
 } from './esquemaScenePersist'
 import {
   fingerprintEsquemaScene,
@@ -7326,18 +7327,25 @@ export default function EsquemaEditorModal({
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- montaje único
 
-  // Al abrir con escena guardada (C-OUT-09): restaurar dibujo editable.
+  // Al abrir con escena guardada (C-OUT-09/10): migrar legacy → formato actual
+  // y restaurar dibujo editable (transversal a todos los invocadores).
   useEffect(() => {
     if (draftHydratedRef.current) return undefined
-    const snap = normalizeEsquemaScene(initialSceneSnapshot)
+    const snap = migrateEsquemaSceneToCurrent(initialSceneSnapshot, {
+      nombre: String(esquemaNombreRef.current || '').trim(),
+    })
     if (!snap) return undefined
     draftHydratedRef.current = true
     applyDraftSnapshot(snap)
     setDirty(false)
     lastSavedFingerprintRef.current = fingerprintEsquemaScene(snap)
-    lastSavedTitleRef.current = String(
+    const resolvedTitle = String(
       snap.title || esquemaNombreRef.current || '',
     ).trim()
+    lastSavedTitleRef.current = resolvedTitle
+    if (resolvedTitle && !String(esquemaNombreRef.current || '').trim()) {
+      esquemaNombreRef.current = resolvedTitle
+    }
     setToolHint('Esquema editable restaurado. Puede modificar y guardar de nuevo.')
     return undefined
   }, [initialSceneSnapshot, applyDraftSnapshot])
@@ -7345,7 +7353,9 @@ export default function EsquemaEditorModal({
   // Al abrir: restaurar borrador automáticamente (cero pérdida; sin popup interruptivo).
   useEffect(() => {
     if (draftHydratedRef.current) return undefined
-    if (normalizeEsquemaScene(initialSceneSnapshot)) return undefined
+    if (migrateEsquemaSceneToCurrent(initialSceneSnapshot, {
+      nombre: String(esquemaNombreRef.current || '').trim(),
+    })) return undefined
     const key = resolvedDraftKey
     if (!key) return undefined
     let cancelled = false

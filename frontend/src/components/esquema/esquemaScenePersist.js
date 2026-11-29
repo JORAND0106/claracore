@@ -83,7 +83,12 @@ export function hasEditableEsquemaScene(meta) {
  */
 export function sceneFromSaveExtras(extras) {
   if (!extras || typeof extras !== 'object') return null
-  return normalizeEsquemaScene(extras.scene || extras.esquema_scene || extras.snapshot)
+  const title = String(extras.title || '').trim()
+  // Al guardar: migrar a formato actual y fijar título del popup si venía vacío.
+  return migrateEsquemaSceneToCurrent(
+    extras.scene || extras.esquema_scene || extras.snapshot,
+    { nombre: title },
+  )
 }
 
 /**

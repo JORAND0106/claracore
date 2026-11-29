@@ -32,16 +32,18 @@ jobs:
           import json, os
           p = os.environ["RUNNER_TEMP"] + "/esquemas_antiguos.json"
           d = json.load(open(p))
-          print("antiguos_count", d.get("antiguos_count"))
+          print("stats", json.dumps(d.get("stats"), ensure_ascii=False))
+          print("antiguos_count", d.get("antiguos_count"), "todos_count", d.get("todos_count"))
           flags = {}
           for a in d.get("antiguos") or []:
               for f in a.get("flags") or []:
                   flags[f] = flags.get(f, 0) + 1
-          print("flags", flags)
-          hits = [a for a in d.get("antiguos") or [] if a.get("numero") in (164, "164")]
-          print("numero_164", len(hits))
-          for h in hits[:5]:
-              print(json.dumps(h, ensure_ascii=False))
+          print("flags_antiguos", flags)
+          for n in (164, 235):
+              hits = [a for a in (d.get("antiguos") or []) + (d.get("highlights") or []) if a.get("numero") == n]
+              print(f"numero_{n}", len(hits))
+              for h in hits[:5]:
+                  print(json.dumps(h, ensure_ascii=False)[:400])
           PY
       - uses: actions/upload-artifact@v4
         if: always()

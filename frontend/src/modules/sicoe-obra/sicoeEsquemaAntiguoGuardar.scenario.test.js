@@ -144,7 +144,7 @@ describe('caso · esquema antiguo editar + renombrar + guardar', () => {
     assert.match(modal, /editTargetRef/)
   })
 
-  it('editor: popup de título prefija esquemaNombre; no usa título de ventana', () => {
+  it('editor: migra legacy al abrir; popup de título prefija esquemaNombre', () => {
     const editor = readFileSync(
       join(__dirname, '../../components/esquema/EsquemaEditorModal.jsx'),
       'utf8',
@@ -154,6 +154,29 @@ describe('caso · esquema antiguo editar + renombrar + guardar', () => {
     assert.match(editor, /lastSavedTitleRef/)
     assert.match(editor, /titleChanged/)
     assert.match(editor, /\(Editar\|Nuevo\)/)
+    assert.match(editor, /migrateEsquemaSceneToCurrent\(initialSceneSnapshot/)
+  })
+
+  it('sceneFromSaveExtras migra y aplica extras.title', () => {
+    const persist = readFileSync(
+      join(__dirname, '../../components/esquema/esquemaScenePersist.js'),
+      'utf8',
+    )
+    assert.match(persist, /function sceneFromSaveExtras/)
+    assert.match(persist, /migrateEsquemaSceneToCurrent/)
+    assert.match(persist, /extras\.title/)
+  })
+
+  it('App registro y Bitácora persisten extras.title al reeditar', () => {
+    const app = readFileSync(join(__dirname, '../../App.jsx'), 'utf8')
+    assert.match(app, /nombre:\s*nombreEsquema/)
+    assert.match(app, /esquemaNombre=\{/)
+    const bitSrc = readFileSync(
+      join(__dirname, '../seguimiento/BitacoraAdjuntos.jsx'),
+      'utf8',
+    )
+    assert.match(bitSrc, /extras\?\.title/)
+    assert.match(bitSrc, /nombre:\s*nombreNuevo/)
   })
 
   it('contrato + test:esquema', () => {
