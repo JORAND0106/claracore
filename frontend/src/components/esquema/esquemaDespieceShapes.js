@@ -4,6 +4,11 @@
  */
 import { newDespieceId, spiralDevelopedLengthCm } from './esquemaDespiece.js'
 import { worldToMeters } from './esquemaGeometry.js'
+import {
+  blankSegmentsForSegmented,
+  buildSegmentedShapeGeometry,
+  VARILLA_SEGMENTOS_ID,
+} from './esquemaDespieceSegmented.js'
 
 /** @typedef {{ id: string, name: string, path: string }} SegDef */
 
@@ -12,7 +17,7 @@ import { worldToMeters } from './esquemaGeometry.js'
  *   id: string,
  *   nombre: string,
  *   builtin: boolean,
- *   kind: 'linear'|'spiral'|'circle'|'custom',
+ *   kind: 'linear'|'spiral'|'circle'|'custom'|'segmented',
  *   segments: SegDef[],
  *   viewBox: string,
  *   thumbPath?: string,
@@ -134,9 +139,11 @@ export const DESPIECE_BUILTIN_SHAPES = Object.freeze([
     thumbPath: 'M 20 50 Q 40 20 60 50 T 100 50',
   },
   {
+    // Legado: se conserva para posiciones ya guardadas; no se ofrece en nuevas (C-DES-09).
     id: 'escalonada_z',
     nombre: 'Varilla escalonada (Z)',
     builtin: true,
+    legacy: true,
     kind: 'linear',
     viewBox: '0 0 160 80',
     segments: [
@@ -145,20 +152,39 @@ export const DESPIECE_BUILTIN_SHAPES = Object.freeze([
       { id: 'c', name: 'Tramo C', path: 'M 90 60 L 145 60', labelAt: { x: 118, y: 72 } },
     ],
   },
+  {
+    id: VARILLA_SEGMENTOS_ID,
+    nombre: 'Varilla por segmentos',
+    builtin: true,
+    kind: 'segmented',
+    viewBox: '0 0 140 100',
+    // Miniatura estática; el preview real se regenera con buildSegmentedShapeGeometry.
+    segments: [
+      { id: 's1', name: 'Segmento 1', path: 'M 30 20 L 30 55', labelAt: { x: 18, y: 38 } },
+      { id: 's2', name: 'Segmento 2', path: 'M 30 55 L 90 55', labelAt: { x: 60, y: 66 } },
+      { id: 's3', name: 'Segmento 3', path: 'M 90 55 L 110 30', labelAt: { x: 112, y: 40 } },
+    ],
+    thumbPath: 'M 30 20 L 30 55 L 90 55 L 110 30',
+  },
 ])
 
 export function getBuiltinShape(id) {
   return DESPIECE_BUILTIN_SHAPES.find((s) => s.id === id) || null
 }
 
-export function listBuiltinShapes() {
-  return DESPIECE_BUILTIN_SHAPES.map((s) => ({ ...s }))
+export function listBuiltinShapes({ includeLegacy = true } = {}) {
+  return DESPIECE_BUILTIN_SHAPES
+    .filter((s) => includeLegacy || !s.legacy)
+    .map((s) => ({ ...s }))
 }
 
 /** Inicializa segmentos vacíos según la forma. */
 export function blankSegmentsForShape(shape) {
   if (!shape) return []
   if (shape.kind === 'spiral') return []
+  if (shape.kind === 'segmented' || shape.id === VARILLA_SEGMENTOS_ID) {
+    return blankSegmentsForSegmented(1)
+  }
   return (shape.segments || []).map((s) => ({
     id: s.id,
     name: s.name,
@@ -170,6 +196,8 @@ export function blankSegmentsForShape(shape) {
     contrib: Number(s.contrib) > 0 ? Number(s.contrib) : 1,
   }))
 }
+
+export { buildSegmentedShapeGeometry, VARILLA_SEGMENTOS_ID }
 
 export { normalizeDespiecePosition } from './esquemaDespiece.js'
 
