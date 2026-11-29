@@ -259,14 +259,30 @@ def scan(sb, *, contrato_id: Optional[int] = None, max_rows: int = 50000) -> dic
     highlight_nums = {164, 235}
     highlights = [a for a in antiguos + todos_resumen if a.get("numero") in highlight_nums]
 
+    # Nombres que parecen archivo temporal (síntoma del bug de no guardar título).
+    nombre_archivo = [
+        t for t in todos_resumen
+        if isinstance(t.get("nombre"), str)
+        and (
+            t["nombre"].lower().endswith(".png")
+            or t["nombre"].lower().startswith("esquema_")
+            or t["nombre"].lower().startswith("esquema-")
+        )
+    ]
+
     return {
         "ok": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "esquema_scene_version_actual": ESQUEMA_SCENE_VERSION,
-        "stats": stats,
+        "stats": {
+            **stats,
+            "nombre_tipo_archivo_count": len(nombre_archivo),
+        },
         "antiguos_count": len(antiguos),
         "antiguos": antiguos,
         "todos_count": len(todos_resumen),
+        "todos": todos_resumen,
+        "nombre_tipo_archivo": nombre_archivo,
         "highlights": highlights,
     }
 
