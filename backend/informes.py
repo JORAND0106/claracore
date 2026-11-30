@@ -7813,6 +7813,7 @@ def _datos_cc_mes_002_acta_completo(
     return {
         "contrato": contrato,
         "acta": ac,
+        "items_agg": items_agg,
         "numeros": numeros,
         "by_item": by_item,
         "nrpo": nrpo,
@@ -9197,6 +9198,7 @@ def _cc_mes_002_acta_completo_ctx(
     )
     numeros = datos["numeros"]
     by_item = datos["by_item"]
+    items_agg = datos.get("items_agg") or []
     contrato = datos["contrato"]
     usuario_nombre = datos["usuario_nombre"]
     usuario_cargo = datos["usuario_cargo"]
