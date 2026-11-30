@@ -2657,9 +2657,9 @@ def _ccd_enviar_correo_confirmacion_firma(
     elif corte_id is not None:
         try:
             cor = _row("subcontratista_cortes", "consecutivo", id=corte_id)
-            ref_doc = f"Corte N°: {str((cor or {}).get('consecutivo') or '').strip() or '—'}"
+            ref_doc = f"Corte No. {str((cor or {}).get('consecutivo') or '').strip() or '—'}"
         except Exception:
-            ref_doc = "Corte N°: —"
+            ref_doc = "Corte No. —"
     ahora = datetime.now(ZoneInfo("America/Bogota")).strftime("%d/%m/%Y %H:%M %Z")
     ref_line = (f"{ref_doc}\n" if ref_doc else "")
     body = (
@@ -15069,7 +15069,7 @@ def _fill_memoria_excel_ws(
                 [
                     ("CONTRATO", str(contrato.get("numero") or "—")),
                     ("SUB CONTRATISTA", str(sub.get("razon_social") or "—")),
-                    ("CORTE N°", corte_lbl),
+                    ("CORTE No.", corte_lbl),
                     ("PERÍODO", periodo),
                 ],
                 cap_val,
@@ -15297,7 +15297,7 @@ def _fill_memoria_excel_ws(
     graficos = _dedupe_graficos_memoria(registros)
     fr = tot_r + 2
     ws.merge_cells(start_row=fr, start_column=1, end_row=fr, end_column=10)
-    cap_foto = f"REGISTRO FOTOGRÁFICO — ÍTEM {item_info.get('item_numero', '')} | Corte N° {corte.get('consecutivo', '')}"
+    cap_foto = f"REGISTRO FOTOGRÁFICO — ÍTEM {item_info.get('item_numero', '')} | Corte No. {corte.get('consecutivo', '')}"
     if conc_meta and (pie_fotos_contexto or "").strip():
         cap_foto = f"REGISTRO FOTOGRÁFICO — ÍTEM {item_info.get('item_numero', '')} | {pie_fotos_contexto}"
     fb = ws.cell(row=fr, column=1, value=cap_foto)
@@ -15360,7 +15360,7 @@ def _fill_memoria_excel_ws(
     if graficos:
         gr = pr + 1
         ws.merge_cells(start_row=gr, start_column=1, end_row=gr, end_column=10)
-        cap_gr = f"REGISTRO GRÁFICO — ÍTEM {item_info.get('item_numero', '')} | Corte N° {corte.get('consecutivo', '')}"
+        cap_gr = f"REGISTRO GRÁFICO — ÍTEM {item_info.get('item_numero', '')} | Corte No. {corte.get('consecutivo', '')}"
         if conc_meta and (pie_fotos_contexto or "").strip():
             cap_gr = f"REGISTRO GRÁFICO — ÍTEM {item_info.get('item_numero', '')} | {pie_fotos_contexto}"
         gb = ws.cell(row=gr, column=1, value=cap_gr)
@@ -18842,7 +18842,7 @@ def _html_memoria_item_body(
                 [
                     ("CONTRATO", str(contrato.get("numero") or "")),
                     ("SUB CONTRATISTA", str(sub.get("razon_social") or "")),
-                    ("CORTE N°", _corte_consecutivo_fmt(corte)),
+                    ("CORTE No.", _corte_consecutivo_fmt(corte)),
                     ("PERÍODO", f"{_fd(corte.get('fecha_inicio'))} — {_fd(corte.get('fecha_fin'))}"),
                 ],
                 cap_val,
@@ -19017,7 +19017,7 @@ def _html_memoria_item_body(
     if pie_fotos_contexto:
         pie_foto = _h(pie_fotos_contexto)
     else:
-        pie_foto = f'Corte N° {_h(corte.get("consecutivo",""))}'
+        pie_foto = f'Corte No. {_h(corte.get("consecutivo",""))}'
 
     def _celda_media_slot(
         url: Optional[str],

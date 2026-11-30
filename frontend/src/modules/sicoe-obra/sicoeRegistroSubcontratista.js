@@ -50,17 +50,9 @@ export function sicoeNombreSubcontratistaRegistro({
   return reporte?.subcontratista_nombre || null
 }
 
-/** Número de corte: prioriza corte_id del registro sobre corte_numero del reporte. */
-export function sicoeCorteNumeroDeRegistro({
-  registro = null,
-  reporte = null,
-  listaCortes = [],
-} = {}) {
-  const cid = registro?.corte_id
-  if (cid != null && String(cid).trim() !== '') {
-    const found = (listaCortes || []).find((c) => String(c?.id) === String(cid))
-    if (found?.consecutivo != null) return found.consecutivo
-    return cid
-  }
-  return reporte?.corte_numero ?? null
-}
+/** Número real (consecutivo). Nunca el id interno. */
+export {
+  sicoeCorteNumeroDeRegistro,
+  sicoeCorteTooltipPeriodo,
+  sicoeFmtCorteNo,
+} from './sicoeCorteEtiqueta.js'

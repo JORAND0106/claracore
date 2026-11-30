@@ -51,7 +51,7 @@ describe('sicoeRegistroSubcontratista', () => {
     )
   })
 
-  it('corte: prioriza corte_id del registro', () => {
+  it('corte: muestra consecutivo real; nunca el id interno', () => {
     assert.equal(
       sicoeCorteNumeroDeRegistro({
         registro: { corte_id: 55 },
@@ -62,11 +62,20 @@ describe('sicoeRegistroSubcontratista', () => {
     )
     assert.equal(
       sicoeCorteNumeroDeRegistro({
+        registro: { corte_id: 55, corte_numero: 2 },
+        reporte: { corte_numero: 3 },
+        listaCortes: [],
+      }),
+      2,
+    )
+    // Sin mapa ni corte_numero: no inventar con el id interno.
+    assert.equal(
+      sicoeCorteNumeroDeRegistro({
         registro: { corte_id: 55 },
         reporte: { corte_numero: 3 },
         listaCortes: [],
       }),
-      55,
+      null,
     )
   })
 })

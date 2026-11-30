@@ -4768,7 +4768,7 @@ export default function ModuloInformes({
                       </option>
                       {cortes.map((c) => (
                         <option key={c.id} value={c.id}>
-                          Corte N° {c.consecutivo} · {fmtFecha(c.fecha_inicio)} → {fmtFecha(c.fecha_fin)} · {(c.tipo_periodo || '').toUpperCase()}
+                          Corte No. {c.consecutivo} · {fmtFecha(c.fecha_inicio)} → {fmtFecha(c.fecha_fin)} · {(c.tipo_periodo || '').toUpperCase()}
                         </option>
                       ))}
                     </select>
@@ -4779,7 +4779,7 @@ export default function ModuloInformes({
                   label: 'Periodo',
                   control: (
                     <span style={{ fontSize: 'var(--cc-sm)', color: sheetSub.textMuted }}>
-                      {fmtFecha(corteSel.fecha_inicio)} → {fmtFecha(corteSel.fecha_fin)} · {(corteSel.tipo_periodo || '').toUpperCase()} · N° {corteSel.consecutivo}
+                      {fmtFecha(corteSel.fecha_inicio)} → {fmtFecha(corteSel.fecha_fin)} · {(corteSel.tipo_periodo || '').toUpperCase()} · Corte No. {corteSel.consecutivo}
                     </span>
                   ),
                 }] : []),
