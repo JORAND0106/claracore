@@ -7614,13 +7614,8 @@ def _sub_corte_dummy_memoria() -> tuple:
     return ({"razon_social": "—", "nombre_contacto": "—"}, {"consecutivo": "—", "fecha_inicio": None, "fecha_fin": None})
 
 
-@router.get("/{contrato_id}/pdf/cc-sem-001/semana/{semana_id}")
-def pdf_cc_sem_001_semana(
-    contrato_id: int,
-    semana_id: int,
-    current_user=Depends(_get_user),
-):
-    _perm_informes_ccd(current_user, "ver")
+def _contexto_cc_sem_001(contrato_id: int, semana_id: int, current_user: dict) -> Dict[str, Any]:
+    """Fuente única PDF+Excel CC-SEM-001: ítems, total y metadatos de banda."""
     if not _semana_pertenece_contrato(contrato_id, semana_id):
         raise HTTPException(404, "Semana no encontrada en este contrato")
     reg = fetch_registros_conciliacion(_sb, contrato_id, semana_id=semana_id)
@@ -7630,22 +7625,236 @@ def pdf_cc_sem_001_semana(
     nsem = sm.get("numero_semana")
     fi = str(sm.get("fecha_inicio") or "—")
     ff = str(sm.get("fecha_fin") or "—")
+    contrato = _row(
+        "contratos",
+        "numero, objeto, contratista, nit, interventoria, logo_contratista",
+        id=contrato_id,
+    )
+    if not contrato:
+        raise HTTPException(404, "Contrato no encontrado")
+    u = current_user if isinstance(current_user, dict) else dict(current_user)
+    return {
+        "contrato": contrato,
+        "semana": sm,
+        "items": items,
+        "total_costo": float(total or 0.0),
+        "nsem": nsem,
+        "fi": fi,
+        "ff": ff,
+        "c3_label": "SEMANA",
+        "c3_value": f"N° {nsem}",
+        "c4_label": "VIGENCIA",
+        "c4_value": f"{fi} — {ff}",
+        "pie_contexto": (
+            f"Semana N° {nsem} · {fi} — {ff} · Registros nivel 3 aprobados y bloqueados"
+        ),
+        "titulo_documento": (
+            "INFORME EJECUCIÓN SEMANAL (CONCILIACIÓN INTERVENTORÍA–CONTRATISTA)"
+        ),
+        "usuario_nombre": f"{u.get('nombre','')} {u.get('apellidos','')}".strip() or "—",
+        "usuario_cargo": u.get("cargo_nombre", "—") or "—",
+    }
+
+
+def _contexto_cc_sem_002_item(
+    contrato_id: int, semana_id: int, item_numero: str, current_user: dict
+) -> Dict[str, Any]:
+    """Fuente única PDF+Excel CC-SEM-002 por ítem."""
+    if not _semana_pertenece_contrato(contrato_id, semana_id):
+        raise HTTPException(404, "Semana no encontrada en este contrato")
+    registros = fetch_registros_memoria_conciliacion(
+        _sb, contrato_id, item_numero, semana_id=semana_id, item_exacto=True
+    )
+    if not registros:
+        raise HTTPException(404, "No hay registros para este ítem y semana")
+    contrato = _row(
+        "contratos",
+        "numero, objeto, contratista, nit, interventoria, logo_contratista",
+        id=contrato_id,
+    )
+    if not contrato:
+        raise HTTPException(404, "Contrato no encontrado")
+    u = current_user if isinstance(current_user, dict) else dict(current_user)
+    item_info = _item_info_desde_registros(registros, item_numero)
+    sm = _row("so_semanas", "numero_semana, fecha_inicio, fecha_fin", id=semana_id) or {}
+    nsem = sm.get("numero_semana")
+    fi = str(sm.get("fecha_inicio") or "—")
+    ff = str(sm.get("fecha_fin") or "—")
+    conc_meta = {
+        "titulo": "RESUMEN ACTIVIDADES — CONCILIACIÓN SEMANAL (INTERVENTORÍA–CONTRATISTA)",
+        "codigo": CODIGO_FORMATO_CCD_CC_SEM_002,
+        "cells": [
+            ("CONTRATO", str(contrato.get("numero") or "")),
+            ("SEMANA", f"N° {nsem}"),
+            ("VIGENCIA", f"{fi} — {ff}"),
+            ("REFERENCIA", "Cantidades ejecutadas — conciliación"),
+        ],
+    }
+    fmt = CODIGO_FORMATO_CCD_CC_SEM_002
+    firma_cfg = _get_firma_cfg_para_documento(
+        contrato_id, fmt, contexto_tipo="semana", contexto_id=semana_id
+    )
+    sub, corte = _sub_corte_dummy_memoria()
+    return {
+        "contrato": contrato,
+        "registros": registros,
+        "item_info": item_info,
+        "sm": sm,
+        "nsem": nsem,
+        "fi": fi,
+        "ff": ff,
+        "conc_meta": conc_meta,
+        "firma_cfg": firma_cfg,
+        "fmt": fmt,
+        "sub": sub,
+        "corte": corte,
+        "pie_fotos_contexto": f"Semana N° {nsem} · {fi} — {ff}",
+        "usuario_nombre": f"{u.get('nombre','')} {u.get('apellidos','')}".strip() or "—",
+        "usuario_cargo": u.get("cargo_nombre", "—") or "—",
+    }
+
+
+def _contexto_cc_mes_002_item(
+    contrato_id: int,
+    acta_id: int,
+    item_numero: str,
+    current_user: dict,
+    *,
+    nivel_aprobacion: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Fuente única PDF+Excel CC-MES-002 por ítem."""
+    if not _acta_pertenece_contrato(contrato_id, acta_id):
+        raise HTTPException(404, "Acta no encontrada en este contrato")
+    registros = fetch_registros_memoria_cc_mes_alineado_acta(
+        _sb,
+        contrato_id,
+        item_numero,
+        acta_rpo_id=acta_id,
+        item_exacto=True,
+        nivel_aprobacion=nivel_aprobacion,
+    )
+    registros = _filtrar_registros_memorias_al_informe(contrato_id, registros)
+    if not registros:
+        raise HTTPException(404, "No hay registros para este ítem y acta")
+    contrato = _row(
+        "contratos",
+        "numero, objeto, contratista, nit, interventoria, logo_contratista",
+        id=contrato_id,
+    )
+    if not contrato:
+        raise HTTPException(404, "Contrato no encontrado")
+    u = current_user if isinstance(current_user, dict) else dict(current_user)
+    item_info = _item_info_desde_registros(registros, item_numero)
+    ac = _row("actas", "numero_rpo, consecutivo, fecha_inicio, fecha_fin", id=acta_id) or {}
+    nrpo = str(ac.get("numero_rpo") or ac.get("consecutivo") or acta_id)
+    cons = str(ac.get("consecutivo") or "—")
+    conc_meta = _conc_meta_cc_mes_002(contrato, ac)
+    fmt = CODIGO_FORMATO_CCD_CC_MES_002
+    firma_cfg = _get_firma_cfg_para_documento(
+        contrato_id, fmt, contexto_tipo="acta_rpo", contexto_id=acta_id
+    )
+    sub, corte = _sub_corte_dummy_memoria()
+    return {
+        "contrato": contrato,
+        "acta": ac,
+        "registros": registros,
+        "item_info": item_info,
+        "nrpo": nrpo,
+        "cons": cons,
+        "conc_meta": conc_meta,
+        "firma_cfg": firma_cfg,
+        "fmt": fmt,
+        "sub": sub,
+        "corte": corte,
+        "pie_fotos_contexto": f"Acta RPO {nrpo} · cons. {cons}",
+        "usuario_nombre": f"{u.get('nombre','')} {u.get('apellidos','')}".strip() or "—",
+        "usuario_cargo": u.get("cargo_nombre", "—") or "—",
+    }
+
+
+def _datos_cc_mes_002_acta_completo(
+    contrato_id: int,
+    acta_id: int,
+    current_user: dict,
+    *,
+    nivel_aprobacion: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Datos compartidos PDF+Excel CC-MES-002 completo (sin HTML ni firmas URI)."""
+    if not _acta_pertenece_contrato(contrato_id, acta_id):
+        raise HTTPException(404, "Acta no encontrada en este contrato")
+    todos = fetch_registros_memoria_cc_mes_acta_todos(
+        _sb, contrato_id, acta_id, nivel_aprobacion=nivel_aprobacion
+    )
+    todos = _filtrar_registros_memorias_al_informe(contrato_id, todos)
+    if not todos:
+        raise HTTPException(
+            status_code=404,
+            detail="No hay registros aprobados en esta acta para generar memorias",
+        )
+    items_agg, _total = aggregate_items_conciliacion(todos)
+    _sort_items_corte_por_item_numero_asc(items_agg)
+    numeros = [
+        (it.get("item_numero") or "").strip()
+        for it in items_agg
+        if (it.get("item_numero") or "").strip()
+    ]
+    by_item = {k: regs for k, regs in group_registros_memoria_por_item(todos)}
+    contrato = _row(
+        "contratos",
+        "numero, objeto, contratista, nit, interventoria, logo_contratista",
+        id=contrato_id,
+    )
+    if not contrato:
+        raise HTTPException(404, "Contrato no encontrado")
+    u = current_user if isinstance(current_user, dict) else dict(current_user)
+    ac = _row("actas", "numero_rpo, consecutivo, fecha_inicio, fecha_fin", id=acta_id) or {}
+    nrpo = str(ac.get("numero_rpo") or ac.get("consecutivo") or acta_id)
+    cons = str(ac.get("consecutivo") or "—")
+    return {
+        "contrato": contrato,
+        "acta": ac,
+        "numeros": numeros,
+        "by_item": by_item,
+        "nrpo": nrpo,
+        "cons": cons,
+        "conc_meta": _conc_meta_cc_mes_002(contrato, ac),
+        "firma_cfg": _get_firma_cfg_para_documento(
+            contrato_id,
+            CODIGO_FORMATO_CCD_CC_MES_002,
+            contexto_tipo="acta_rpo",
+            contexto_id=acta_id,
+        ),
+        "fmt": CODIGO_FORMATO_CCD_CC_MES_002,
+        "pie": f"Acta RPO {nrpo} · cons. {cons}",
+        "usuario_nombre": f"{u.get('nombre','')} {u.get('apellidos','')}".strip() or "—",
+        "usuario_cargo": u.get("cargo_nombre", "—") or "—",
+    }
+
+
+@router.get("/{contrato_id}/pdf/cc-sem-001/semana/{semana_id}")
+def pdf_cc_sem_001_semana(
+    contrato_id: int,
+    semana_id: int,
+    current_user=Depends(_get_user),
+):
+    _perm_informes_ccd(current_user, "ver")
+    ctx = _contexto_cc_sem_001(contrato_id, semana_id, current_user)
     pdf_bytes = _pdf_bytes_conciliacion_informe_v1(
         contrato_id,
         current_user,
         formato_codigo=CODIGO_FORMATO_CCD_CC_SEM_001,
         contexto_tipo="semana",
         contexto_id=semana_id,
-        titulo_documento="INFORME EJECUCIÓN SEMANAL (CONCILIACIÓN INTERVENTORÍA–CONTRATISTA)",
-        c3_label="SEMANA",
-        c3_value=f"N° {nsem}",
-        c4_label="VIGENCIA",
-        c4_value=f"{fi} — {ff}",
-        pie_contexto=f"Semana N° {nsem} · {fi} — {ff} · Registros nivel 3 aprobados y bloqueados",
-        items=items,
-        total_costo=total,
+        titulo_documento=ctx["titulo_documento"],
+        c3_label=ctx["c3_label"],
+        c3_value=ctx["c3_value"],
+        c4_label=ctx["c4_label"],
+        c4_value=ctx["c4_value"],
+        pie_contexto=ctx["pie_contexto"],
+        items=ctx["items"],
+        total_costo=ctx["total_costo"],
     )
-    fname = _safe_filename_part(f"CC-SEM-001_semana_{nsem}.pdf")
+    fname = _safe_filename_part(f"CC-SEM-001_semana_{ctx['nsem']}.pdf")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -7893,40 +8102,9 @@ def pdf_cc_sem_002_semana(
     current_user=Depends(_get_user),
 ):
     _perm_informes_ccd(current_user, "ver")
-    if not _semana_pertenece_contrato(contrato_id, semana_id):
-        raise HTTPException(404, "Semana no encontrada en este contrato")
-    registros = fetch_registros_memoria_conciliacion(
-        _sb, contrato_id, item_numero, semana_id=semana_id, item_exacto=True
-    )
-    if not registros:
-        raise HTTPException(404, "No hay registros para este ítem y semana")
-    contrato = _row(
-        "contratos",
-        "numero, objeto, contratista, nit, interventoria, logo_contratista",
-        id=contrato_id,
-    )
-    if not contrato:
-        raise HTTPException(404, "Contrato no encontrado")
-    u = current_user if isinstance(current_user, dict) else dict(current_user)
-    usuario_nombre = f"{u.get('nombre','')} {u.get('apellidos','')}".strip() or "—"
-    usuario_cargo = u.get("cargo_nombre", "—") or "—"
-    item_info = _item_info_desde_registros(registros, item_numero)
-    sm = _row("so_semanas", "numero_semana, fecha_inicio, fecha_fin", id=semana_id) or {}
-    nsem = sm.get("numero_semana")
-    fi = str(sm.get("fecha_inicio") or "—")
-    ff = str(sm.get("fecha_fin") or "—")
-    conc_meta = {
-        "titulo": "RESUMEN ACTIVIDADES — CONCILIACIÓN SEMANAL (INTERVENTORÍA–CONTRATISTA)",
-        "codigo": CODIGO_FORMATO_CCD_CC_SEM_002,
-        "cells": [
-            ("CONTRATO", str(contrato.get("numero") or "")),
-            ("SEMANA", f"N° {nsem}"),
-            ("VIGENCIA", f"{fi} — {ff}"),
-            ("REFERENCIA", "Cantidades ejecutadas — conciliación"),
-        ],
-    }
-    fmt = CODIGO_FORMATO_CCD_CC_SEM_002
-    firma_cfg = _get_firma_cfg_para_documento(contrato_id, fmt, contexto_tipo="semana", contexto_id=semana_id)
+    ctx = _contexto_cc_sem_002_item(contrato_id, semana_id, item_numero, current_user)
+    fmt = ctx["fmt"]
+    firma_cfg = ctx["firma_cfg"]
     fc = firma_cfg or {}
     e_uid = _opt_usuario_id(fc.get("elaboro_usuario_id"))
     r_uid = _opt_usuario_id(fc.get("reviso_usuario_id"))
@@ -7946,22 +8124,21 @@ def pdf_cc_sem_002_semana(
     elaboro_marca, reviso_marca, aprobo_marca = _ccd_marcas_tres_slots_contexto(
         contrato_id, "semana", semana_id, fmt
     )
-    sub, corte = _sub_corte_dummy_memoria()
     html = _html_memoria_item(
-        contrato,
-        sub,
-        corte,
-        item_info,
-        registros,
-        usuario_nombre,
-        usuario_cargo,
+        ctx["contrato"],
+        ctx["sub"],
+        ctx["corte"],
+        ctx["item_info"],
+        ctx["registros"],
+        ctx["usuario_nombre"],
+        ctx["usuario_cargo"],
         firma_cfg=firma_cfg,
         elaboro_firma_data_uri=elaboro_uri,
         reviso_firma_data_uri=reviso_uri,
-        conc_meta=conc_meta,
+        conc_meta=ctx["conc_meta"],
         aprobo_firma_data_uri=aprobo_uri,
         aprobo_interventoria_desde_config=True,
-        pie_fotos_contexto=f"Semana N° {nsem} · {fi} — {ff}",
+        pie_fotos_contexto=ctx["pie_fotos_contexto"],
         estilo_formato_codigo=fmt,
         elaboro_marca=elaboro_marca,
         reviso_marca=reviso_marca,
@@ -7969,7 +8146,7 @@ def pdf_cc_sem_002_semana(
     )
     pdf_bytes = _to_pdf(html)
     item_safe = _safe_filename_part(item_numero.replace("/", "-").replace(" ", ""))
-    fname = _safe_filename_part(f"CC-SEM-002_semana{nsem}_{item_safe}.pdf")
+    fname = _safe_filename_part(f"CC-SEM-002_semana{ctx['nsem']}_{item_safe}.pdf")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -8117,37 +8294,12 @@ def pdf_cc_mes_002_acta(
     current_user=Depends(_get_user),
 ):
     _perm_informes_ccd(current_user, "ver")
-    if not _acta_pertenece_contrato(contrato_id, acta_id):
-        raise HTTPException(404, "Acta no encontrada en este contrato")
     niv = _nivel_aprobacion_mes_query(contrato_id, nivel_aprobacion)
-    registros = fetch_registros_memoria_cc_mes_alineado_acta(
-        _sb,
-        contrato_id,
-        item_numero,
-        acta_rpo_id=acta_id,
-        item_exacto=True,
-        nivel_aprobacion=niv,
+    ctx = _contexto_cc_mes_002_item(
+        contrato_id, acta_id, item_numero, current_user, nivel_aprobacion=niv
     )
-    registros = _filtrar_registros_memorias_al_informe(contrato_id, registros)
-    if not registros:
-        raise HTTPException(404, "No hay registros para este ítem y acta")
-    contrato = _row(
-        "contratos",
-        "numero, objeto, contratista, nit, interventoria, logo_contratista",
-        id=contrato_id,
-    )
-    if not contrato:
-        raise HTTPException(404, "Contrato no encontrado")
-    u = current_user if isinstance(current_user, dict) else dict(current_user)
-    usuario_nombre = f"{u.get('nombre','')} {u.get('apellidos','')}".strip() or "—"
-    usuario_cargo = u.get("cargo_nombre", "—") or "—"
-    item_info = _item_info_desde_registros(registros, item_numero)
-    ac = _row("actas", "numero_rpo, consecutivo, fecha_inicio, fecha_fin", id=acta_id) or {}
-    nrpo = str(ac.get("numero_rpo") or ac.get("consecutivo") or acta_id)
-    cons = str(ac.get("consecutivo") or "—")
-    conc_meta = _conc_meta_cc_mes_002(contrato, ac)
-    fmt = CODIGO_FORMATO_CCD_CC_MES_002
-    firma_cfg = _get_firma_cfg_para_documento(contrato_id, fmt, contexto_tipo="acta_rpo", contexto_id=acta_id)
+    fmt = ctx["fmt"]
+    firma_cfg = ctx["firma_cfg"]
     fc = firma_cfg or {}
     e_uid = _opt_usuario_id(fc.get("elaboro_usuario_id"))
     r_uid = _opt_usuario_id(fc.get("reviso_usuario_id"))
@@ -8167,22 +8319,21 @@ def pdf_cc_mes_002_acta(
     elaboro_marca, reviso_marca, aprobo_marca = _ccd_marcas_tres_slots_contexto(
         contrato_id, "acta_rpo", acta_id, fmt
     )
-    sub, corte = _sub_corte_dummy_memoria()
     html = _html_memoria_item(
-        contrato,
-        sub,
-        corte,
-        item_info,
-        registros,
-        usuario_nombre,
-        usuario_cargo,
+        ctx["contrato"],
+        ctx["sub"],
+        ctx["corte"],
+        ctx["item_info"],
+        ctx["registros"],
+        ctx["usuario_nombre"],
+        ctx["usuario_cargo"],
         firma_cfg=firma_cfg,
         elaboro_firma_data_uri=elaboro_uri,
         reviso_firma_data_uri=reviso_uri,
-        conc_meta=conc_meta,
+        conc_meta=ctx["conc_meta"],
         aprobo_firma_data_uri=aprobo_uri,
         aprobo_interventoria_desde_config=True,
-        pie_fotos_contexto=f"Acta RPO {nrpo} · cons. {cons}",
+        pie_fotos_contexto=ctx["pie_fotos_contexto"],
         estilo_formato_codigo=fmt,
         firmas_pie=True,
         elaboro_marca=elaboro_marca,
@@ -8191,7 +8342,7 @@ def pdf_cc_mes_002_acta(
     )
     pdf_bytes = _acercar_firmas_pie_mes(_to_pdf(html))
     item_safe = _safe_filename_part(item_numero.replace("/", "-").replace(" ", ""))
-    fname = _safe_filename_part(f"CC-MES-002_acta_{nrpo}_{item_safe}.pdf")
+    fname = _safe_filename_part(f"CC-MES-002_acta_{ctx['nrpo']}_{item_safe}.pdf")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -8422,7 +8573,11 @@ def pdf_cc_ger_001_pareja(
 
 
 def _excel_cc_ger_001_bytes(datos: Dict[str, Any], contrato: dict) -> bytes:
-    """Excel CC-GER-001: capítulos × 4 columnas; totales y verificación como fórmulas."""
+    """Excel CC-GER-001: misma estructura de filas que el PDF matriz (bloques/AIU/IVA/totales).
+
+    Fuente: ``_construir_datos_informe_gerencia_matriz``. Valores numéricos Round0;
+    TOTAL GENERAL CD y verificación con fórmulas SUM/resta como en el PDF.
+    """
     wb = Workbook()
     ws = wb.active
     assert ws is not None
@@ -8437,7 +8592,11 @@ def _excel_cc_ger_001_bytes(datos: Dict[str, Any], contrato: dict) -> bytes:
     thin = Side(style="thin", color="9CA3AF")
     bd = Border(left=thin, right=thin, top=thin, bottom=thin)
     fill_th = PatternFill("solid", fgColor="1E3A5F")
+    fill_blo = PatternFill("solid", fgColor="1E40AF")
+    fill_sub = PatternFill("solid", fgColor="BFDBFE")
+    fill_aiu = PatternFill("solid", fgColor="DBEAFE")
     fill_tot = PatternFill("solid", fgColor="93C5FD")
+    fill_vacta = PatternFill("solid", fgColor="86EFAC")
     fill_ver = PatternFill("solid", fgColor="FEF3C7")
     for col, h in enumerate(headers, start=1):
         cell = ws.cell(row=1, column=col, value=h)
@@ -8449,36 +8608,127 @@ def _excel_cc_ger_001_bytes(datos: Dict[str, Any], contrato: dict) -> bytes:
     for col in range(2, 6):
         ws.column_dimensions[get_column_letter(col)].width = 16
 
-    filas: List[Dict[str, Any]] = []
-    for bsec in datos.get("filas_por_bloque") or []:
-        if not isinstance(bsec, dict):
-            continue
-        for frow in bsec.get("filas") or []:
-            if isinstance(frow, dict):
-                filas.append(frow)
-    if not filas:
-        for frow in datos.get("filas_orden_capitulo") or []:
-            if isinstance(frow, dict):
-                filas.append(frow)
-
-    row = 2
-    first_data = 2
-    for frow in filas:
-        ws.cell(row=row, column=1, value=str(frow.get("capitulo") or "—")).border = bd
+    def _write_nums(r: int, src: dict, *, bold: bool = False, fill=None, skip_none: bool = False):
         for ci, key in enumerate(("c1", "c2", "c3", "c4"), start=2):
-            cell = ws.cell(row=row, column=ci, value=float(frow.get(key) or 0))
-            cell.number_format = '#,##0'
+            raw = src.get(key)
+            if skip_none and raw is None:
+                cell = ws.cell(row=r, column=ci, value="—")
+            else:
+                cell = ws.cell(row=r, column=ci, value=float(raw or 0))
+                cell.number_format = '#,##0'
             cell.border = bd
-        row += 1
-    last_data = row - 1
-    # TOTAL GENERAL (fórmulas)
+            if bold:
+                cell.font = Font(bold=True)
+            if fill is not None:
+                cell.fill = fill
+
+    aiu_pac = float(datos.get("aiu_pactado") or 0) or 0.0
+    iva_pac = float(datos.get("iva_pactado") or 0) or 0.0
+    aiu_lbl = f"AIU ({(aiu_pac * 100):g} % contrato)"
+    iva_lbl = f"IVA ({(iva_pac * 100):g} % contrato)"
+    row = 2
+    cd_rows: List[int] = []
+    bloques = datos.get("filas_por_bloque")
+    if isinstance(bloques, list) and bloques:
+        for bsec in bloques:
+            if not isinstance(bsec, dict):
+                continue
+            titb = str(bsec.get("titulo") or "")
+            cell_t = ws.cell(row=row, column=1, value=titb)
+            cell_t.font = Font(bold=True, color="FFFFFF", size=9)
+            cell_t.fill = fill_blo
+            cell_t.border = bd
+            for ci in range(2, 6):
+                c = ws.cell(row=row, column=ci, value=None)
+                c.fill = fill_blo
+                c.border = bd
+            row += 1
+            for frow in bsec.get("filas") or []:
+                if not isinstance(frow, dict):
+                    continue
+                ws.cell(row=row, column=1, value=str(frow.get("capitulo") or "—")).border = bd
+                _write_nums(row, frow)
+                cd_rows.append(row)
+                row += 1
+            st = bsec.get("subtotal") or {}
+            if bsec.get("id") == "obra":
+                st_lbl = "Subtotal Obra con AIU"
+            elif bsec.get("id") == "ensayos":
+                st_lbl = "Subtotal Obra con IVA"
+            else:
+                st_lbl = "Subtotal"
+            c_lab = ws.cell(row=row, column=1, value=st_lbl)
+            c_lab.font = Font(bold=True)
+            c_lab.fill = fill_sub
+            c_lab.border = bd
+            _write_nums(row, st, bold=True, fill=fill_sub)
+            row += 1
+            f_aiu = bsec.get("fila_aiu")
+            if bsec.get("id") == "obra" and isinstance(f_aiu, dict):
+                c_lab = ws.cell(row=row, column=1, value=aiu_lbl)
+                c_lab.font = Font(bold=True)
+                c_lab.fill = fill_aiu
+                c_lab.border = bd
+                _write_nums(row, f_aiu, bold=True, fill=fill_aiu)
+                row += 1
+            f_cd_aiu = bsec.get("fila_costo_directo_mas_aiu")
+            if bsec.get("id") == "obra" and isinstance(f_cd_aiu, dict):
+                c_lab = ws.cell(row=row, column=1, value="Costo Directo + AIU")
+                c_lab.font = Font(bold=True)
+                c_lab.fill = fill_aiu
+                c_lab.border = bd
+                _write_nums(row, f_cd_aiu, bold=True, fill=fill_aiu)
+                row += 1
+            for f_aux in bsec.get("filas_tras_costo_directo_mas_aiu") or []:
+                if not isinstance(f_aux, dict) or not f_aux.get("label"):
+                    continue
+                c_lab = ws.cell(row=row, column=1, value=str(f_aux.get("label") or "—"))
+                c_lab.font = Font(bold=True)
+                c_lab.border = bd
+                _write_nums(row, f_aux, bold=True, skip_none=True)
+                row += 1
+            f_iva = bsec.get("fila_iva")
+            if bsec.get("id") == "ensayos" and isinstance(f_iva, dict):
+                c_lab = ws.cell(row=row, column=1, value=iva_lbl)
+                c_lab.font = Font(bold=True)
+                c_lab.fill = fill_aiu
+                c_lab.border = bd
+                _write_nums(row, f_iva, bold=True, fill=fill_aiu)
+                row += 1
+            f_vt_iva = bsec.get("fila_valor_total_obra_iva")
+            if bsec.get("id") == "ensayos" and isinstance(f_vt_iva, dict):
+                c_lab = ws.cell(row=row, column=1, value="VALOR TOTAL OBRA CON IVA")
+                c_lab.font = Font(bold=True)
+                c_lab.fill = fill_sub
+                c_lab.border = bd
+                _write_nums(row, f_vt_iva, bold=True, fill=fill_sub)
+                row += 1
+    else:
+        for frow in datos.get("filas_orden_capitulo") or []:
+            if not isinstance(frow, dict):
+                continue
+            ws.cell(row=row, column=1, value=str(frow.get("capitulo") or "—")).border = bd
+            _write_nums(row, frow)
+            cd_rows.append(row)
+            row += 1
+
+    t = (datos.get("valor_total_acta") or datos.get("totales") or {}) or {}
+    c_lab = ws.cell(row=row, column=1, value="VALOR TOTAL ACTA")
+    c_lab.font = Font(bold=True)
+    c_lab.fill = fill_vacta
+    c_lab.border = bd
+    _write_nums(row, t, bold=True, fill=fill_vacta)
+    row += 1
+
+    # TOTAL GENERAL (costo directo) — SUM solo de filas de capítulo CD
     ws.cell(row=row, column=1, value="TOTAL GENERAL (costo directo)").font = Font(bold=True)
     ws.cell(row=row, column=1).fill = fill_tot
     ws.cell(row=row, column=1).border = bd
     for ci in range(2, 6):
         letter = get_column_letter(ci)
-        if last_data >= first_data:
-            cell = ws.cell(row=row, column=ci, value=f"=SUM({letter}{first_data}:{letter}{last_data})")
+        if cd_rows:
+            refs = "+".join(f"{letter}{r}" for r in cd_rows)
+            cell = ws.cell(row=row, column=ci, value=f"={refs}")
         else:
             cell = ws.cell(row=row, column=ci, value=0)
         cell.font = Font(bold=True)
@@ -8941,47 +9191,20 @@ def _cc_mes_002_acta_completo_ctx(
     *,
     nivel_aprobacion: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Contexto «todos los ítems» CC-MES-002: 1 lectura Supabase + HTML por ítem.
-
-    Antes se hacía N+1 (listado agregado + fetch memoria por ítem, cada uno con
-    matriz_params) y un HTML monolítico → RemoteProtocolError('Server disconnected')
-    y/o agotamiento al renderizar con xhtml2pdf.
-    """
-    # Una sola lectura paginada con detalle de memoria (fotos, PK, etc.).
-    todos = fetch_registros_memoria_cc_mes_acta_todos(
-        _sb, contrato_id, acta_id, nivel_aprobacion=nivel_aprobacion
+    """Contexto «todos los ítems» CC-MES-002: datos compartidos + HTML/firmas PDF."""
+    datos = _datos_cc_mes_002_acta_completo(
+        contrato_id, acta_id, current_user, nivel_aprobacion=nivel_aprobacion
     )
-    todos = _filtrar_registros_memorias_al_informe(contrato_id, todos)
-    if not todos:
-        raise HTTPException(
-            status_code=404,
-            detail="No hay registros aprobados en esta acta para generar memorias",
-        )
-    items_agg, _total = aggregate_items_conciliacion(todos)
-    _sort_items_corte_por_item_numero_asc(items_agg)
-    numeros = [
-        (it.get("item_numero") or "").strip()
-        for it in items_agg
-        if (it.get("item_numero") or "").strip()
-    ]
-    by_item = {k: regs for k, regs in group_registros_memoria_por_item(todos)}
-
-    contrato = _row(
-        "contratos",
-        "numero, objeto, contratista, nit, interventoria, logo_contratista",
-        id=contrato_id,
-    )
-    if not contrato:
-        raise HTTPException(404, "Contrato no encontrado")
-    u = current_user if isinstance(current_user, dict) else dict(current_user)
-    usuario_nombre = f"{u.get('nombre','')} {u.get('apellidos','')}".strip() or "—"
-    usuario_cargo = u.get("cargo_nombre", "—") or "—"
-    ac = _row("actas", "numero_rpo, consecutivo, fecha_inicio, fecha_fin", id=acta_id) or {}
-    nrpo = str(ac.get("numero_rpo") or ac.get("consecutivo") or acta_id)
-    cons = str(ac.get("consecutivo") or "—")
-    conc_meta = _conc_meta_cc_mes_002(contrato, ac)
-    fmt = CODIGO_FORMATO_CCD_CC_MES_002
-    firma_cfg = _get_firma_cfg_para_documento(contrato_id, fmt, contexto_tipo="acta_rpo", contexto_id=acta_id)
+    numeros = datos["numeros"]
+    by_item = datos["by_item"]
+    contrato = datos["contrato"]
+    usuario_nombre = datos["usuario_nombre"]
+    usuario_cargo = datos["usuario_cargo"]
+    nrpo = datos["nrpo"]
+    cons = datos["cons"]
+    conc_meta = datos["conc_meta"]
+    fmt = datos["fmt"]
+    firma_cfg = datos["firma_cfg"]
     fc = firma_cfg or {}
     e_uid = _opt_usuario_id(fc.get("elaboro_usuario_id"))
     r_uid = _opt_usuario_id(fc.get("reviso_usuario_id"))
@@ -15520,53 +15743,22 @@ def _cc_sem_002_item_excel_bytes(
     item_numero: str,
     current_user: dict,
 ) -> bytes:
-    """Excel CC-SEM-002 por ítem: mismo contenido lógico que el PDF semanal."""
-    if not _semana_pertenece_contrato(contrato_id, semana_id):
-        raise HTTPException(404, "Semana no encontrada en este contrato")
-    registros = fetch_registros_memoria_conciliacion(
-        _sb, contrato_id, item_numero, semana_id=semana_id, item_exacto=True
-    )
-    if not registros:
-        raise HTTPException(404, "No hay registros para este ítem y semana")
-    contrato = _row(
-        "contratos",
-        "numero, objeto, contratista, nit, interventoria, logo_contratista",
-        id=contrato_id,
-    )
-    if not contrato:
-        raise HTTPException(404, "Contrato no encontrado")
-    item_info = _item_info_desde_registros(registros, item_numero)
-    sm = _row("so_semanas", "numero_semana, fecha_inicio, fecha_fin", id=semana_id) or {}
-    nsem = sm.get("numero_semana")
-    fi = str(sm.get("fecha_inicio") or "—")
-    ff = str(sm.get("fecha_fin") or "—")
-    conc_meta = {
-        "titulo": "RESUMEN ACTIVIDADES — CONCILIACIÓN SEMANAL (INTERVENTORÍA–CONTRATISTA)",
-        "codigo": CODIGO_FORMATO_CCD_CC_SEM_002,
-        "cells": [
-            ("CONTRATO", str(contrato.get("numero") or "")),
-            ("SEMANA", f"N° {nsem}"),
-            ("VIGENCIA", f"{fi} — {ff}"),
-            ("REFERENCIA", "Cantidades ejecutadas — conciliación"),
-        ],
-    }
-    fmt = CODIGO_FORMATO_CCD_CC_SEM_002
-    firma_cfg = _get_firma_cfg_para_documento(contrato_id, fmt, contexto_tipo="semana", contexto_id=semana_id)
-    sub, corte = _sub_corte_dummy_memoria()
+    """Excel CC-SEM-002 por ítem: misma fuente que el PDF semanal."""
+    ctx = _contexto_cc_sem_002_item(contrato_id, semana_id, item_numero, current_user)
     wb = Workbook()
     ws = wb.active
     assert ws is not None
-    ws.title = _excel_sheet_name(item_info.get("item_numero"))
+    ws.title = _excel_sheet_name(ctx["item_info"].get("item_numero"))
     _fill_memoria_excel_ws(
         ws,
-        contrato,
-        sub,
-        corte,
-        item_info,
-        registros,
-        firma_cfg,
-        conc_meta=conc_meta,
-        pie_fotos_contexto=f"Semana N° {nsem} · {fi} — {ff}",
+        ctx["contrato"],
+        ctx["sub"],
+        ctx["corte"],
+        ctx["item_info"],
+        ctx["registros"],
+        ctx["firma_cfg"],
+        conc_meta=ctx["conc_meta"],
+        pie_fotos_contexto=ctx["pie_fotos_contexto"],
         aprobo_interventoria_desde_config=True,
     )
     buf = io.BytesIO()
@@ -15670,49 +15862,24 @@ def _cc_mes_002_item_excel_bytes(
     *,
     nivel_aprobacion: Optional[int] = None,
 ) -> bytes:
-    """Excel CC-MES-002 por ítem: mismo contenido lógico que el PDF mensual."""
-    if not _acta_pertenece_contrato(contrato_id, acta_id):
-        raise HTTPException(404, "Acta no encontrada en este contrato")
-    registros = fetch_registros_memoria_cc_mes_alineado_acta(
-        _sb,
-        contrato_id,
-        item_numero,
-        acta_rpo_id=acta_id,
-        item_exacto=True,
-        nivel_aprobacion=nivel_aprobacion,
+    """Excel CC-MES-002 por ítem: misma fuente que el PDF mensual."""
+    ctx = _contexto_cc_mes_002_item(
+        contrato_id, acta_id, item_numero, current_user, nivel_aprobacion=nivel_aprobacion
     )
-    registros = _filtrar_registros_memorias_al_informe(contrato_id, registros)
-    if not registros:
-        raise HTTPException(404, "No hay registros para este ítem y acta")
-    contrato = _row(
-        "contratos",
-        "numero, objeto, contratista, nit, interventoria, logo_contratista",
-        id=contrato_id,
-    )
-    if not contrato:
-        raise HTTPException(404, "Contrato no encontrado")
-    item_info = _item_info_desde_registros(registros, item_numero)
-    ac = _row("actas", "numero_rpo, consecutivo, fecha_inicio, fecha_fin", id=acta_id) or {}
-    nrpo = str(ac.get("numero_rpo") or ac.get("consecutivo") or acta_id)
-    cons = str(ac.get("consecutivo") or "—")
-    conc_meta = _conc_meta_cc_mes_002(contrato, ac)
-    fmt = CODIGO_FORMATO_CCD_CC_MES_002
-    firma_cfg = _get_firma_cfg_para_documento(contrato_id, fmt, contexto_tipo="acta_rpo", contexto_id=acta_id)
-    sub, corte = _sub_corte_dummy_memoria()
     wb = Workbook()
     ws = wb.active
     assert ws is not None
-    ws.title = _excel_sheet_name(item_info.get("item_numero"))
+    ws.title = _excel_sheet_name(ctx["item_info"].get("item_numero"))
     _fill_memoria_excel_ws(
         ws,
-        contrato,
-        sub,
-        corte,
-        item_info,
-        registros,
-        firma_cfg,
-        conc_meta=conc_meta,
-        pie_fotos_contexto=f"Acta RPO {nrpo} · cons. {cons}",
+        ctx["contrato"],
+        ctx["sub"],
+        ctx["corte"],
+        ctx["item_info"],
+        ctx["registros"],
+        ctx["firma_cfg"],
+        conc_meta=ctx["conc_meta"],
+        pie_fotos_contexto=ctx["pie_fotos_contexto"],
         aprobo_interventoria_desde_config=True,
     )
     buf = io.BytesIO()
@@ -15727,42 +15894,19 @@ def _cc_mes_002_acta_completo_excel_bytes(
     *,
     nivel_aprobacion: Optional[int] = None,
 ) -> bytes:
-    """Excel CC-MES-002: una hoja por ítem (misma lógica que PDF completo mensual)."""
-    if not _acta_pertenece_contrato(contrato_id, acta_id):
-        raise HTTPException(404, "Acta no encontrada en este contrato")
-    # Misma lectura única que el PDF consolidado (evita N+1 a Supabase).
-    todos = fetch_registros_memoria_cc_mes_acta_todos(
-        _sb, contrato_id, acta_id, nivel_aprobacion=nivel_aprobacion
+    """Excel CC-MES-002: una hoja por ítem (misma fuente de datos que PDF completo)."""
+    datos = _datos_cc_mes_002_acta_completo(
+        contrato_id, acta_id, current_user, nivel_aprobacion=nivel_aprobacion
     )
-    todos = _filtrar_registros_memorias_al_informe(contrato_id, todos)
-    if not todos:
-        raise HTTPException(404, "No hay registros en esta acta para generar memorias")
-    items_agg, _total = aggregate_items_conciliacion(todos)
-    _sort_items_corte_por_item_numero_asc(items_agg)
-    numeros = [
-        (it.get("item_numero") or "").strip()
-        for it in items_agg
-        if (it.get("item_numero") or "").strip()
-    ]
-    by_item = {k: regs for k, regs in group_registros_memoria_por_item(todos)}
+    numeros = datos["numeros"]
+    by_item = datos["by_item"]
     if not numeros:
         raise HTTPException(404, "No hay registros en esta acta para generar memorias")
-
-    contrato = _row(
-        "contratos",
-        "numero, objeto, contratista, nit, interventoria, logo_contratista",
-        id=contrato_id,
-    )
-    if not contrato:
-        raise HTTPException(404, "Contrato no encontrado")
-    ac = _row("actas", "numero_rpo, consecutivo, fecha_inicio, fecha_fin", id=acta_id) or {}
-    nrpo = str(ac.get("numero_rpo") or ac.get("consecutivo") or acta_id)
-    cons = str(ac.get("consecutivo") or "—")
-    conc_meta = _conc_meta_cc_mes_002(contrato, ac)
-    fmt = CODIGO_FORMATO_CCD_CC_MES_002
-    firma_cfg = _get_firma_cfg_para_documento(contrato_id, fmt, contexto_tipo="acta_rpo", contexto_id=acta_id)
+    contrato = datos["contrato"]
+    conc_meta = datos["conc_meta"]
+    firma_cfg = datos["firma_cfg"]
     sub, corte = _sub_corte_dummy_memoria()
-    pie = f"Acta RPO {nrpo} · cons. {cons}"
+    pie = datos["pie"]
 
     wb = Workbook()
     first = True
@@ -16785,45 +16929,29 @@ def _fill_cc_conc_001_excel_ws(
 
 
 def _cc_sem_001_excel_bytes(contrato_id: int, semana_id: int, current_user: dict) -> bytes:
-    if not _semana_pertenece_contrato(contrato_id, semana_id):
-        raise HTTPException(404, "Semana no encontrada en este contrato")
-    reg = fetch_registros_conciliacion(_sb, contrato_id, semana_id=semana_id)
-    items, total = aggregate_items_conciliacion(reg)
-    _sort_items_corte_por_item_numero_asc(items)
-    sm = _row("so_semanas", "id, numero_semana, fecha_inicio, fecha_fin", id=semana_id) or {}
-    nsem = sm.get("numero_semana")
-    fi = str(sm.get("fecha_inicio") or "—")
-    ff = str(sm.get("fecha_fin") or "—")
-    contrato = _row(
-        "contratos",
-        "numero, objeto, contratista, nit, interventoria, logo_contratista",
-        id=contrato_id,
+    ctx = _contexto_cc_sem_001(contrato_id, semana_id, current_user)
+    firma_cfg = _get_firma_cfg_para_documento(
+        contrato_id, CODIGO_FORMATO_CCD_CC_SEM_001, contexto_tipo="semana", contexto_id=semana_id
     )
-    if not contrato:
-        raise HTTPException(404, "Contrato no encontrado")
-    u = current_user if isinstance(current_user, dict) else dict(current_user)
-    usuario_nombre = f"{u.get('nombre','')} {u.get('apellidos','')}".strip() or "—"
-    usuario_cargo = u.get("cargo_nombre", "—") or "—"
-    firma_cfg = _get_firma_cfg_para_documento(contrato_id, CODIGO_FORMATO_CCD_CC_SEM_001, contexto_tipo="semana", contexto_id=semana_id)
     wb = Workbook()
     ws = wb.active
     assert ws is not None
     ws.title = "CC-SEM-001"
     _fill_cc_conc_001_excel_ws(
         ws,
-        contrato,
-        items,
-        float(total or 0.0),
-        usuario_nombre,
-        usuario_cargo,
+        ctx["contrato"],
+        ctx["items"],
+        ctx["total_costo"],
+        ctx["usuario_nombre"],
+        ctx["usuario_cargo"],
         firma_cfg,
-        titulo_documento="INFORME EJECUCIÓN SEMANAL (CONCILIACIÓN INTERVENTORÍA–CONTRATISTA)",
+        titulo_documento=ctx["titulo_documento"],
         codigo_ccd=CODIGO_FORMATO_CCD_CC_SEM_001,
-        c3_label="SEMANA",
-        c3_value=f"N° {nsem}",
-        c4_label="VIGENCIA",
-        c4_value=f"{fi} — {ff}",
-        pie_contexto=f"Semana N° {nsem} · {fi} — {ff} · Registros nivel 3 aprobados y bloqueados",
+        c3_label=ctx["c3_label"],
+        c3_value=ctx["c3_value"],
+        c4_label=ctx["c4_label"],
+        c4_value=ctx["c4_value"],
+        pie_contexto=ctx["pie_contexto"],
     )
     buf = io.BytesIO()
     wb.save(buf)
@@ -17882,10 +18010,32 @@ def _cc_conc_plan_filas_con_subtotal_capitulo(items: List[dict]) -> List[tuple]:
             out.append(("item", items[j], idx))
             idx += 1
             j += 1
-        short = cap if len(cap) <= 56 else (cap[:53] + "…")
-        out.append(("subcap", short, tot))
+        # Misma etiqueta completa que Excel (_fill_cc_conc_001_excel_ws).
+        out.append(("subcap", cap, tot))
         i = j
     return out
+
+
+def _html_cc_conc_001_thead_items(bd: str, thead_bg: str) -> str:
+    """Thead 7 cols CC-SEM-001 (alineado a Excel y a ``_html_cc_conc_001_tr_item``)."""
+    th = _sanitize_ccd_hex_color(thead_bg, "#e8e8e8")
+    fs = "7pt"
+    pad = "padding:3px 2px"
+    headers = (
+        "CAPÍTULO",
+        "ÍTEM",
+        "DESCRIPCIÓN",
+        "UNIDAD",
+        "VALOR UNIT.",
+        "CANTIDAD",
+        "COSTO DIRECTO",
+    )
+    cells = "".join(
+        f'<th style="{bd};{pad};font-size:{fs};font-weight:bold;text-align:center;'
+        f'background:{th};">{h}</th>'
+        for h in headers
+    )
+    return f"<thead><tr>{cells}</tr></thead>"
 
 
 def _html_cc_conc_001_tr_subtotal_capitulo(bd: str, cap_etiqueta: str, sum_cd: float, bg_hex: str) -> str:
@@ -18076,7 +18226,8 @@ def _html_cc_conciliacion_informe_v1(
 </table>
 """)
     parts.append('<table class="cc001-tabla-items" cellspacing="0" cellpadding="0">')
-    parts.append(_html_cc_sub_001_thead_items(bd, est["thead_bg"]))
+    # Thead 7 cols (no el thead 12 cols de CC-SUB-001): mismo encabezado que Excel.
+    parts.append(_html_cc_conc_001_thead_items(bd, est["thead_bg"]))
     parts.append("<tbody>")
     if not items:
         parts.append(
