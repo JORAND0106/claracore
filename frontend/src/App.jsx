@@ -306,9 +306,10 @@ import {
 } from './modules/sicoe-obra/sicoeBorradores'
 import { sicoeEstadoAlEnviarReporte } from './modules/sicoe-obra/sicoeEstadoAlEnviarReporte'
 import { alertaErrorGuardarReporte, mensajeErrorGuardarReporte } from './modules/sicoe-obra/sicoeGuardarReporteError'
-import { sicoeCortesSoloVigente } from './modules/sicoe-obra/sicoeCorteVigente'
 import {
   sicoeCorteNumeroDeRegistro,
+  sicoeCorteTooltipPeriodo,
+  sicoeFmtCorteNo,
   sicoeNombreSubcontratistaRegistro,
   sicoeSubcontratistaIdDeRegistro,
 } from './modules/sicoe-obra/sicoeRegistroSubcontratista'
@@ -5195,7 +5196,13 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
                     style={{ background:t.bg, border:`1px solid ${t.primary}55`, borderRadius:'6px', padding:'4px 8px', color:t.text, fontSize:'var(--cc-label)', maxWidth:'220px' }}>
                     <option value="">— Sin corte —</option>
                     {listaCortes.map(c => (
-                      <option key={c.id} value={String(c.id)}>Corte #{c.consecutivo ?? c.id}</option>
+                      <option
+                        key={c.id}
+                        value={String(c.id)}
+                        title={sicoeCorteTooltipPeriodo(c) || undefined}
+                      >
+                        {sicoeFmtCorteNo(c.consecutivo)}
+                      </option>
                     ))}
                   </select>
                   <button type="button" onClick={guardarCorte} disabled={guardandoCorte}
@@ -5204,8 +5211,14 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
                   </button>
                 </span>
               ) : (
-                <span style={{ display:'flex', alignItems:'center', gap:'5px', background:`${t.textMuted}15`, border:`1px solid ${t.border}`, borderRadius:'20px', padding:'3px 12px', fontSize:'var(--cc-label)', fontWeight:'700', color:t.textMuted }}>
-                  📄 {corteNum != null ? `Corte #${corteNum}` : 'Sin Corte'}
+                <span
+                  title={(() => {
+                    const c = listaCortes.find((x) => String(x?.id) === String(registro?.corte_id))
+                    return sicoeCorteTooltipPeriodo(c) || undefined
+                  })()}
+                  style={{ display:'flex', alignItems:'center', gap:'5px', background:`${t.textMuted}15`, border:`1px solid ${t.border}`, borderRadius:'20px', padding:'3px 12px', fontSize:'var(--cc-label)', fontWeight:'700', color:t.textMuted }}
+                >
+                  📄 {sicoeFmtCorteNo(corteNum)}
                   {soloMetaSubSellado && !subIdEfectivo && (
                     <span style={{ fontWeight:'600', fontSize:'var(--cc-caption)', marginLeft:'6px', color:'#d97706' }}>(asigne subcontratista abajo)</span>
                   )}
@@ -6901,7 +6914,8 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
   const [modalMover, setModalMover]               = useState(false)
   const [modalCorteMasivo, setModalCorteMasivo]   = useState(false)
   const [corteMasivoSubId, setCorteMasivoSubId]   = useState('')
-  const [corteMasivoVigente, setCorteMasivoVigente] = useState(null)
+  const [corteMasivoLista, setCorteMasivoLista] = useState([])
+  const [corteMasivoId, setCorteMasivoId] = useState('')
   const [corteMasivoCargando, setCorteMasivoCargando] = useState(false)
   /** null = sin responder; true/false = Sí/No explícito (objeto de cobro al sub). */
   const [corteMasivoObjetoCobro, setCorteMasivoObjetoCobro] = useState(null)
@@ -7889,7 +7903,8 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
   const abrirModalCorteMasivo = () => {
     if (seleccionados.length === 0) return
     setCorteMasivoSubId('')
-    setCorteMasivoVigente(null)
+    setCorteMasivoLista([])
+    setCorteMasivoId('')
     setCorteMasivoObjetoCobro(null)
     setModalCorteMasivo(true)
     // Asegura listado de subcontratistas (mismo endpoint que portada/hoja).
@@ -7903,34 +7918,41 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
 
   useEffect(() => {
     if (!modalCorteMasivo || !corteMasivoSubId) {
-      setCorteMasivoVigente(null)
+      setCorteMasivoLista([])
+      setCorteMasivoId('')
       return
     }
     let cancelled = false
     setCorteMasivoCargando(true)
-    setCorteMasivoVigente(null)
+    setCorteMasivoLista([])
+    setCorteMasivoId('')
     const auth = { Authorization: `Bearer ${getToken()}` }
-    fetch(`${API_URL}/subcontratistas/${corteMasivoSubId}/corte-vigente`, { headers: auth })
+    fetch(`${API_URL}/subcontratistas/${corteMasivoSubId}/cortes`, { headers: auth })
       .then(async (r) => {
-        if (!r.ok) {
-          // Fallback: listar todos y filtrar vigente en cliente
-          const r2 = await fetch(`${API_URL}/subcontratistas/${corteMasivoSubId}/cortes`, { headers: auth })
-          const all = r2.ok ? await r2.json() : []
-          return { corte: sicoeCortesSoloVigente(Array.isArray(all) ? all : [])[0] || null }
-        }
-        return r.json()
+        const all = r.ok ? await r.json() : []
+        return Array.isArray(all) ? all : []
       })
-      .then((d) => {
+      .then((list) => {
         if (cancelled) return
-        setCorteMasivoVigente(d?.corte || null)
+        const sorted = [...list].sort(
+          (a, b) => Number(a?.consecutivo || 0) - Number(b?.consecutivo || 0),
+        )
+        setCorteMasivoLista(sorted)
+        setCorteMasivoId(sorted[0]?.id != null ? String(sorted[0].id) : '')
       })
-      .catch(() => { if (!cancelled) setCorteMasivoVigente(null) })
+      .catch(() => {
+        if (!cancelled) {
+          setCorteMasivoLista([])
+          setCorteMasivoId('')
+        }
+      })
       .finally(() => { if (!cancelled) setCorteMasivoCargando(false) })
     return () => { cancelled = true }
   }, [modalCorteMasivo, corteMasivoSubId, API_URL])
 
   const ejecutarCorteMasivo = async () => {
-    if (seleccionados.length === 0 || !corteMasivoSubId || !corteMasivoVigente?.id) return
+    const corteMasivoSel = corteMasivoLista.find((c) => String(c?.id) === String(corteMasivoId))
+    if (seleccionados.length === 0 || !corteMasivoSubId || !corteMasivoSel?.id) return
     if (corteMasivoObjetoCobro !== true && corteMasivoObjetoCobro !== false) {
       alert('Indique si es objeto de cobro (Sí o No).')
       return
@@ -7938,7 +7960,7 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
     setGuardandoCorteMasivo(true)
     const idsMasivo = [...seleccionados]
     const sidMasivo = parseInt(corteMasivoSubId, 10)
-    const cidMasivo = Number(corteMasivoVigente.id)
+    const cidMasivo = Number(corteMasivoSel.id)
     const objetoCobroMasivo = !!corteMasivoObjetoCobro
     try {
       const res = await fetch(`${API_URL}/sicoe-obra/${contrato_id}/registros/masivo-corte`, {
@@ -7972,13 +7994,14 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
           : r
       )))
       setMsgMasivo(
-        `Corte #${corteMasivoVigente.consecutivo ?? corteMasivoVigente.id} asignado a ${n} registro(s)`
+        `${sicoeFmtCorteNo(corteMasivoSel.consecutivo)} asignado a ${n} registro(s)`
         + ` · Objeto de cobro: ${objetoCobroMasivo ? 'Sí' : 'No'}.`,
       )
       setModalCorteMasivo(false)
       setSeleccionados([])
       setCorteMasivoSubId('')
-      setCorteMasivoVigente(null)
+      setCorteMasivoLista([])
+      setCorteMasivoId('')
       setCorteMasivoObjetoCobro(null)
       await recargar()
       try { onRefrescarListadoSicoe?.() } catch { /* noop */ }
@@ -10197,32 +10220,39 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
               ))}
             </select>
 
-            <div style={{ fontSize:'var(--cc-sm)', color:t.textMuted, marginBottom:6, fontWeight:700 }}>Número de corte (vigente)</div>
+            <div style={{ fontSize:'var(--cc-sm)', color:t.textMuted, marginBottom:6, fontWeight:700 }}>Corte del subcontratista</div>
             <select
-              value={corteMasivoVigente?.id != null ? String(corteMasivoVigente.id) : ''}
-              onChange={() => { /* único valor posible */ }}
-              disabled={!corteMasivoSubId || corteMasivoCargando || !corteMasivoVigente}
+              value={corteMasivoId}
+              onChange={(e) => setCorteMasivoId(e.target.value)}
+              disabled={!corteMasivoSubId || corteMasivoCargando || corteMasivoLista.length === 0}
+              title={sicoeCorteTooltipPeriodo(corteMasivoLista.find((c) => String(c?.id) === String(corteMasivoId))) || undefined}
               style={{ width:'100%', background:t.bg, border:`1px solid ${t.border}`, borderRadius:8, padding:10, color:t.text, fontSize:'var(--cc-sm)', marginBottom:8, boxSizing:'border-box', opacity: (!corteMasivoSubId || corteMasivoCargando) ? 0.7 : 1 }}
             >
               {!corteMasivoSubId && <option value="">— Elija subcontratista primero —</option>}
-              {corteMasivoSubId && corteMasivoCargando && <option value="">Cargando corte vigente…</option>}
-              {corteMasivoSubId && !corteMasivoCargando && !corteMasivoVigente && (
-                <option value="">Sin corte vigente abierto</option>
+              {corteMasivoSubId && corteMasivoCargando && <option value="">Cargando cortes…</option>}
+              {corteMasivoSubId && !corteMasivoCargando && corteMasivoLista.length === 0 && (
+                <option value="">Sin cortes en Subcontratistas</option>
               )}
-              {corteMasivoVigente && (
-                <option value={String(corteMasivoVigente.id)}>
-                  Corte #{corteMasivoVigente.consecutivo ?? corteMasivoVigente.id}
-                  {corteMasivoVigente.fecha_inicio && corteMasivoVigente.fecha_fin
-                    ? ` · ${String(corteMasivoVigente.fecha_inicio).slice(0, 10)} → ${String(corteMasivoVigente.fecha_fin).slice(0, 10)}`
-                    : ''}
+              {corteMasivoLista.map((c) => (
+                <option key={c.id} value={String(c.id)} title={sicoeCorteTooltipPeriodo(c) || undefined}>
+                  {sicoeFmtCorteNo(c.consecutivo)}
                 </option>
-              )}
+              ))}
             </select>
-            {corteMasivoSubId && !corteMasivoCargando && !corteMasivoVigente && (
+            {corteMasivoSubId && !corteMasivoCargando && corteMasivoLista.length === 0 && (
               <div style={{ fontSize:'var(--cc-caption)', color:'#b45309', marginBottom:12 }}>
-                Este subcontratista no tiene un corte vigente. Revise la gestión de cortes antes de asignar.
+                Este subcontratista no tiene cortes creados. Créelos en el módulo Subcontratistas.
               </div>
             )}
+            {corteMasivoId && (() => {
+              const c = corteMasivoLista.find((x) => String(x?.id) === String(corteMasivoId))
+              const tip = sicoeCorteTooltipPeriodo(c)
+              return tip ? (
+                <div style={{ fontSize:'var(--cc-caption)', color:t.textMuted, marginBottom:12 }}>
+                  Período: {tip}
+                </div>
+              ) : null
+            })()}
 
             <div style={{ fontSize:'var(--cc-sm)', color:t.textMuted, marginBottom:8, fontWeight:700 }}>
               ¿Es objeto de cobro?
@@ -10280,7 +10310,7 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
                 onClick={ejecutarCorteMasivo}
                 disabled={
                   !corteMasivoSubId
-                  || !corteMasivoVigente?.id
+                  || !corteMasivoId
                   || (corteMasivoObjetoCobro !== true && corteMasivoObjetoCobro !== false)
                   || guardandoCorteMasivo
                 }
@@ -10288,7 +10318,7 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
                   flex:1, background:'#0d9488', color:'#fff', border:'none', borderRadius:8, padding:10, fontWeight:700, cursor:'pointer',
                   opacity: (
                     !corteMasivoSubId
-                    || !corteMasivoVigente?.id
+                    || !corteMasivoId
                     || (corteMasivoObjetoCobro !== true && corteMasivoObjetoCobro !== false)
                     || guardandoCorteMasivo
                   ) ? 0.6 : 1,

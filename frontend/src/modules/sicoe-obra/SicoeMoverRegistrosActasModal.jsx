@@ -29,9 +29,12 @@ function labelActa(a) {
 function labelCorte(c) {
   if (!c) return '—'
   if (c.sin_corte) return c.label || 'Sin corte'
-  if (c.label) return c.label
-  if (c.consecutivo != null) return `Corte #${c.consecutivo}`
-  return `Corte #${c.id}`
+  if (c.consecutivo != null && c.consecutivo !== '') {
+    const n = Number(c.consecutivo)
+    if (Number.isFinite(n) && n > 0) return `Corte No. ${n}`
+  }
+  if (c.label && !/^Corte\s*#/i.test(String(c.label))) return c.label
+  return 'Sin Corte'
 }
 
 /** Payload API: null = Sin corte; número = id de corte. */

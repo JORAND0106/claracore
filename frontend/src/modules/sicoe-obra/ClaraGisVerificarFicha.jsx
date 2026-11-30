@@ -6,6 +6,7 @@ import { listaFotosRegistro } from './sicoeFotosHelpers'
 import { listaGraficosRegistro } from './sicoeGraficosHelpers'
 import {
   sicoeCorteNumeroDeRegistro,
+  sicoeFmtCorteNo,
   sicoeNombreSubcontratistaRegistro,
 } from './sicoeRegistroSubcontratista'
 import { agruparRegistrosPorItem, pastelDeEstadoValidacion } from './sicoeReporteItemsTablaHelpers'
@@ -754,7 +755,7 @@ export default function ClaraGisVerificarFicha({
           <IconBtn title={selladoTip} size={40}>🔒</IconBtn>
           <IconBtn title="Reversión de sellado" size={40} onClick={() => setPanel('reversion')}>♻️</IconBtn>
           <IconBtn title={`Subcontratista: ${subNombre}`} size={40}>👷</IconBtn>
-          <IconBtn title={corteNum != null ? `Corte: ${corteNum}` : 'Sin corte'} size={40}>✂️</IconBtn>
+          <IconBtn title={sicoeFmtCorteNo(corteNum)} size={40}>✂️</IconBtn>
           <IconBtn title="Observación" size={40} onClick={() => setPanel('obs')}>📝</IconBtn>
           <IconBtn title="Adjuntos / enlace soporte" size={40} onClick={() => setPanel('adjuntos')}>📎</IconBtn>
           <IconBtn title="Galería de gráficos" size={40} onClick={() => setPanel('graficos')}>🖼️</IconBtn>

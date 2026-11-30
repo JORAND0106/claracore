@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
+import CcConfirmModal from '../../components/CcConfirmModal'
 import CcModalBrandHeader from '../../components/CcModalBrandHeader'
+import { sicoeFmtCorteNo } from '../sicoe-obra/sicoeCorteEtiqueta'
 import { tFrom, isDarkMode, isRestMode, buildContratoUiTheme } from '../../theme/adminPanelTheme'
 import { usuarioAisladoPorEmpresaSub } from '../../utils/empresaUsuario'
 import CorteSsBlock from './CorteSsBlock'
@@ -73,6 +75,8 @@ export default function SeccionSubcontratistas({ call, user, perms, theme, token
   const [calFiOpen, setCalFiOpen] = useState(false)
   const [calFfOpen, setCalFfOpen] = useState(false)
   const [calEditFf, setCalEditFf] = useState(false)
+  const [confirmEliminarCorte, setConfirmEliminarCorte] = useState(null)
+  const [eliminandoCorte, setEliminandoCorte] = useState(false)
 
   const labelStyle = { fontSize: 'var(--cc-caption)', color: col.textSecondary, marginBottom: 4 }
   const inputStyle = S.input
@@ -348,6 +352,58 @@ export default function SeccionSubcontratistas({ call, user, perms, theme, token
       setMsg({ type: 'error', text: e.message })
     } finally {
       setSavingCorte(false)
+    }
+  }
+
+  const pedirEliminarCorte = async () => {
+    if (!corteDetalle?.id) return
+    try {
+      const cnt = await call('GET', `/subcontratistas/cortes/${corteDetalle.id}/registros-count`)
+      const n = Number(cnt?.registros || 0)
+      setConfirmEliminarCorte({
+        corteId: corteDetalle.id,
+        consecutivo: corteDetalle.consecutivo,
+        registros: n,
+        bloqueado: n > 0,
+      })
+    } catch (e) {
+      setMsg({ type: 'error', text: e.message || 'No se pudo verificar registros del corte.' })
+    }
+  }
+
+  const confirmarEliminarCorte = async () => {
+    if (!confirmEliminarCorte || confirmEliminarCorte.bloqueado) {
+      setConfirmEliminarCorte(null)
+      return
+    }
+    setEliminandoCorte(true)
+    try {
+      await call('DELETE', `/subcontratistas/cortes/${confirmEliminarCorte.corteId}`)
+      setMsg({ type: 'success', text: `${sicoeFmtCorteNo(confirmEliminarCorte.consecutivo)} eliminado.` })
+      setConfirmEliminarCorte(null)
+      setCorteDetalle(null)
+      if (detalle?.id) {
+        cargarCortes(detalle.id)
+        cargarGenCorteEstado(detalle.id)
+      }
+    } catch (e) {
+      const detail = e?.detail
+      if (e?.status === 409 || (detail && typeof detail === 'object' && detail.registros != null)) {
+        setConfirmEliminarCorte({
+          corteId: confirmEliminarCorte.corteId,
+          consecutivo: confirmEliminarCorte.consecutivo ?? detail?.consecutivo,
+          registros: Number(detail?.registros || 0),
+          bloqueado: true,
+        })
+      } else {
+        const msg = typeof detail === 'object'
+          ? (detail.message || e.message || 'No se pudo eliminar el corte.')
+          : (e?.message || String(detail) || 'No se pudo eliminar el corte.')
+        setConfirmEliminarCorte(null)
+        setMsg({ type: 'error', text: msg })
+      }
+    } finally {
+      setEliminandoCorte(false)
     }
   }
 
@@ -720,7 +776,12 @@ export default function SeccionSubcontratistas({ call, user, perms, theme, token
                               onMouseEnter={(e) => { e.currentTarget.style.background = `${tTok.primary}12` }}
                               onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
                             >
-                              <td style={{ ...sheetUi.td, fontWeight: 700, color: tTok.primary }}>#{c.consecutivo}</td>
+                              <td
+                                style={{ ...sheetUi.td, fontWeight: 700, color: tTok.primary }}
+                                title={c.fecha_inicio && c.fecha_fin ? `${c.fecha_inicio} – ${c.fecha_fin}` : undefined}
+                              >
+                                {sicoeFmtCorteNo(c.consecutivo)}
+                              </td>
                               <td style={sheetUi.td}>{c.tipo_periodo === 'quincenal' ? 'Quincenal' : 'Mensual'}</td>
                               <td style={sheetUi.td}>{c.fecha_inicio}</td>
                               <td style={sheetUi.td}>{c.fecha_fin}</td>
@@ -817,7 +878,7 @@ export default function SeccionSubcontratistas({ call, user, perms, theme, token
                   color: col.textSecondary,
                 }}
                 >
-                  Corte #{corteForm.consecutivo} · {corteForm.tipo_periodo} · del <strong style={{ color: col.textPrimary }}>{corteForm.fecha_inicio}</strong> al <strong style={{ color: col.textPrimary }}>{corteForm.fecha_fin}</strong>
+                  {sicoeFmtCorteNo(corteForm.consecutivo)} · {corteForm.tipo_periodo} · del <strong style={{ color: col.textPrimary }}>{corteForm.fecha_inicio}</strong> al <strong style={{ color: col.textPrimary }}>{corteForm.fecha_fin}</strong>
                 </div>
               )}
             </div>
@@ -839,7 +900,7 @@ export default function SeccionSubcontratistas({ call, user, perms, theme, token
             <div style={modalHead}>
               <div>
                 <div style={modalTitle}>
-                  {corteDetalle.id != null ? `Corte #${corteDetalle.consecutivo}` : 'Corte pendiente'}
+                  {corteDetalle.id != null ? sicoeFmtCorteNo(corteDetalle.consecutivo) : 'Corte pendiente'}
                 </div>
                 <div style={{ fontSize: 'var(--cc-caption)', color: col.textSecondary, marginTop: 2 }}>
                   {detalle?.razon_social} · {corteDetalle.tipo_periodo}
@@ -911,6 +972,16 @@ export default function SeccionSubcontratistas({ call, user, perms, theme, token
             <div style={modalFoot}>
               <button type="button" style={S.btn('ghost')} onClick={() => setCorteDetalle(null)}>Cerrar</button>
               {perms?.editar && corteDetalle.id != null && (
+                <button
+                  type="button"
+                  style={S.btn('danger')}
+                  onClick={pedirEliminarCorte}
+                  disabled={savingCorte || eliminandoCorte}
+                >
+                  Eliminar
+                </button>
+              )}
+              {perms?.editar && corteDetalle.id != null && (
                 <button type="button" style={S.btn('primary')} onClick={guardarCorteEdit} disabled={savingCorte}>
                   {savingCorte ? 'Guardando...' : 'Guardar'}
                 </button>
@@ -918,6 +989,37 @@ export default function SeccionSubcontratistas({ call, user, perms, theme, token
             </div>
           </div>
         </div>
+      )}
+
+      {confirmEliminarCorte && (
+        <CcConfirmModal
+          theme={theme}
+          tipo={confirmEliminarCorte.bloqueado ? 'warn' : 'danger'}
+          titulo={
+            confirmEliminarCorte.bloqueado
+              ? 'No se puede eliminar'
+              : `Eliminar ${sicoeFmtCorteNo(confirmEliminarCorte.consecutivo)}`
+          }
+          confirmar={confirmEliminarCorte.bloqueado ? 'Entendido' : 'Eliminar'}
+          cancelar={confirmEliminarCorte.bloqueado ? null : 'Cancelar'}
+          soloConfirmar={!!confirmEliminarCorte.bloqueado}
+          procesando={eliminandoCorte}
+          onConfirm={confirmarEliminarCorte}
+          onCancel={() => !eliminandoCorte && setConfirmEliminarCorte(null)}
+          zIndex={100030}
+        >
+          {confirmEliminarCorte.bloqueado ? (
+            <p style={{ margin: 0, lineHeight: 1.45 }}>
+              {sicoeFmtCorteNo(confirmEliminarCorte.consecutivo)} tiene{' '}
+              <strong>{confirmEliminarCorte.registros}</strong> registro(s) asignado(s).
+              Reasígnelos antes de eliminar el corte.
+            </p>
+          ) : (
+            <p style={{ margin: 0, lineHeight: 1.45 }}>
+              Se eliminará {sicoeFmtCorteNo(confirmEliminarCorte.consecutivo)}. Esta acción no se puede deshacer.
+            </p>
+          )}
+        </CcConfirmModal>
       )}
     </div>
   )

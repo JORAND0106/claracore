@@ -21139,6 +21139,47 @@ def _fecha_fin_periodo_corte(fecha_inicio: date, tipo_periodo: str) -> date:
     return fecha_inicio + timedelta(days=15)
 
 
+def _sicoe_listar_cortes_sub(sub_id: int, *, contrato_id: Optional[int] = None) -> list:
+    """Cortes existentes del sub (no crea ninguno). Opcional filtro por contrato."""
+    def _q():
+        q = (
+            supabase.table("subcontratista_cortes")
+            .select("*")
+            .eq("subcontratista_id", int(sub_id))
+        )
+        if contrato_id is not None:
+            q = q.eq("contrato_id", int(contrato_id))
+        return q.order("consecutivo").execute().data
+
+    return supabase_execute(_q) or []
+
+
+def _sicoe_corte_para_sub_fecha(
+    sub_id: int,
+    fecha: Any = None,
+    *,
+    contrato_id: Optional[int] = None,
+    row_registro: Optional[dict] = None,
+) -> Optional[dict]:
+    """
+    Asignación Sicoe: corte existente cuyo período contiene la fecha del registro.
+    Solape → menor consecutivo. No crea cortes.
+    """
+    from sicoe_corte_asignacion import elegir_corte_por_fecha, fecha_registro_para_corte
+
+    day = fecha_registro_para_corte(row_registro, fallback=None)
+    if fecha is not None:
+        from sicoe_corte_asignacion import _parse_day
+
+        parsed = _parse_day(fecha)
+        if parsed is not None:
+            day = parsed
+    if day is None:
+        day = date.today()
+    cortes = _sicoe_listar_cortes_sub(int(sub_id), contrato_id=contrato_id)
+    return elegir_corte_por_fecha(cortes, day)
+
+
 def _asegurar_corte_vigente_subcontratista(
     sub_id: int,
     *,
@@ -21467,6 +21508,104 @@ def actualizar_corte(corte_id: int, body: CorteUpdate, current_user=Depends(get_
     registrar_log(current_user, "EDITAR", "SUBCONTRATISTAS", "corte", str(corte_id),
                   {"nueva_fecha_fin": body.fecha_fin})
     return {"ok": True}
+
+
+@app.get("/subcontratistas/cortes/{corte_id}/registros-count")
+def contar_registros_corte(corte_id: int, current_user=Depends(get_current_user)):
+    """Cantidad de so_registros asignados al corte (para bloquear eliminación)."""
+    corte = supabase.table("subcontratista_cortes").select("id, subcontratista_id, consecutivo").eq("id", corte_id).limit(1).execute().data
+    if not corte:
+        raise HTTPException(status_code=404, detail="Corte no encontrado.")
+    _require_acceso_cortes_subcontratista(current_user, int(corte[0]["subcontratista_id"]), escribir=False)
+
+    def _cnt():
+        return (
+            supabase.table("so_registros")
+            .select("id", count="exact")
+            .eq("corte_id", int(corte_id))
+            .execute()
+        )
+
+    res = supabase_execute(_cnt)
+    count = 0
+    try:
+        count = int(getattr(res, "count", None) or 0)
+    except Exception:
+        rows = getattr(res, "data", None) or (res if isinstance(res, list) else [])
+        count = len(rows or [])
+    from sicoe_corte_asignacion import label_corte_no
+
+    return {
+        "corte_id": int(corte_id),
+        "consecutivo": corte[0].get("consecutivo"),
+        "label": label_corte_no(corte[0].get("consecutivo")),
+        "registros": count,
+    }
+
+
+@app.delete("/subcontratistas/cortes/{corte_id}")
+def eliminar_corte(corte_id: int, current_user=Depends(get_current_user)):
+    """Elimina un corte solo si no tiene registros asignados."""
+    corte_rows = (
+        supabase.table("subcontratista_cortes")
+        .select("*")
+        .eq("id", corte_id)
+        .limit(1)
+        .execute()
+        .data
+    )
+    if not corte_rows:
+        raise HTTPException(status_code=404, detail="Corte no encontrado.")
+    corte = corte_rows[0]
+    sub_corte = _require_acceso_cortes_subcontratista(
+        current_user, int(corte["subcontratista_id"]), escribir=True
+    )
+    if not _puede_gestionar_subcontratistas_admin(current_user, int(sub_corte["contrato_id"])):
+        raise HTTPException(status_code=403, detail="Solo administración puede eliminar cortes.")
+
+    def _cnt():
+        return (
+            supabase.table("so_registros")
+            .select("id", count="exact")
+            .eq("corte_id", int(corte_id))
+            .execute()
+        )
+
+    res = supabase_execute(_cnt)
+    count = 0
+    try:
+        count = int(getattr(res, "count", None) or 0)
+    except Exception:
+        data = getattr(res, "data", None)
+        if data is None and isinstance(res, dict):
+            count = int(res.get("count") or 0)
+        else:
+            count = len(data or [])
+    if count > 0:
+        from sicoe_corte_asignacion import label_corte_no
+
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": (
+                    f"{label_corte_no(corte.get('consecutivo'))} tiene {count} registro(s) "
+                    "asignado(s). Reasígnelos antes de eliminar el corte."
+                ),
+                "registros": count,
+                "consecutivo": corte.get("consecutivo"),
+            },
+        )
+
+    supabase.table("subcontratista_cortes").delete().eq("id", int(corte_id)).execute()
+    registrar_log(
+        current_user,
+        "ELIMINAR",
+        "SUBCONTRATISTAS",
+        "corte",
+        str(corte_id),
+        {"consecutivo": corte.get("consecutivo"), "subcontratista_id": corte.get("subcontratista_id")},
+    )
+    return {"ok": True, "id": int(corte_id)}
 
 # ── Tarifas pactadas (por_servicios) ─────────────────────────
 @app.get("/subcontratistas/{sub_id}/tarifas-servicio")
@@ -27524,8 +27663,10 @@ def _sicoe_resolver_acta_semana_corte(
     corte_id = None
     if subcontratista_id:
         try:
-            vigente = _asegurar_corte_vigente_subcontratista(int(subcontratista_id))
-            corte_id = vigente.get("id") if vigente else None
+            elegido = _sicoe_corte_para_sub_fecha(
+                int(subcontratista_id), date.today(), contrato_id=int(contrato_id)
+            )
+            corte_id = elegido.get("id") if elegido else None
         except Exception:
             corte_id = None
 
@@ -31881,8 +32022,8 @@ def actualizar_corte_registros_masivo(
     current_user=Depends(get_current_user),
 ):
     """
-    Asigna subcontratista + corte vigente + objeto de cobro (nivel2_objeto_pago_sub)
-    a varios registros. Solo admite el corte abierto actual del sub.
+    Asigna subcontratista + corte (existente en Subcontratistas) + objeto de cobro
+    a varios registros. El corte debe pertenecer al sub y al contrato activo.
     """
     if not _sicoe_puede_editar_full_registro(current_user, int(contrato_id)):
         raise HTTPException(
@@ -31926,28 +32067,28 @@ def actualizar_corte_registros_masivo(
     if not sub_rows:
         raise HTTPException(status_code=404, detail="Subcontratista no encontrado en este contrato")
 
-    vigente = _asegurar_corte_vigente_subcontratista(sub_id)
-    if not vigente or vigente.get("id") is None:
-        raise HTTPException(
-            status_code=400,
-            detail="El subcontratista no tiene un corte vigente abierto. Genere o revise los cortes antes de asignar.",
+    def _corte_ok():
+        return (
+            supabase.table("subcontratista_cortes")
+            .select("id, consecutivo, subcontratista_id, contrato_id")
+            .eq("id", corte_id)
+            .eq("subcontratista_id", sub_id)
+            .eq("contrato_id", int(contrato_id))
+            .limit(1)
+            .execute()
+            .data
         )
-    try:
-        vigente_id = int(vigente["id"])
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=500, detail="Corte vigente inválido")
-    if vigente_id != corte_id:
+    corte_rows = supabase_execute(_corte_ok) or []
+    if not corte_rows:
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"Solo se permite el corte vigente (#{vigente.get('consecutivo') or vigente_id}). "
-                "No se pueden asignar cortes cerrados o anteriores."
-            ),
+            detail="El corte no pertenece a este subcontratista en el contrato activo.",
         )
 
     uid = _sicoe_uid_from_user(current_user)
+    corte_meta = corte_rows[0]
     # so_registros NO tiene columna updated_at (PGRST204). Trazabilidad: modificado_por_reg + logs.
-    patch = _sicoe_patch_masivo_corte(sub_id, vigente_id, uid, objeto_pago)
+    patch = _sicoe_patch_masivo_corte(sub_id, corte_id, uid, objeto_pago)
 
     actualizados = 0
     omitidos = []
@@ -31998,8 +32139,8 @@ def actualizar_corte_registros_masivo(
             {
                 "edicion_masiva": True,
                 "subcontratista_id": sub_id,
-                "corte_id": vigente_id,
-                "corte_consecutivo": vigente.get("consecutivo"),
+                "corte_id": corte_id,
+                "corte_consecutivo": corte_meta.get("consecutivo"),
                 "nivel2_objeto_pago_sub": objeto_pago,
                 "registro_ids": ids,
                 "actualizados": actualizados,
@@ -32008,7 +32149,7 @@ def actualizar_corte_registros_masivo(
             },
             valor_anterior=None,
             valor_nuevo={
-                "corte_id": vigente_id,
+                "corte_id": corte_id,
                 "subcontratista_id": sub_id,
                 "nivel2_objeto_pago_sub": objeto_pago,
             },
@@ -32024,10 +32165,10 @@ def actualizar_corte_registros_masivo(
         "actualizados": actualizados,
         "omitidos": omitidos,
         "corte": {
-            "id": vigente_id,
-            "consecutivo": vigente.get("consecutivo"),
-            "fecha_inicio": vigente.get("fecha_inicio"),
-            "fecha_fin": vigente.get("fecha_fin"),
+            "id": corte_id,
+            "consecutivo": corte_meta.get("consecutivo"),
+            "fecha_inicio": corte_meta.get("fecha_inicio"),
+            "fecha_fin": corte_meta.get("fecha_fin"),
         },
         "subcontratista_id": sub_id,
         "nivel2_objeto_pago_sub": objeto_pago,
@@ -32117,22 +32258,6 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
         if data.get("numero_registro") is not None and int(data["numero_registro"]) != int(prev_row["numero_registro"]):
             raise HTTPException(status_code=400, detail="No puede modificarse el número de registro aprobado en el último nivel de validación.")
         data = {k: v for k, v in data.items() if k in _CAMPOS_N3_PERMITIDOS - {"reporte_id", "numero_registro"}}
-        # Si cambia el subcontratista, invalidar corte ajeno y reasignar corte vigente del nuevo sub.
-        if "subcontratista_id" in data:
-            nuevo_sub = data.get("subcontratista_id")
-            prev_sub = prev_row.get("subcontratista_id")
-            try:
-                cambio_sub = (nuevo_sub is None and prev_sub is not None) or (
-                    nuevo_sub is not None and int(nuevo_sub) != int(prev_sub or 0)
-                )
-            except (TypeError, ValueError):
-                cambio_sub = True
-            if cambio_sub:
-                if nuevo_sub:
-                    vigente = _asegurar_corte_vigente_subcontratista(int(nuevo_sub))
-                    data["corte_id"] = vigente.get("id") if vigente else None
-                else:
-                    data["corte_id"] = None
         if not data:
             return prev_row
     else:
@@ -32164,6 +32289,38 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
                         "Ítem, capítulo, competencia, corte y foto requieren permiso «Editar»."
                     ),
                 )
+
+    # Cambio de subcontratista → reasignar corte por fecha del registro (nunca corte de otro sub).
+    if "subcontratista_id" in data and "corte_id" not in data:
+        nuevo_sub = data.get("subcontratista_id")
+        prev_sub = prev_row.get("subcontratista_id")
+        try:
+            cambio_sub = (nuevo_sub is None and prev_sub is not None) or (
+                nuevo_sub is not None and int(nuevo_sub) != int(prev_sub or 0)
+            )
+        except (TypeError, ValueError):
+            cambio_sub = True
+        if cambio_sub:
+            if nuevo_sub:
+                elegido = _sicoe_corte_para_sub_fecha(
+                    int(nuevo_sub),
+                    contrato_id=int(contrato_id),
+                    row_registro=prev_row,
+                )
+                data["corte_id"] = elegido.get("id") if elegido else None
+            else:
+                data["corte_id"] = None
+    elif "subcontratista_id" in data and "corte_id" in data:
+        # Si envían ambos, validar que el corte pertenezca al nuevo sub + contrato.
+        nuevo_sub = data.get("subcontratista_id")
+        cid = data.get("corte_id")
+        if nuevo_sub and cid is not None:
+            try:
+                _sicoe_corte_meta(int(contrato_id), int(nuevo_sub), int(cid))
+            except HTTPException:
+                raise
+        elif not nuevo_sub:
+            data["corte_id"] = None
 
     if data.keys() & _REGPUT_DIM_NULLABLE:
         def _dim_merged(k: str):
@@ -36363,8 +36520,12 @@ def asignar_item_registro(contrato_id: int, registro_id: int, body: AsignarItemB
         sub_id   = reporte.get("subcontratista_id")
         if not corte_id and sub_id:
             try:
-                vigente = _asegurar_corte_vigente_subcontratista(int(sub_id))
-                corte_id = vigente.get("id") if vigente else None
+                elegido = _sicoe_corte_para_sub_fecha(
+                    int(sub_id),
+                    contrato_id=int(contrato_id),
+                    row_registro=registro,
+                )
+                corte_id = elegido.get("id") if elegido else None
             except Exception:
                 corte_id = None
 
@@ -37492,12 +37653,10 @@ def _sicoe_corte_meta(contrato_id: int, sub_id: int, corte_id: int) -> dict:
 
 
 def _sicoe_label_corte(meta: dict) -> str:
-    cons = meta.get("consecutivo")
-    fi = meta.get("fecha_inicio") or ""
-    ff = meta.get("fecha_fin") or ""
-    if cons is not None:
-        return f"Corte #{cons} ({fi} → {ff})".strip()
-    return f"Corte #{meta.get('id')} ({fi} → {ff})".strip()
+    """Etiqueta canónica: solo «Corte No. X» (nunca el id). Período va aparte / tooltip."""
+    from sicoe_corte_asignacion import label_corte_no
+
+    return label_corte_no((meta or {}).get("consecutivo"))
 
 
 def _sicoe_label_sub(meta: dict) -> str:
@@ -37905,28 +38064,9 @@ def _sicoe_reasignar_subcontratista_ejecutar(
         )
 
     dest = _sicoe_subcontratista_meta(contrato_id, sub_destino_id)
+    corte_fijo = None
     if corte_destino_id is not None:
-        corte_dest = _sicoe_corte_meta(contrato_id, sub_destino_id, int(corte_destino_id))
-    else:
-        vigente = _asegurar_corte_vigente_subcontratista(int(sub_destino_id))
-        if not vigente or vigente.get("id") is None:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "El subcontratista destino no tiene un corte vigente abierto. "
-                    "Genere o revise los cortes antes de reasignar."
-                ),
-            )
-        corte_dest = vigente
-        try:
-            corte_dest = _sicoe_corte_meta(contrato_id, sub_destino_id, int(vigente["id"]))
-        except HTTPException:
-            corte_dest = {
-                "id": int(vigente["id"]),
-                "consecutivo": vigente.get("consecutivo"),
-                "fecha_inicio": vigente.get("fecha_inicio"),
-                "fecha_fin": vigente.get("fecha_fin"),
-            }
+        corte_fijo = _sicoe_corte_meta(contrato_id, sub_destino_id, int(corte_destino_id))
 
     por_id: Dict[int, dict] = {}
     for chunk in _sicoe_chunks_int(ids_u, 200):
@@ -37936,7 +38076,7 @@ def _sicoe_reasignar_subcontratista_ejecutar(
             return (
                 supabase.table("so_registros")
                 .select(
-                    f"id, reporte_id, bloqueado, subcontratista_id, corte_id, "
+                    f"id, reporte_id, bloqueado, subcontratista_id, corte_id, created_at, "
                     f"numero_registro, contrato_id, nivel2_objeto_pago_sub, "
                     f"{SICOE_SELECT_NIVELES_ESTADO}"
                 )
@@ -37972,23 +38112,39 @@ def _sicoe_reasignar_subcontratista_ejecutar(
         )
 
     uid = _sicoe_uid_from_user(current_user)
-    patch: Dict[str, Any] = {
-        "subcontratista_id": int(sub_destino_id),
-        "corte_id": int(corte_dest["id"]),
-    }
-    if uid is not None:
-        patch["modificado_por_reg"] = int(uid)
 
     try:
-        for chunk in _sicoe_chunks_int(ids_u, 200):
-            ch = list(chunk)
+        for rid in ids_u:
+            row = por_id[rid]
+            if corte_fijo is not None:
+                cid_new = int(corte_fijo["id"])
+                corte_dest = corte_fijo
+            else:
+                elegido = _sicoe_corte_para_sub_fecha(
+                    int(sub_destino_id),
+                    contrato_id=int(contrato_id),
+                    row_registro=row,
+                )
+                cid_new = int(elegido["id"]) if elegido and elegido.get("id") is not None else None
+                corte_dest = elegido or {
+                    "id": None,
+                    "consecutivo": None,
+                    "fecha_inicio": None,
+                    "fecha_fin": None,
+                }
+            patch: Dict[str, Any] = {
+                "subcontratista_id": int(sub_destino_id),
+                "corte_id": cid_new,
+            }
+            if uid is not None:
+                patch["modificado_por_reg"] = int(uid)
 
-            def _mov(ids=ch):
+            def _mov(rid_=rid, payload=patch):
                 return (
                     supabase.table("so_registros")
-                    .update(patch)
+                    .update(payload)
                     .eq("contrato_id", int(contrato_id))
-                    .in_("id", ids)
+                    .eq("id", int(rid_))
                     .execute()
                     .data
                 )
@@ -37998,6 +38154,14 @@ def _sicoe_reasignar_subcontratista_ejecutar(
         raise HTTPException(
             status_code=500, detail=f"Error al reasignar registros a subcontratista: {ex}"
         ) from ex
+
+    # Etiqueta de log: corte fijo o «por fecha»
+    corte_dest = corte_fijo or {
+        "id": None,
+        "consecutivo": None,
+        "fecha_inicio": None,
+        "fecha_fin": None,
+    }
 
     en_destino: List[int] = []
     for chunk in _sicoe_chunks_int(ids_u, 200):
@@ -38040,8 +38204,14 @@ def _sicoe_reasignar_subcontratista_ejecutar(
                 "contrato_id": int(contrato_id),
                 "subcontratista_destino_id": int(sub_destino_id),
                 "subcontratista_destino": _sicoe_label_sub(dest),
-                "corte_destino_id": int(corte_dest["id"]),
-                "corte_destino_label": _sicoe_label_corte(corte_dest),
+                "corte_destino_id": (
+                    int(corte_dest["id"]) if corte_dest.get("id") is not None else None
+                ),
+                "corte_destino_label": (
+                    _sicoe_label_corte(corte_dest)
+                    if corte_dest.get("id") is not None
+                    else "por fecha del registro"
+                ),
                 "movidos": len(movidos_ids),
                 "no_movidos": len(no_movidos),
                 "ya_en_destino": len(ya_destino),
@@ -38070,7 +38240,10 @@ def _sicoe_reasignar_subcontratista_ejecutar(
             },
             valor_nuevo={
                 "subcontratista_id": int(sub_destino_id),
-                "corte_id": int(corte_dest["id"]),
+                "corte_id": (
+                    int(corte_dest["id"]) if corte_dest.get("id") is not None else None
+                ),
+                "corte_por_fecha": corte_dest.get("id") is None,
                 "ids": movidos_ids,
             },
             severidad="AUDIT",
@@ -38088,9 +38261,14 @@ def _sicoe_reasignar_subcontratista_ejecutar(
             "label": _sicoe_label_sub(dest),
         },
         "corte_destino": {
-            "id": int(corte_dest["id"]),
+            "id": int(corte_dest["id"]) if corte_dest.get("id") is not None else None,
             "consecutivo": corte_dest.get("consecutivo"),
-            "label": _sicoe_label_corte(corte_dest),
+            "label": (
+                _sicoe_label_corte(corte_dest)
+                if corte_dest.get("id") is not None
+                else "por fecha del registro"
+            ),
+            "por_fecha": corte_dest.get("id") is None,
         },
         "movidos": [
             {

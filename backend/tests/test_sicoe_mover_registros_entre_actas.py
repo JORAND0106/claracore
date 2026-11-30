@@ -214,7 +214,7 @@ def test_corte_origen_sin_corte_payload():
     )
     assert p2["id"] == 9
     assert p2["sin_corte"] is False
-    assert "Corte #3" in p2["label"]
+    assert p2["label"] == "Corte No. 3"
 
 
 def test_registro_en_corte_origen_sin_corte():
