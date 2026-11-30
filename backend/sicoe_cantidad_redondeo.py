@@ -136,3 +136,47 @@ def cantidad_total_cumple_regla(valor: Any) -> bool:
     if n != n:
         return False
     return float(n) == redondear_cantidad_total_dinamico(n)
+
+
+def excel_formula_redondeo_producto(
+    prod_expr: str,
+    *,
+    empty_predicate: Optional[str] = None,
+    leading_eq: bool = True,
+) -> str:
+    """
+    Fórmula Excel equivalente a ``redondear_cantidad_total_dinamico`` sobre un
+    producto de dimensiones.
+
+    Solo usa IF / ABS / ROUND (nombres OOXML en inglés). **Sin LET ni INT**,
+    para que Excel 2016/2019 y builds localizados no muestren ``#¿NOMBRE?``.
+    Definición única para memorias CC-MES-002 y CC-SUB-002.
+    """
+    p = f"({prod_expr})"
+    small = (
+        f"IF(ROUND({p},2)<>0,ROUND({p},2),"
+        f"IF(ROUND({p},3)<>0,ROUND({p},3),"
+        f"IF(ROUND({p},4)<>0,ROUND({p},4),"
+        f"IF(ROUND({p},5)<>0,ROUND({p},5),ROUND({p},6)))))"
+    )
+    r2 = f"ROUND({p},2)"
+    # Entero sin INT: ROUND(r2,0) cuando r2 ya es entero.
+    normal = f"IF({r2}=ROUND({r2},0),ROUND({r2},0),{r2})"
+    body = f"IF(ABS({p})<0.01,{small},{normal})"
+    if empty_predicate:
+        body = f"IF({empty_predicate},0,{body})"
+    if leading_eq:
+        return f"={body}"
+    return body
+
+
+def excel_formula_cantidad_total(row: int, *, es_varilla: bool = False) -> str:
+    """CANT TOT fila ``row``: producto D–G (o L×peso×cant en varilla) + redondeo único."""
+    d, e, f, g = f"D{row}", f"E{row}", f"F{row}", f"G{row}"
+    if es_varilla:
+        prod = f'IF({d}="",1,{d})*IF({f}="",1,{f})*IF({g}="",1,{g})'
+        empty = f'AND({d}="",{f}="",{g}="")'
+    else:
+        prod = f'IF({d}="",1,{d})*IF({e}="",1,{e})*IF({f}="",1,{f})*IF({g}="",1,{g})'
+        empty = f'AND({d}="",{e}="",{f}="",{g}="")'
+    return excel_formula_redondeo_producto(prod, empty_predicate=empty, leading_eq=True)

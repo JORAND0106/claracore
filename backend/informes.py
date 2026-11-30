@@ -14277,36 +14277,21 @@ def _excel_num_or_blank(v: Any) -> Optional[float]:
 
 def _excel_formula_cantidad_total(row: int, *, es_varilla: bool = False) -> str:
     """
-    CANT TOT (cols D–G).
-    Estándar: L×A×E×C (vacíos=1).
-    Varilla: L×Peso×Cant — D=long, E=Ø (texto), F=peso kg/m, G=cant.
-    Regla única: entero sin dp; si no 2 dp; si |p|<0.01 y ROUND(p,2)=0 → más dp.
+    CANT TOT (cols D–G) — definición compartida MES/SUB en sicoe_cantidad_redondeo.
+    Estándar: L×A×E×C (vacíos=1). Varilla: L×Peso×Cant.
+    Sin LET/INT (evita #¿NOMBRE? en Excel sin soporte LET).
     """
-    d, e, f, g = f"D{row}", f"E{row}", f"F{row}", f"G{row}"
-    if es_varilla:
-        prod = f'IF({d}="",1,{d})*IF({f}="",1,{f})*IF({g}="",1,{g})'
-        empty = f'AND({d}="",{f}="",{g}="")'
-    else:
-        prod = f'IF({d}="",1,{d})*IF({e}="",1,{e})*IF({f}="",1,{f})*IF({g}="",1,{g})'
-        empty = f'AND({d}="",{e}="",{f}="",{g}="")'
-    # p = producto; r2 = ROUND(p,2); si |p|<0.01 y r2=0 → ROUND(p,3) (o 4…); si r2 entero → INT.
-    return (
-        f'=IF({empty},0,'
-        f'LET(p,{prod},r2,ROUND(p,2),'
-        f'IF(ABS(p)<0.01,'
-        f'IF(r2<>0,r2,IF(ROUND(p,3)<>0,ROUND(p,3),IF(ROUND(p,4)<>0,ROUND(p,4),ROUND(p,5)))),'
-        f'IF(r2=INT(r2),INT(r2),r2))))'
-    )
+    from sicoe_cantidad_redondeo import excel_formula_cantidad_total
+
+    return excel_formula_cantidad_total(row, es_varilla=es_varilla)
 
 
 def _excel_formula_redondeo_cant_ref(cant_ref: str) -> str:
-    """Cantidad de informe: misma regla única (aprox. Excel LET)."""
-    p = cant_ref
-    return (
-        f"LET(p,{p},r2,ROUND(p,2),"
-        f"IF(ABS(p)<0.01,"
-        f"IF(r2<>0,r2,IF(ROUND(p,3)<>0,ROUND(p,3),IF(ROUND(p,4)<>0,ROUND(p,4),ROUND(p,5)))),"
-        f"IF(r2=INT(r2),INT(r2),r2)))"
+    """Cantidad de informe: misma regla única (sin LET/INT)."""
+    from sicoe_cantidad_redondeo import excel_formula_redondeo_producto
+
+    return excel_formula_redondeo_producto(
+        cant_ref, empty_predicate=None, leading_eq=False
     )
 
 

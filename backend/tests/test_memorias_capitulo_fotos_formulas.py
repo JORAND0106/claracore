@@ -101,6 +101,9 @@ def test_excel_formula_cantidad_total_columnas_defg():
     assert 'IF(D12="",1,D12)' in f
     assert "E12" in f and "F12" in f and "G12" in f
     assert "ROUND(" in f
+    # Sin LET/INT: evita #¿NOMBRE? en Excel sin soporte LET (CC-SUB-002 / CC-MES-002).
+    assert "LET(" not in f
+    assert "INT(" not in f
 
 
 def test_memoria_media_fit_pt_contain_sin_deformar():
@@ -412,11 +415,14 @@ def test_fill_memoria_excel_ws_formulas_columnas_y_grafico():
     assert "PK ID" not in [ws2.cell(row=8, column=c).value for c in range(1, 11)]
     assert isinstance(ws2["H9"].value, str) and ws2["H9"].value.startswith("=")
     assert "D9" in ws2["H9"].value and "G9" in ws2["H9"].value
+    assert "LET(" not in ws2["H9"].value and "INT(" not in ws2["H9"].value
+    assert "LET(" not in (ws2["H10"].value or "")
     assert ws2["D9"].value == 2
     assert ws2["G10"].value == 5
     # Subtotal por tramo (ambos sin tramo → grupo «—») + total del ítem (solo filas de registro)
     assert str(ws2["A11"].value or "").startswith("Total tramo")
     assert isinstance(ws2["H11"].value, str) and ("H9" in ws2["H11"].value and "H10" in ws2["H11"].value)
+    assert "SUM(" in (ws2["H11"].value or "") or "H9" in (ws2["H11"].value or "")
     assert ws2["I11"].value == "m3"
     assert isinstance(ws2["H12"].value, str) and ("H9" in ws2["H12"].value and "H10" in ws2["H12"].value)
     assert "H11" not in str(ws2["H12"].value)  # total no incluye subtotales
