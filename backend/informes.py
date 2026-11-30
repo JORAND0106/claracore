@@ -98,8 +98,8 @@ def _aplicar_meta_vivo_listado_sicoe(contrato_id: int, rows: list) -> list:
 
 def _gerencia_matriz_cache_key(contrato_id: int, acta_presente_override: Optional[int]) -> tuple:
     ap = int(acta_presente_override) if acta_presente_override is not None else None
-    # v5: col.2/3 = nivel máximo activo del contrato (no solo N3 fijo)
-    return ("gerencia_matriz", 5, int(contrato_id), ap)
+    # v6: 4 columnas exclusivas + regla canónica listado (informe_gerencia_cuatro_columnas).
+    return ("gerencia_matriz", 6, int(contrato_id), ap)
 
 
 def _gerencia_matriz_cache_get(key: tuple) -> Optional[Dict[str, Any]]:
@@ -4361,10 +4361,10 @@ def _embalaje_informe_gerencia_bloques(
             {
                 "capitulo": k[0],
                 "bloque": k[1],
-                "c1": float(c1.get(k, 0.0)),
-                "c2": float(c2.get(k, 0.0)) if a_ant is not None else 0.0,
-                "c3": float(c3.get(k, 0.0)),
-                "c4": float(c4.get(k, 0.0)),
+                "c1": float(c1.get(k, 0.0)),  # Acta anterior (todas las RPO previas selladas)
+                "c2": float(c2.get(k, 0.0)),  # Presente acta
+                "c3": float(c3.get(k, 0.0)),  # Pendientes interventoría
+                "c4": float(c4.get(k, 0.0)),  # Rechazados interventoría
             }
             for k in keys
         ]
@@ -4395,11 +4395,12 @@ def _embalaje_informe_gerencia_bloques(
             }
         if bid == "obra" and isinstance(vr_contr, dict):
             f_cdu = out.get("fila_costo_directo_mas_aiu")
+            # c2 = Presente acta (base económica del periodo); c3 = Pendientes interventoría.
             n_acta = 0.0
             if isinstance(f_cdu, dict) and f_cdu:
-                n_acta = float(f_cdu.get("c1") or 0.0)
+                n_acta = float(f_cdu.get("c2") or 0.0)
             else:
-                n_acta = float(st.get("c1") or 0.0)
+                n_acta = float(st.get("c2") or 0.0)
             n_acta_r = round(n_acta, 0)
             try:
                 cd0 = float(vr_contr.get("costo_directo_contrato") or 0.0)
@@ -4414,9 +4415,9 @@ def _embalaje_informe_gerencia_bloques(
 
             n_acta4 = 0.0
             if isinstance(f_cdu, dict) and f_cdu:
-                n_acta4 = float(f_cdu.get("c4") or 0.0)
+                n_acta4 = float(f_cdu.get("c3") or 0.0)
             else:
-                n_acta4 = float(st.get("c4") or 0.0)
+                n_acta4 = float(st.get("c3") or 0.0)
             n_acta4_r = round(n_acta4, 0)
             factor4 = 0.0
             if n_con > 0.0 and math.isfinite(n_con) and n_con == n_con:
@@ -4432,7 +4433,7 @@ def _embalaje_informe_gerencia_bloques(
                 return float(round(factor * w, 0))
 
             def _v4(vv) -> float:
-                """Escala a columna 4 (pendiente) con la misma base de contrato que c1, pero con CD+AIU de pendientes."""
+                """Escala a col. Pendientes interventoría (c3) con CD+AIU de esa columna."""
                 try:
                     w = float(vv)
                 except (TypeError, ValueError):
@@ -4802,11 +4803,12 @@ def _embalaje_informe_gerencia_bloques(
         "acta_presente": pres,
         "acta_anterior": ant,
         "criterio": (
-            "C1: acta **presente** = RPO en período (hoy ∈ [inicio, fin]), alineada a matriz SICOE; matriz «HABILITADO» — costo directo con ítem. "
-            "C2: acta anterior en consecutivo, cascada N1·N2·N3. "
-            "C3: total aprobado solo interventoría (nivel 3), acumulado hasta el acta presente. "
-            "C4: pendiente en al menos un nivel. Tras subtotal bloque obra: fila AIU = subtotal·tasa AIU (contrato). "
-            "Tras subtotal bloque ensayos/14-15: fila IVA = subtotal·tasa IVA (contrato, p. ej. 0,19=19 %)."
+            "C1 Acta anterior: actas RPO previas selladas en interventoría (nivel máximo activo). "
+            "C2 Presente acta: acta vigente sin filtro de validación + previos pendientes bajo interventoría. "
+            "C3 Pendientes de interventoría: previos con nivel máximo = Pendiente. "
+            "C4 Rechazados de interventoría: previos con nivel máximo = Rechazado. "
+            "Partición exclusiva; valor canónico listado (Σcant 2dp × VU → Round0). "
+            "Tras subtotal obra: AIU; tras ensayos: IVA (tasas del contrato)."
         ),
         "aiu_pactado": aiu,
         "iva_pactado": iva,
@@ -4887,22 +4889,32 @@ def _construir_datos_informe_gerencia_matriz(
             or {}
         )
 
-    def _rpc_maps() -> Optional[Dict[str, Dict[Tuple[str, str], float]]]:
-        return informe_gerencia_matriz_maps_por_rpc(
-            _sb, contrato_id, ap_id, a_ant, ids_cascade_hasta, None
-        )
-
     def _rpc_conc_p() -> Optional[Dict[str, Any]]:
         return rpo_conciliacion_un_acta_rpc(_sb, contrato_id, ap_id)
+
+    def _maps_cuatro() -> Dict[str, Any]:
+        from informe_gerencia_cuatro_columnas import construir_mapas_cuatro_columnas
+
+        ids_ant = [
+            int(a["id"])
+            for a in actas_asc
+            if a.get("id") is not None and int(a.get("consecutivo") or 0) < c_pres
+        ]
+        return construir_mapas_cuatro_columnas(
+            _sb,
+            contrato_id,
+            presente_id=ap_id,
+            ids_anteriores=ids_ant,
+        )
 
     with ThreadPoolExecutor(max_workers=4) as _pool_ger:
         _f_res = _pool_ger.submit(_rpc_resumen)
         _f_ctr = _pool_ger.submit(_row_contrato)
-        _f_map = _pool_ger.submit(_rpc_maps)
+        _f_map = _pool_ger.submit(_maps_cuatro)
         _f_con = _pool_ger.submit(_rpc_conc_p)
         r_all = _f_res.result()
         ctr_r = _f_ctr.result()
-        maps = _f_map.result()
+        maps_pack = _f_map.result()
         d_p = _f_con.result()
 
     if not isinstance(r_all, dict):
@@ -4933,18 +4945,11 @@ def _construir_datos_informe_gerencia_matriz(
         _log.warning(
             "CC-GER-001: rpo_panel_acta_por_capitulo_bloque no disponible; secciones AIU en cero."
         )
-    if maps is None:
-        _log.warning(
-            "CC-GER-001: RPC informe gerencia incompleto; usando fallback Python (lento, datos completos). "
-            "Verifique funciones rpo_ger_* en Supabase (backend/sql/rpo_informe_gerencia.sql)."
-        )
-        result = _construir_datos_informe_gerencia_matriz_fallback_por_capitulo(
-            contrato_id, pres, ant, ap_id, c_pres, a_ant, ids_cascade_hasta, t2, t_acc, aiu_c, iva_c, ctr_r
-        )
-        _gerencia_matriz_cache_set(cache_key, result)
-        return result
 
-    c1, c2, c3, c4 = maps["c1"], maps["c2"], maps["c3"], maps["c4"]
+    c1 = maps_pack.get("c1") or {}
+    c2 = maps_pack.get("c2") or {}
+    c3 = maps_pack.get("c3") or {}
+    c4 = maps_pack.get("c4") or {}
     result = _embalaje_informe_gerencia_bloques(
         pres,
         ant,
@@ -4964,6 +4969,15 @@ def _construir_datos_informe_gerencia_matriz(
         vr_contr=ctr_r,
         contrato_id=contrato_id,
     )
+    result["verificacion_total"] = {
+        "total_reportado_plataforma": maps_pack.get("total_reportado_plataforma"),
+        "suma_cuatro_columnas": maps_pack.get("suma_cuatro_columnas"),
+        "diferencia": maps_pack.get("diferencia_verificacion"),
+        "registros_no_valorizables": maps_pack.get("registros_no_valorizables"),
+        "totales_cd_columnas": maps_pack.get("totales_cd"),
+    }
+    if maps_pack.get("criterio_columnas"):
+        result["criterio"] = maps_pack["criterio_columnas"]
     _gerencia_matriz_cache_set(cache_key, result)
     return result
 
@@ -5313,18 +5327,17 @@ def _html_informe_gerencia_cc_ger_001_matriz(
         f'<col style="{st_w_num}" />'
         f"</colgroup>"
     )
-    th_c1 = _th_encab_cabecera_rpo(ap if ap.get("id") else None, sin_referencia="— (sin acta presente)")
-    th_c2 = _th_encab_cabecera_rpo(aa if (aa and aa.get("id")) else None, sin_referencia="— (sin RPO previa)")
     th = (
         f'<th style="{st_w_cap}{bd};background:{thead_bg};color:#fff;padding:0.5px 1px;font-size:{fs_th};line-height:1.05">'
-        f"Capítulo SICOE</th>"
+        f"Capítulo</th>"
         f'<th style="{st_w_num}{bd};background:{thead_bg};color:#fff;padding:0.5px 0;font-size:{fs_th};line-height:1.05;text-align:center;vertical-align:middle">'
-        f"{th_c1}</th>"
+        f"Acta anterior</th>"
         f'<th style="{st_w_num}{bd};background:{thead_bg};color:#fff;padding:0.5px 0;font-size:{fs_th};line-height:1.05;text-align:center;vertical-align:middle">'
-        f"{th_c2}</th>"
+        f"Presente acta</th>"
         f'<th style="{st_w_num}{bd};background:{thead_bg};color:#fff;padding:0.5px 0;font-size:{fs_th};line-height:1.05">'
-        f"Total aprobados</th>"
-        f'<th style="{st_w_num}{bd};background:{thead_bg};color:#fff;padding:0.5px 0;font-size:{fs_th};line-height:1.05">Total pendientes</th>'
+        f"Pendientes interventoría</th>"
+        f'<th style="{st_w_num}{bd};background:{thead_bg};color:#fff;padding:0.5px 0;font-size:{fs_th};line-height:1.05">'
+        f"Rechazados interventoría</th>"
     )
     # Sin max-width:0 (provocaba que la 1.ª col se colapsara y las numéricas comían el ancho en el PDF).
     td_cap = f"{st_w_cap}word-wrap:break-word;overflow-wrap:break-word;white-space:normal;{bd}"
@@ -5484,6 +5497,33 @@ def _html_informe_gerencia_cc_ger_001_matriz(
         f'<td style="{td_num};font-size:{4.8 + _dpt}pt;font-weight:800;text-align:right;padding:{pd_cell}">{_fm(float(t.get("c4") or 0))}</td>'
         f"</tr>"
     )
+    ver = (datos.get("verificacion_total") or {}) or {}
+    tot_cd = (ver.get("totales_cd_columnas") or {}) or {}
+    cd_c1 = float(tot_cd.get("c1") or 0)
+    cd_c2 = float(tot_cd.get("c2") or 0)
+    cd_c3 = float(tot_cd.get("c3") or 0)
+    cd_c4 = float(tot_cd.get("c4") or 0)
+    tot_plat = float(ver.get("total_reportado_plataforma") or 0)
+    suma4 = float(ver.get("suma_cuatro_columnas") or (cd_c1 + cd_c2 + cd_c3 + cd_c4))
+    diff_v = float(ver.get("diferencia") if ver.get("diferencia") is not None else (tot_plat - suma4))
+    n_noval = int(ver.get("registros_no_valorizables") or 0)
+    tot_cd_tr = (
+        f'<tr style="background:{g_cdu}">'
+        f'<td style="{td_cap};padding:{pd_cell};font-size:{4.7 + _dpt}pt;font-weight:800">TOTAL GENERAL (costo directo)</td>'
+        f'<td style="{td_num};font-size:{4.7 + _dpt}pt;font-weight:800;text-align:right;padding:{pd_cell}">{_fm(cd_c1)}</td>'
+        f'<td style="{td_num};font-size:{4.7 + _dpt}pt;font-weight:800;text-align:right;padding:{pd_cell}">{_fm(cd_c2)}</td>'
+        f'<td style="{td_num};font-size:{4.7 + _dpt}pt;font-weight:800;text-align:right;padding:{pd_cell}">{_fm(cd_c3)}</td>'
+        f'<td style="{td_num};font-size:{4.7 + _dpt}pt;font-weight:800;text-align:right;padding:{pd_cell}">{_fm(cd_c4)}</td>'
+        f"</tr>"
+    )
+    ver_html = (
+        f'<div style="margin:2px 0 4px 0;padding:3px 5px;border:0.4px solid #f59e0b;background:#fffbeb;'
+        f'font-size:{4.4 + _dpt}pt;line-height:1.25;color:#92400e;">'
+        f'<b>Verificación total reportado:</b> plataforma {_h(_fm(tot_plat))} · '
+        f'suma 4 columnas {_h(_fm(suma4))} · diferencia {_h(_fm(diff_v))}'
+        f'{" · OK" if abs(diff_v) < 0.5 else " · REVISAR"}'
+        f'<br/><b>No valorizables</b> (sin ítem o sin cruce listado): {n_noval} registro(s) — no suman.</div>'
+    )
     v_a = val.get("cascade_acta_anterior_cdirecto")
     s_ant = _h(_fm(float(v_a))) if v_a is not None else "—"
     s_acc = _h(_fm(float(val.get("cascade_acumulado_todas_las_rpo_cdirecto") or 0)))
@@ -5593,8 +5633,9 @@ INFORME DE AVANCE (GERENCIAL) — EJECUCIÓN DE OBRA
 <table width="100%" style="border-collapse:collapse" cellspacing="0" cellpadding="0" class="cc-ger-mat">
 {colgrp}
 <thead><tr>{th}</tr></thead>
-<tbody>{tbody}{tot_tr}</tbody>
+<tbody>{tbody}{tot_cd_tr}{tot_tr}</tbody>
 </table>
+{ver_html}
 <div style="margin-top:0;page-break-inside:avoid">
 <table style="width:100%;border-collapse:collapse;font-size:3.45pt" cellspacing="0" cellpadding="0">
 <tr>
@@ -8291,7 +8332,7 @@ def json_informe_gerencia_matriz(
     ),
     current_user=Depends(_get_user),
 ):
-    """4 columnas (habil. cobro, acta ant. N3, acum. N3, pendiente) por capítulo, costo directo."""
+    """4 columnas exclusivas (Acta anterior / Presente / Pend. interv. / Rech. interv.) por capítulo."""
     _perm_informes_ccd(current_user, "ver")
     if refresh:
         _gerencia_caches_clear()
@@ -8301,7 +8342,7 @@ def json_informe_gerencia_matriz(
     ap = d.get("acta_presente") or {}
     return {
         "formato_ccd": CODIGO_FORMATO_CCD_CC_GER_001,
-        "v": 2,
+        "v": 3,
         "contexto_firma_ccd": {"tipo": "acta_rpo", "id": int(ap.get("id") or 0)},
         **d,
     }
@@ -8376,6 +8417,148 @@ def pdf_cc_ger_001_pareja(
     return Response(
         content=raw,
         media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+def _excel_cc_ger_001_bytes(datos: Dict[str, Any], contrato: dict) -> bytes:
+    """Excel CC-GER-001: capítulos × 4 columnas; totales y verificación como fórmulas."""
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "CC-GER-001"
+    headers = [
+        "Capítulo",
+        "Acta anterior",
+        "Presente acta",
+        "Pendientes interventoría",
+        "Rechazados interventoría",
+    ]
+    thin = Side(style="thin", color="9CA3AF")
+    bd = Border(left=thin, right=thin, top=thin, bottom=thin)
+    fill_th = PatternFill("solid", fgColor="1E3A5F")
+    fill_tot = PatternFill("solid", fgColor="93C5FD")
+    fill_ver = PatternFill("solid", fgColor="FEF3C7")
+    for col, h in enumerate(headers, start=1):
+        cell = ws.cell(row=1, column=col, value=h)
+        cell.font = Font(bold=True, color="FFFFFF", size=10)
+        cell.fill = fill_th
+        cell.border = bd
+        cell.alignment = Alignment(horizontal="center", wrap_text=True)
+    ws.column_dimensions["A"].width = 42
+    for col in range(2, 6):
+        ws.column_dimensions[get_column_letter(col)].width = 16
+
+    filas: List[Dict[str, Any]] = []
+    for bsec in datos.get("filas_por_bloque") or []:
+        if not isinstance(bsec, dict):
+            continue
+        for frow in bsec.get("filas") or []:
+            if isinstance(frow, dict):
+                filas.append(frow)
+    if not filas:
+        for frow in datos.get("filas_orden_capitulo") or []:
+            if isinstance(frow, dict):
+                filas.append(frow)
+
+    row = 2
+    first_data = 2
+    for frow in filas:
+        ws.cell(row=row, column=1, value=str(frow.get("capitulo") or "—")).border = bd
+        for ci, key in enumerate(("c1", "c2", "c3", "c4"), start=2):
+            cell = ws.cell(row=row, column=ci, value=float(frow.get(key) or 0))
+            cell.number_format = '#,##0'
+            cell.border = bd
+        row += 1
+    last_data = row - 1
+    # TOTAL GENERAL (fórmulas)
+    ws.cell(row=row, column=1, value="TOTAL GENERAL (costo directo)").font = Font(bold=True)
+    ws.cell(row=row, column=1).fill = fill_tot
+    ws.cell(row=row, column=1).border = bd
+    for ci in range(2, 6):
+        letter = get_column_letter(ci)
+        if last_data >= first_data:
+            cell = ws.cell(row=row, column=ci, value=f"=SUM({letter}{first_data}:{letter}{last_data})")
+        else:
+            cell = ws.cell(row=row, column=ci, value=0)
+        cell.font = Font(bold=True)
+        cell.fill = fill_tot
+        cell.number_format = '#,##0'
+        cell.border = bd
+    tot_row = row
+    row += 2
+    ver = (datos.get("verificacion_total") or {}) or {}
+    tot_plat = float(ver.get("total_reportado_plataforma") or 0)
+    n_noval = int(ver.get("registros_no_valorizables") or 0)
+    ws.cell(row=row, column=1, value="Total reportado plataforma (regla canónica)").border = bd
+    c_plat = ws.cell(row=row, column=2, value=tot_plat)
+    c_plat.number_format = '#,##0'
+    c_plat.fill = fill_ver
+    c_plat.border = bd
+    row_plat = row
+    row += 1
+    ws.cell(row=row, column=1, value="Suma 4 columnas (fórmula)").border = bd
+    c_suma = ws.cell(
+        row=row,
+        column=2,
+        value=f"=B{tot_row}+C{tot_row}+D{tot_row}+E{tot_row}",
+    )
+    c_suma.number_format = '#,##0'
+    c_suma.fill = fill_ver
+    c_suma.border = bd
+    row_suma = row
+    row += 1
+    ws.cell(row=row, column=1, value="Diferencia (debe ser 0)").border = bd
+    c_dif = ws.cell(row=row, column=2, value=f"=B{row_plat}-B{row_suma}")
+    c_dif.number_format = '#,##0'
+    c_dif.font = Font(bold=True)
+    c_dif.fill = fill_ver
+    c_dif.border = bd
+    row += 1
+    ws.cell(
+        row=row,
+        column=1,
+        value=f"Registros no valorizables (sin ítem o sin cruce listado): {n_noval}",
+    ).border = bd
+    ws.cell(row=row + 2, column=1, value=f"Contrato: {contrato.get('numero') or '—'}")
+    ap = (datos.get("acta_presente") or {}) or {}
+    ws.cell(
+        row=row + 3,
+        column=1,
+        value=f"Acta vigente RPO {ap.get('numero_rpo') or ap.get('consecutivo') or '—'}",
+    )
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@router.get("/{contrato_id}/excel/cc-ger-001")
+def excel_cc_ger_001(
+    contrato_id: int,
+    acta_presente: Optional[int] = Query(
+        None,
+        description="Opcional. Si se omite: acta RPO en período (matriz SICOE).",
+    ),
+    refresh: bool = Query(False, description="true = ignora caché y recalcula."),
+    current_user=Depends(_get_user),
+):
+    """Excel CC-GER-001: misma matriz 4 columnas; totales y verificación como fórmulas."""
+    _perm_informes_ccd(current_user, "exportar")
+    if refresh:
+        _gerencia_caches_clear()
+    datos = _construir_datos_informe_gerencia_matriz(
+        contrato_id, acta_presente, skip_cache=refresh
+    )
+    contrato = _row(
+        "contratos", "numero, objeto, contratista, nit, interventoria", id=contrato_id
+    ) or {}
+    xbytes = _excel_cc_ger_001_bytes(datos, contrato)
+    ap = (datos.get("acta_presente") or {}) or {}
+    nr = str(ap.get("numero_rpo") or ap.get("consecutivo") or ap.get("id") or "ger")
+    fname = _safe_filename_part(f"CC-GER-001_RPO{nr}.xlsx")
+    return Response(
+        content=xbytes,
+        media_type=_XLSX_MEDIA,
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
 
