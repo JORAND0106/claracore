@@ -3164,7 +3164,13 @@ from presupuesto_papelera import (
 
 # Vista previa JSON (CC-SUB-001 / CC-SUB-002): registrado aquí porque en algunos equipos el router
 # importado desde informes.py no exponía estas rutas en OpenAPI (Not Found en el cliente).
-from informes import _perm_informes_ccd, _respuesta_json_corte, _respuesta_json_memoria, _SOLO_APROBADOS_SUB_Q
+from informes import (
+    _perm_informes_ccd,
+    _respuesta_json_corte,
+    _respuesta_json_memoria,
+    _SOLO_APROBADOS_SUB_Q,
+    _SIN_VALIDACION_SUB_Q,
+)
 from ccd_conciliacion import (
     matriz_params_contrato,
     rpo_conciliacion_por_contrato,
@@ -3178,11 +3184,16 @@ def informes_datos_corte_sub(
     contrato_id: int,
     corte_id: int,
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user=Depends(get_current_user),
 ):
     _perm_informes_ccd(current_user, "ver")
     return _respuesta_json_corte(
-        contrato_id, corte_id, current_user, solo_aprobados=solo_aprobados
+        contrato_id,
+        corte_id,
+        current_user,
+        solo_aprobados=solo_aprobados,
+        sin_validacion=sin_validacion,
     )
 
 
@@ -3191,11 +3202,16 @@ def informes_vista_json_corte_sub(
     contrato_id: int,
     corte_id: int,
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user=Depends(get_current_user),
 ):
     _perm_informes_ccd(current_user, "ver")
     return _respuesta_json_corte(
-        contrato_id, corte_id, current_user, solo_aprobados=solo_aprobados
+        contrato_id,
+        corte_id,
+        current_user,
+        solo_aprobados=solo_aprobados,
+        sin_validacion=sin_validacion,
     )
 
 
@@ -3205,11 +3221,17 @@ def informes_datos_memoria_item(
     corte_id: int,
     item_numero: str = Query(...),
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user=Depends(get_current_user),
 ):
     _perm_informes_ccd(current_user, "ver")
     return _respuesta_json_memoria(
-        contrato_id, corte_id, item_numero, current_user, solo_aprobados=solo_aprobados
+        contrato_id,
+        corte_id,
+        item_numero,
+        current_user,
+        solo_aprobados=solo_aprobados,
+        sin_validacion=sin_validacion,
     )
 
 
@@ -3219,11 +3241,17 @@ def informes_vista_json_memoria(
     corte_id: int,
     item_numero: str = Query(...),
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user=Depends(get_current_user),
 ):
     _perm_informes_ccd(current_user, "ver")
     return _respuesta_json_memoria(
-        contrato_id, corte_id, item_numero, current_user, solo_aprobados=solo_aprobados
+        contrato_id,
+        corte_id,
+        item_numero,
+        current_user,
+        solo_aprobados=solo_aprobados,
+        sin_validacion=sin_validacion,
     )
 
 
