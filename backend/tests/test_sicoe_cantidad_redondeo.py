@@ -4,6 +4,8 @@ from sicoe_cantidad_redondeo import (
     calcular_cantidad_con_redondeo,
     cantidad_total_cumple_regla,
     decimales_cantidad_total,
+    excel_formula_cantidad_total,
+    excel_formula_redondeo_producto,
     formatear_cantidad_total,
     redondear_cantidad_total_dinamico,
     redondear_dimension,
@@ -42,3 +44,18 @@ def test_dimension_y_formato():
     assert formatear_cantidad_total(0.004) == "0.004"
     assert cantidad_total_cumple_regla(0.004) is True
     assert cantidad_total_cumple_regla(1.567) is False
+
+
+def test_excel_formula_sin_let_ni_int():
+    """CC-SUB-002 / CC-MES-002: fórmula OOXML sin LET/INT (evita #¿NOMBRE?)."""
+    f = excel_formula_cantidad_total(12)
+    assert f.startswith("=")
+    assert "LET(" not in f and "INT(" not in f
+    assert "ROUND(" in f and "ABS(" in f
+    assert 'IF(D12="",1,D12)' in f
+    fv = excel_formula_cantidad_total(9, es_varilla=True)
+    assert "E9" not in fv  # Ø texto no entra al producto
+    assert 'IF(D9="",1,D9)' in fv and 'IF(F9="",1,F9)' in fv
+    ref = excel_formula_redondeo_producto("H10", leading_eq=False)
+    assert not ref.startswith("=")
+    assert "LET(" not in ref and "INT(" not in ref

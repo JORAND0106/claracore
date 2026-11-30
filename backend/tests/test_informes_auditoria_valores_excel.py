@@ -235,7 +235,9 @@ def test_memoria_formatos_dim_3_cant_regla_unica():
     assert inf._EXCEL_NUM_FMT_MONEY == '"$"#,##0.00'
     f = inf._excel_formula_cantidad_total(12)
     assert "ROUND(" in f
-    assert "LET(" in f
+    assert "LET(" not in f
+    assert "INT(" not in f
+    assert "ABS(" in f
     assert ">=0.1" not in f
     assert inf._excel_formula_valor_cant_vu("E9", "D9") == (
         '=IF(OR(D9="",E9=""),0,ROUND(E9*D9,0))'
