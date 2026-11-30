@@ -2231,6 +2231,42 @@ export default function ModuloInformes({
     }
   }
 
+  async function descargarExcelGerencia() {
+    const authToken = getAuthToken()
+    if (!authToken) {
+      setError('Sesion no autenticada.')
+      return
+    }
+    if (!puedeExportarCcd) {
+      setError('Sin permiso de exportar en Informes.')
+      return
+    }
+    if (contratoId == null || contratoId === '') {
+      setError('Sin contrato.')
+      return
+    }
+    setExcelBusy('gerencia')
+    setError(null)
+    try {
+      const path = `/informes/${encodeURIComponent(contratoId)}/excel/cc-ger-001?refresh=1`
+      const r = await fetchConFallback(path, { headers: { Authorization: `Bearer ${authToken}` } })
+      if (!r || !r.ok) {
+        setError(r ? await leerErrorRespuesta(r) : 'Sin respuesta')
+        return
+      }
+      const blob = await r.blob()
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = nombreArchivoDesdeContentDisposition(r.headers.get('content-disposition')) || 'CC-GER-001.xlsx'
+      a.click()
+      URL.revokeObjectURL(a.href)
+    } catch (e) {
+      setError(String(e?.message || e))
+    } finally {
+      setExcelBusy(null)
+    }
+  }
+
   async function abrirVistaPreviaMemoriaMensual(itemNumero) {
     const authToken = getAuthToken()
     if (!authToken) {
@@ -5718,7 +5754,7 @@ export default function ModuloInformes({
                 codigo: 'CC-GER-001',
                 nombre: 'Informe de gerencia',
                 descripcion: 'Matriz SICOE 4 columnas, AIU/IVA y valor total del acta RPO',
-                descargas: 'PDF',
+                descargas: 'PDF · Excel',
               },
             ]}
           />
@@ -5780,9 +5816,38 @@ export default function ModuloInformes({
             >
               <span style={{ color: t.text }}>Tasas contrato:</span> AIU{' '}
               <strong style={{ color: t.text }}>{_fmtPctAiuIva(gerMatDato.aiu_pactado)}</strong> · IVA{' '}
-              <strong style={{ color: t.text }}>{_fmtPctAiuIva(gerMatDato.iva_pactado)}</strong> · totales
-              (con AIU/IVA según criterio) col.1:{' '}
-              <strong style={{ color: t.text }}>{_fmtCopEs(gerMatDato.totales?.c1)}</strong>
+              <strong style={{ color: t.text }}>{_fmtPctAiuIva(gerMatDato.iva_pactado)}</strong>
+              {gerMatDato.verificacion_total && (
+                <>
+                  {' · '}
+                  <span style={{ color: t.text }}>Verificación CD:</span> plataforma{' '}
+                  <strong style={{ color: t.text }}>
+                    {_fmtCopEs(gerMatDato.verificacion_total.total_reportado_plataforma)}
+                  </strong>
+                  {' · suma 4 cols '}
+                  <strong style={{ color: t.text }}>
+                    {_fmtCopEs(gerMatDato.verificacion_total.suma_cuatro_columnas)}
+                  </strong>
+                  {' · Δ '}
+                  <strong
+                    style={{
+                      color: Math.abs(Number(gerMatDato.verificacion_total.diferencia) || 0) < 0.5
+                        ? '#047857'
+                        : '#b45309',
+                    }}
+                  >
+                    {_fmtCopEs(gerMatDato.verificacion_total.diferencia)}
+                  </strong>
+                  {Number(gerMatDato.verificacion_total.registros_no_valorizables) > 0 && (
+                    <>
+                      {' · no valorizables: '}
+                      <strong style={{ color: '#b45309' }}>
+                        {gerMatDato.verificacion_total.registros_no_valorizables}
+                      </strong>
+                    </>
+                  )}
+                </>
+              )}
             </div>
           )}
           {gerAutoActaId && (
@@ -5866,6 +5931,20 @@ export default function ModuloInformes({
                         ? <span style={{ fontSize: ui.body + 'px' }} aria-hidden>⏳</span>
                         : <IconoPdfSello size={ui.iconSvg} />}
                     </button>
+                    {puedeExportarCcd && (
+                    <button
+                      type="button"
+                      style={btnCcdToolbar(!!excelBusy, 'excel')}
+                      onClick={descargarExcelGerencia}
+                      disabled={!!excelBusy}
+                      title="Descargar Excel (4 columnas + verificación con fórmulas)"
+                      aria-label="Descargar Excel CC-GER-001"
+                    >
+                      {excelBusy === 'gerencia'
+                        ? <span style={{ fontSize: ui.body + 'px' }} aria-hidden>⏳</span>
+                        : <IconoDescargaExcel size={ui.iconSvg} />}
+                    </button>
+                    )}
                     {botonRegistrarFirma('CC-GER-001', {
                       busy: firmaRegistroBusy === 'CC-GER-001',
                       onClick: () => registrarFirmaConc('CC-GER-001', 'acta_rpo', gerAutoActaId),
