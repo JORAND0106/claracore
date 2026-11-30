@@ -1579,12 +1579,82 @@ _SOLO_APROBADOS_SUB_Q = Query(
     ),
 )
 
+# Consulta/descarga de corte y memorias sin exigir la validación formal del sub.
+# Independiente de solo_aprobados (Todo | Aprobado). Solo editores de Informes CCD;
+# el usuario subcontratista siempre queda en Con validación.
+_SIN_VALIDACION_SUB_Q = Query(
+    False,
+    description=(
+        "true = documento de consulta «Sin validación del subcontratista» "
+        "(requiere permiso editar en Informes CCD; no aplica a vista subcontratista). "
+        "false = comportamiento actual (Con validación)."
+    ),
+)
+
+_LEYENDA_SIN_VALIDACION_SUB = "Sin validación del subcontratista"
+
 
 def _apply_filtro_sub_estado(q, *, solo_aprobados: bool = True):
     """Aplica filtro sub_estado=Aprobado cuando corresponde (toggle Todo | Aprobado)."""
     if solo_aprobados:
         return q.eq("sub_estado", "Aprobado")
     return q
+
+
+def _aceptar_sin_validacion_sub(
+    user: Any,
+    solicitado: bool,
+    *,
+    contrato_id: Optional[int] = None,
+) -> bool:
+    """Autoriza ``sin_validacion`` solo a editores de Informes (no vista subcontratista)."""
+    if not solicitado:
+        return False
+    try:
+        from subcontratista_visibilidad import scope_from_user_dict
+
+        restricted, _ = scope_from_user_dict(user if isinstance(user, dict) else None)
+        if restricted:
+            return False
+    except Exception:
+        pass
+    try:
+        _perm_informes_ccd(user, "editar", contrato_id=contrato_id)
+        return True
+    except HTTPException:
+        return False
+
+
+def _html_banner_sin_validacion_sub() -> str:
+    return (
+        '<div style="margin:3mm 0 2mm 0;padding:4px 8px;background:#fef3c7;border:1px solid #f59e0b;'
+        'color:#92400e;font-size:8pt;font-weight:bold;text-align:center;">'
+        f"⚠ {_LEYENDA_SIN_VALIDACION_SUB}</div>"
+    )
+
+
+def _excel_leyenda_sin_validacion_sub(ws, *, ncols: int, row: int = 6) -> None:
+    """Fila de leyenda entre metadatos (1–5) y cabecera de datos (7+)."""
+    if not ncols or ncols < 1:
+        return
+    try:
+        ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=int(ncols))
+    except Exception:
+        pass
+    cell = ws.cell(row=row, column=1, value=f"⚠ {_LEYENDA_SIN_VALIDACION_SUB}")
+    cell.font = Font(bold=True, size=9, color="92400E")
+    cell.fill = PatternFill("solid", fgColor="FEF3C7")
+    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    thin = Side(style="thin", color="F59E0B")
+    bd = Border(left=thin, right=thin, top=thin, bottom=thin)
+    for c in range(1, int(ncols) + 1):
+        ws.cell(row=row, column=c).border = bd
+        if c > 1:
+            ws.cell(row=row, column=c).fill = PatternFill("solid", fgColor="FEF3C7")
+    try:
+        ws.row_dimensions[row].height = 18
+    except Exception:
+        pass
 
 
 @router.get("/{contrato_id}/items-corte/{corte_id}")
@@ -1636,6 +1706,7 @@ def _contexto_corte_sub(
     current_user: dict,
     *,
     solo_aprobados: bool = True,
+    sin_validacion: bool = False,
 ) -> Dict[str, Any]:
     """Datos compartidos por vista previa (JSON) y PDF."""
     if not isinstance(current_user, dict):
@@ -1643,6 +1714,9 @@ def _contexto_corte_sub(
             current_user = dict(current_user)
         except Exception:
             current_user = {}
+    sin_validacion = _aceptar_sin_validacion_sub(
+        current_user, bool(sin_validacion), contrato_id=contrato_id
+    )
 
     contrato = _row(
         "contratos",
@@ -1842,6 +1916,7 @@ def _contexto_corte_sub(
         "usuario_nombre": usuario_nombre,
         "usuario_cargo": usuario_cargo,
         "solo_aprobados": bool(solo_aprobados),
+        "sin_validacion": bool(sin_validacion),
         "conciliacion": None,
         "aiu_resumen": None,
         "otros_conceptos": [],
@@ -2269,12 +2344,16 @@ def _contexto_memoria_item(
     *,
     item_exacto: bool = False,
     solo_aprobados: bool = True,
+    sin_validacion: bool = False,
 ) -> Dict[str, Any]:
     if not isinstance(current_user, dict):
         try:
             current_user = dict(current_user)
         except Exception:
             current_user = {}
+    sin_validacion = _aceptar_sin_validacion_sub(
+        current_user, bool(sin_validacion), contrato_id=contrato_id
+    )
 
     contrato = _row(
         "contratos",
@@ -2388,6 +2467,8 @@ def _contexto_memoria_item(
         "registros": registros,
         "usuario_nombre": usuario_nombre,
         "usuario_cargo": usuario_cargo,
+        "sin_validacion": bool(sin_validacion),
+        "solo_aprobados": bool(solo_aprobados),
     }
 
 
@@ -2449,9 +2530,14 @@ def _respuesta_json_corte(
     current_user: dict,
     *,
     solo_aprobados: bool = True,
+    sin_validacion: bool = False,
 ) -> Dict[str, Any]:
     ctx = _contexto_corte_sub(
-        contrato_id, corte_id, current_user, solo_aprobados=solo_aprobados
+        contrato_id,
+        corte_id,
+        current_user,
+        solo_aprobados=solo_aprobados,
+        sin_validacion=sin_validacion,
     )
     return {"formato": "CC-SUB-001", **ctx}
 
@@ -2463,9 +2549,15 @@ def _respuesta_json_memoria(
     current_user: dict,
     *,
     solo_aprobados: bool = True,
+    sin_validacion: bool = False,
 ) -> Dict[str, Any]:
     ctx = _contexto_memoria_item(
-        contrato_id, corte_id, item_numero, current_user, solo_aprobados=solo_aprobados
+        contrato_id,
+        corte_id,
+        item_numero,
+        current_user,
+        solo_aprobados=solo_aprobados,
+        sin_validacion=sin_validacion,
     )
     return {"formato": "CC-SUB-002", **ctx}
 
@@ -5689,7 +5781,10 @@ def _generar_pdf_bytes_corte_sub_desde_ctx(
     elaboro_marca = _ccd_marca_detalle_slot_corte(corte_id, fmt001, "elaboro")
     reviso_marca = _ccd_marca_detalle_slot_corte(corte_id, fmt001, "reviso")
     _conc = ctx.get("conciliacion") or {}
-    vista_sin_conciliar = str(_conc.get("estado") or "") != "enviado"
+    sin_validacion = bool(ctx.get("sin_validacion"))
+    # Leyenda «Sin validación…» tiene prioridad; el banner de desarrollador
+    # (sin conciliar) solo si no se pidió esa consulta explícita.
+    vista_sin_conciliar = (not sin_validacion) and str(_conc.get("estado") or "") != "enviado"
 
     errs: list[str] = []
     pdf_bytes: bytes | None = None
@@ -5713,6 +5808,7 @@ def _generar_pdf_bytes_corte_sub_desde_ctx(
                 amortizacion=ctx.get("amortizacion"),
                 items_sin_precio=ctx.get("items_sin_precio") or [],
                 vista_sin_conciliar=vista_sin_conciliar,
+                sin_validacion_sub=sin_validacion,
                 resumen_4cols=ctx.get("resumen_4cols"),
                 elaboro_marca=elaboro_marca,
                 reviso_marca=reviso_marca,
@@ -5749,6 +5845,7 @@ def _generar_pdf_bytes_corte_sub_desde_ctx(
                 amortizacion=ctx.get("amortizacion"),
                 items_sin_precio=ctx.get("items_sin_precio") or [],
                 vista_sin_conciliar=vista_sin_conciliar,
+                sin_validacion_sub=sin_validacion,
                 resumen_4cols=ctx.get("resumen_4cols"),
                 elaboro_marca=elaboro_marca,
                 reviso_marca=reviso_marca,
@@ -6681,13 +6778,18 @@ def pdf_corte_sub(
     contrato_id: int,
     corte_id: int,
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user: dict = Depends(_get_user),
 ):
     _perm_informes_ccd(current_user, "ver")
     try:
         try:
             ctx = _contexto_corte_sub(
-                contrato_id, corte_id, current_user, solo_aprobados=solo_aprobados
+                contrato_id,
+                corte_id,
+                current_user,
+                solo_aprobados=solo_aprobados,
+                sin_validacion=sin_validacion,
             )
         except HTTPException:
             raise
@@ -6718,6 +6820,7 @@ def pdf_corte_sub_con_sello_firma(
     contrato_id: int,
     corte_id: int,
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user: dict = Depends(_get_user),
 ):
     """
@@ -6728,7 +6831,11 @@ def pdf_corte_sub_con_sello_firma(
     _perm_informes_ccd(current_user, "ver")
     try:
         ctx = _contexto_corte_sub(
-            contrato_id, corte_id, current_user, solo_aprobados=solo_aprobados
+            contrato_id,
+            corte_id,
+            current_user,
+            solo_aprobados=solo_aprobados,
+            sin_validacion=sin_validacion,
         )
         pdf_main = _generar_pdf_bytes_corte_sub_desde_ctx(ctx, contrato_id, corte_id, current_user)
         contrato = ctx["contrato"]
@@ -7285,12 +7392,18 @@ def pdf_memoria_item(
     corte_id:    int,
     item_numero: str = Query(...),
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user=Depends(_get_user)
 ):
     _perm_informes_ccd(current_user, "ver")
     try:
         ctx = _contexto_memoria_item(
-            contrato_id, corte_id, item_numero, current_user, solo_aprobados=solo_aprobados
+            contrato_id,
+            corte_id,
+            item_numero,
+            current_user,
+            solo_aprobados=solo_aprobados,
+            sin_validacion=sin_validacion,
         )
         contrato = ctx["contrato"]
         sub = ctx["sub"]
@@ -7299,6 +7412,7 @@ def pdf_memoria_item(
         registros = ctx["registros"]
         usuario_nombre = ctx["usuario_nombre"]
         usuario_cargo = ctx["usuario_cargo"]
+        sin_val = bool(ctx.get("sin_validacion"))
         firma_cfg = _get_firma_cfg_para_documento(contrato_id, CODIGO_FORMATO_CCD_CC_SUB_002, corte_id=corte_id)
         fc = firma_cfg or {}
         fmt002 = CODIGO_FORMATO_CCD_CC_SUB_002
@@ -7329,6 +7443,7 @@ def pdf_memoria_item(
                 reviso_firma_data_uri=reviso_firma_uri,
                 elaboro_marca=elaboro_marca,
                 reviso_marca=reviso_marca,
+                sin_validacion_sub=sin_val,
             )
             pdf_bytes = _to_pdf(html)
         except Exception as e:
@@ -7358,6 +7473,7 @@ def pdf_memoria_corte_completo(
     contrato_id: int,
     corte_id: int,
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user=Depends(_get_user),
 ):
     """Un solo PDF CC-SUB-002: todos los ítems del corte (mismo formato que por ítem, separados con salto de página)."""
@@ -7402,6 +7518,7 @@ def pdf_memoria_corte_completo(
                 current_user,
                 item_exacto=True,
                 solo_aprobados=solo_aprobados,
+                sin_validacion=sin_validacion,
             )
             contrato = ctx["contrato"]
             sub = ctx["sub"]
@@ -7422,6 +7539,7 @@ def pdf_memoria_corte_completo(
                 firma_cfg=firma_cfg,
                 elaboro_firma_data_uri=elaboro_firma_uri,
                 reviso_firma_data_uri=reviso_firma_uri,
+                sin_validacion_sub=bool(ctx.get("sin_validacion")),
             )
             if i > 0:
                 parts.append("<pdf:nextpage />")
@@ -9139,12 +9257,18 @@ def excel_memoria_item(
     corte_id: int,
     item_numero: str = Query(...),
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user=Depends(_get_user),
 ):
     _perm_informes_ccd(current_user, "exportar")
     try:
         ctx = _contexto_memoria_item(
-            contrato_id, corte_id, item_numero, current_user, solo_aprobados=solo_aprobados
+            contrato_id,
+            corte_id,
+            item_numero,
+            current_user,
+            solo_aprobados=solo_aprobados,
+            sin_validacion=sin_validacion,
         )
         firma_cfg = _get_firma_cfg_para_documento(contrato_id, CODIGO_FORMATO_CCD_CC_SUB_002, corte_id=corte_id)
         xbytes = _memoria_item_excel_bytes(
@@ -9154,6 +9278,7 @@ def excel_memoria_item(
             ctx["item_info"],
             ctx["registros"],
             firma_cfg,
+            sin_validacion_sub=bool(ctx.get("sin_validacion")),
         )
         item_safe = _safe_filename_part(item_numero.replace("/", "-").replace(" ", ""))
         cons = (ctx["corte"] or {}).get("consecutivo", "")
@@ -9175,6 +9300,7 @@ def excel_memoria_corte_completo(
     contrato_id: int,
     corte_id: int,
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user=Depends(_get_user),
 ):
     """Un libro con una hoja por ítem (orden ascendente por código, igual que el PDF completo)."""
@@ -9200,6 +9326,7 @@ def excel_memoria_corte_completo(
             current_user,
             firma_cfg,
             solo_aprobados=solo_aprobados,
+            sin_validacion=sin_validacion,
         )
         corte_row = _row("subcontratista_cortes", "consecutivo", id=corte_id) or {}
         cons = corte_row.get("consecutivo", "")
@@ -9221,13 +9348,18 @@ def excel_corte_subcontratista(
     contrato_id: int,
     corte_id: int,
     solo_aprobados: bool = _SOLO_APROBADOS_SUB_Q,
+    sin_validacion: bool = _SIN_VALIDACION_SUB_Q,
     current_user=Depends(_get_user),
 ):
     """Excel CC-SUB-001: mismo contenido lógico que el informe de corte (PDF)."""
     _perm_informes_ccd(current_user, "exportar")
     try:
         ctx = _contexto_corte_sub(
-            contrato_id, corte_id, current_user, solo_aprobados=solo_aprobados
+            contrato_id,
+            corte_id,
+            current_user,
+            solo_aprobados=solo_aprobados,
+            sin_validacion=sin_validacion,
         )
         firma_cfg = _get_firma_cfg_para_documento(contrato_id, CODIGO_FORMATO_CCD_CC_SUB_001, corte_id=corte_id)
         xbytes = _corte_sub_001_excel_bytes(
@@ -9241,6 +9373,7 @@ def excel_corte_subcontratista(
             firma_cfg,
             resumen_4cols=ctx.get("resumen_4cols"),
             otros_conceptos=ctx.get("otros_conceptos") or [],
+            sin_validacion_sub=bool(ctx.get("sin_validacion")),
         )
         fname = _nombre_archivo_cc_sub_001(ctx["corte"], ctx["sub"], corte_id).replace(".pdf", ".xlsx")
         return Response(
@@ -14603,6 +14736,7 @@ def _fill_memoria_excel_ws(
     conc_meta: Optional[Dict[str, Any]] = None,
     pie_fotos_contexto: Optional[str] = None,
     aprobo_interventoria_desde_config: bool = False,
+    sin_validacion_sub: bool = False,
 ) -> None:
     """Hoja CC-SUB-002 / CC-SEM-002 / CC-MES-002: encabezado, detalle, total, fotos, firmas.
 
@@ -14799,6 +14933,8 @@ def _fill_memoria_excel_ws(
             ws.cell(row=5, column=cc).alignment = Alignment(
                 wrap_text=(cc == 5), vertical="top"
             )
+    if sin_validacion_sub:
+        _excel_leyenda_sin_validacion_sub(ws, ncols=10, row=6)
     r0 = 7
     ws.merge_cells(start_row=r0, start_column=1, end_row=r0, end_column=10)
     bar = ws.cell(row=r0, column=1, value="DETALLE DE CANTIDADES APROBADAS")
@@ -15128,12 +15264,23 @@ def _memoria_item_excel_bytes(
     item_info: dict,
     registros: List[dict],
     firma_cfg: Optional[Dict[str, Any]],
+    *,
+    sin_validacion_sub: bool = False,
 ) -> bytes:
     wb = Workbook()
     ws = wb.active
     assert ws is not None
     ws.title = _excel_sheet_name(item_info.get("item_numero"))
-    _fill_memoria_excel_ws(ws, contrato, sub, corte, item_info, registros, firma_cfg)
+    _fill_memoria_excel_ws(
+        ws,
+        contrato,
+        sub,
+        corte,
+        item_info,
+        registros,
+        firma_cfg,
+        sin_validacion_sub=sin_validacion_sub,
+    )
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -15147,6 +15294,7 @@ def _memoria_corte_completo_excel_bytes(
     firma_cfg: Optional[Dict[str, Any]],
     *,
     solo_aprobados: bool = True,
+    sin_validacion: bool = False,
 ) -> bytes:
     wb = Workbook()
     first = True
@@ -15158,21 +15306,41 @@ def _memoria_corte_completo_excel_bytes(
             current_user,
             item_exacto=True,
             solo_aprobados=solo_aprobados,
+            sin_validacion=sin_validacion,
         )
         contrato = ctx["contrato"]
         sub = ctx["sub"]
         corte = ctx["corte"]
         item_info = ctx["item_info"]
         registros = ctx["registros"]
+        sin_val = bool(ctx.get("sin_validacion"))
         if first:
             ws = wb.active
             assert ws is not None
             ws.title = _excel_unique_sheet_name(wb, item_info.get("item_numero"))
-            _fill_memoria_excel_ws(ws, contrato, sub, corte, item_info, registros, firma_cfg)
+            _fill_memoria_excel_ws(
+                ws,
+                contrato,
+                sub,
+                corte,
+                item_info,
+                registros,
+                firma_cfg,
+                sin_validacion_sub=sin_val,
+            )
             first = False
         else:
             ws = wb.create_sheet(title=_excel_unique_sheet_name(wb, item_info.get("item_numero")))
-            _fill_memoria_excel_ws(ws, contrato, sub, corte, item_info, registros, firma_cfg)
+            _fill_memoria_excel_ws(
+                ws,
+                contrato,
+                sub,
+                corte,
+                item_info,
+                registros,
+                firma_cfg,
+                sin_validacion_sub=sin_val,
+            )
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -15493,6 +15661,7 @@ def _fill_corte_sub_001_excel_ws(
     otros_conceptos: Optional[List[dict]] = None,
     memoria_links: Optional[Dict[str, Dict[str, Any]]] = None,
     incluir_norma_tecnica: bool = False,
+    sin_validacion_sub: bool = False,
 ) -> None:
     """Hoja CC-SUB-001: encabezado tipo PDF, ítems 4 bloques, resumen 4 cols formulado, firmas.
 
@@ -15643,6 +15812,9 @@ def _fill_corte_sub_001_excel_ws(
     per.alignment = Alignment(horizontal="left", vertical="center")
     for c in range(1, ncols + 1):
         ws.cell(row=5, column=c).border = bd
+
+    if sin_validacion_sub:
+        _excel_leyenda_sin_validacion_sub(ws, ncols=ncols, row=6)
 
     # ── Cabecera ítems (2 filas) — sin CAP. ───────────────────────────────────
     hr, hr2 = 7, 8
@@ -16135,6 +16307,7 @@ def _corte_sub_001_excel_bytes(
     *,
     resumen_4cols: Optional[Dict[str, Any]] = None,
     otros_conceptos: Optional[List[dict]] = None,
+    sin_validacion_sub: bool = False,
 ) -> bytes:
     wb = Workbook()
     ws = wb.active
@@ -16152,6 +16325,7 @@ def _corte_sub_001_excel_bytes(
         firma_cfg,
         resumen_4cols=resumen_4cols,
         otros_conceptos=otros_conceptos,
+        sin_validacion_sub=sin_validacion_sub,
     )
     buf = io.BytesIO()
     wb.save(buf)
@@ -17100,6 +17274,7 @@ def _html_cc_sub_v1_plain(
     amortizacion: Optional[Dict[str, Any]] = None,
     items_sin_precio: Optional[List[str]] = None,
     vista_sin_conciliar: bool = False,
+    sin_validacion_sub: bool = False,
     resumen_4cols: Optional[Dict[str, Any]] = None,
     firmas_pie: bool = False,
     elaboro_marca: Optional[Tuple[str, str, str, str]] = None,
@@ -17283,7 +17458,9 @@ INFORME CORTE DE SUB CONTRATISTA
 </td></tr></table>
 """)
 
-    if vista_sin_conciliar:
+    if sin_validacion_sub:
+        parts.append(_html_banner_sin_validacion_sub())
+    elif vista_sin_conciliar:
         parts.append(
             '<div style="margin:3mm 0 2mm 0;padding:4px 8px;background:#fef3c7;border:1px solid #f59e0b;'
             'color:#92400e;font-size:8pt;font-weight:bold;text-align:center;">'
@@ -18316,6 +18493,7 @@ def _html_memoria_item_body(
     elaboro_marca: Optional[Tuple[str, str, str, str]] = None,
     reviso_marca: Optional[Tuple[str, str, str, str]] = None,
     aprobo_marca: Optional[Tuple[str, str, str, str]] = None,
+    sin_validacion_sub: bool = False,
 ):
     total_cant = sum(_sf(r.get("cantidad_total"), 0.0) for r in registros)
 
@@ -18563,6 +18741,8 @@ def _html_memoria_item_body(
             body += "<pdf:nextpage />"
         if ci == 0:
             body += encabezado()
+            if sin_validacion_sub:
+                body += _html_banner_sin_validacion_sub()
         body += '<div class="section-bar mem002-section">DETALLE DE CANTIDADES APROBADAS</div>'
         # <thead> para repetir títulos en cada página de continuación (xhtml2pdf).
         body += (
@@ -18789,6 +18969,7 @@ def _html_memoria_item(
     elaboro_marca: Optional[Tuple[str, str, str, str]] = None,
     reviso_marca: Optional[Tuple[str, str, str, str]] = None,
     aprobo_marca: Optional[Tuple[str, str, str, str]] = None,
+    sin_validacion_sub: bool = False,
 ):
     fc = firma_cfg or {}
     est = _merge_estilo_pdf(fc.get("estilo_pdf"), estilo_formato_codigo)
@@ -18816,5 +18997,6 @@ def _html_memoria_item(
         pie_fotos_contexto=pie_fotos_contexto,
         firmas_pie=bool(firmas_pie),
         emitir_firmas=True,
+        sin_validacion_sub=sin_validacion_sub,
     )
     return _wrap_memoria_item_html(inner, estilo_css, firmas_pie=bool(firmas_pie))

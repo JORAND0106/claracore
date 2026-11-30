@@ -532,6 +532,10 @@ export default function ModuloInformes({
   const [corteId,     setCorteId]     = useState('')
   /** Toggle Formatos Subcontratista: 'aprobado' (default) | 'todo'. */
   const [filtroSubAprobacion, setFiltroSubAprobacion] = useState('aprobado')
+  /** Con|Sin validación (solo editores Informes). false = Con validación (default). */
+  const [filtroSinValidacion, setFiltroSinValidacion] = useState(false)
+  /** Editores: consulta/descarga con selector «Sin validación» (no desbloquea conciliar/enviar). */
+  const puedeConsultaSinValidacion = !!puedeEditarCcd && !!filtroSinValidacion
   const [items,       setItems]       = useState([])
   const [cargandoSub, setCargandoSub] = useState(false)
   const [cargandoCor, setCargandoCor] = useState(false)
@@ -1535,7 +1539,11 @@ export default function ModuloInformes({
   }
 
   function pathSubConFiltro(path, extraParams) {
-    return pathConFiltroSubAprobacion(path, filtroSubAprobacion, extraParams)
+    const extras = { ...(extraParams || {}) }
+    if (puedeEditarCcd && filtroSinValidacion) {
+      extras.sin_validacion = 'true'
+    }
+    return pathConFiltroSubAprobacion(path, filtroSubAprobacion, extras)
   }
 
   function detenerTimerFoEo04() {
@@ -1669,7 +1677,8 @@ export default function ModuloInformes({
         pdfBlob: blob,
         mimeTipo: 'application/pdf',
         nombreArchivo,
-        sinConciliar: !corteConcEnviado,
+        sinConciliar: !corteConcEnviado && !filtroSinValidacion,
+        sinValidacionSub: !!filtroSinValidacion,
         rutaSello: pathSubConFiltro(`/informes/${cid}/pdf/corte-subcontratista/${cor}/con-sello-firma`),
         nombreArchivoSello: asegurarNombreArchivoPdf(nombreArchivo.replace(/\.pdf$/i, '') + '_firmado.pdf'),
       })
@@ -1827,7 +1836,13 @@ export default function ModuloInformes({
       }
       const blob = await r.blob()
       const pdfUrl = URL.createObjectURL(blob)
-      setVistaPrevia({ fase: 'ok', tipo: 'memoria-pdf', pdfUrl, itemNumero })
+      setVistaPrevia({
+        fase: 'ok',
+        tipo: 'memoria-pdf',
+        pdfUrl,
+        itemNumero,
+        sinValidacionSub: !!filtroSinValidacion,
+      })
     } catch (e) {
       const msg = String(e?.message || e)
       setVistaPrevia({ fase: 'error', tipo: 'memoria', mensaje: msg, itemNumero })
@@ -1869,7 +1884,12 @@ export default function ModuloInformes({
       }
       const blob = await r.blob()
       const pdfUrl = URL.createObjectURL(blob)
-      setVistaPrevia({ fase: 'ok', tipo: 'memoria-pdf-todos', pdfUrl })
+      setVistaPrevia({
+        fase: 'ok',
+        tipo: 'memoria-pdf-todos',
+        pdfUrl,
+        sinValidacionSub: !!filtroSinValidacion,
+      })
     } catch (e) {
       const msg = String(e?.message || e)
       setVistaPrevia({ fase: 'error', tipo: 'memoria-todos', mensaje: msg })
@@ -4762,6 +4782,43 @@ export default function ModuloInformes({
                     </div>
                   ),
                 },
+                ...(puedeEditarCcd ? [{
+                  key: 'validacion',
+                  label: 'Validación',
+                  control: (
+                    <div role="group" aria-label="Con o sin validación del subcontratista" style={{ display: 'inline-flex', gap: 0 }}>
+                      {[
+                        { id: false, label: 'Con validación' },
+                        { id: true, label: 'Sin validación' },
+                      ].map((opt) => {
+                        const activo = filtroSinValidacion === opt.id
+                        return (
+                          <button
+                            key={String(opt.id)}
+                            type="button"
+                            aria-pressed={activo}
+                            onClick={() => setFiltroSinValidacion(opt.id)}
+                            style={{
+                              padding: '6px 12px',
+                              border: `1px solid ${sheetSub.border}`,
+                              background: activo ? (opt.id ? '#b45309' : sheetSub.accent) : 'transparent',
+                              color: activo ? '#fff' : sheetSub.text,
+                              fontWeight: activo ? 700 : 500,
+                              fontSize: 'var(--cc-sm)',
+                              cursor: 'pointer',
+                              fontFamily: 'inherit',
+                            }}
+                            title={opt.id
+                              ? 'Consulta/descarga con cantidades del sub aunque aún no haya validado el corte. No habilita conciliar ni enviar.'
+                              : 'Comportamiento actual: solo tras validación/envío del subcontratista'}
+                          >
+                            {opt.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ),
+                }] : []),
               ]}
             />
           </InformesZona>
@@ -4889,7 +4946,7 @@ export default function ModuloInformes({
                         type="button"
                         style={btnCcdToolbar(vistaPrevia?.fase === 'cargando' && vistaPrevia?.tipo === 'corte', 'vista')}
                         onClick={() => {
-                          if (!corteConcEnviado && !puedeVistaPreviaCorteSinConciliar) {
+                          if (!corteConcEnviado && !puedeVistaPreviaCorteSinConciliar && !puedeConsultaSinValidacion) {
                             abrirConciliacionCorte()
                             return
                           }
@@ -4898,9 +4955,11 @@ export default function ModuloInformes({
                         disabled={vistaPrevia?.fase === 'cargando' && vistaPrevia?.tipo === 'corte'}
                         title={corteConcEnviado
                           ? 'Vista previa PDF (mismo documento que imprimirías)'
-                          : puedeVistaPreviaCorteSinConciliar
-                            ? 'Vista previa sin conciliar (solo Desarrollador)'
-                            : 'Primero concilie y envíe el corte'}
+                          : puedeConsultaSinValidacion
+                            ? 'Vista previa sin validación del subcontratista (consulta)'
+                            : puedeVistaPreviaCorteSinConciliar
+                              ? 'Vista previa sin conciliar (solo Desarrollador)'
+                              : 'Primero concilie y envíe el corte'}
                         aria-label="Vista previa PDF"
                       >
                         {vistaPrevia?.fase === 'cargando' && vistaPrevia?.tipo === 'corte'
@@ -7073,7 +7132,25 @@ export default function ModuloInformes({
                           : 'Documento listo. «Descargar PDF» guarda el archivo de esta vista previa sin regenerarlo.')
                       : 'Documento final. Imprimir o guardar desde el visor del navegador. El sello SHA se descarga aparte (rápido si ya generó el PDF).'}
                 </div>
-                {vistaPrevia.sinConciliar && (vistaPrevia.tipo === 'corte' || vistaPrevia.tipo === 'corte-pdf') ? (
+                {vistaPrevia.sinValidacionSub && (vistaPrevia.tipo === 'corte' || vistaPrevia.tipo === 'corte-pdf'
+                  || String(vistaPrevia.tipo || '').startsWith('memoria')) ? (
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      background: '#fef3c7',
+                      border: '1px solid #f59e0b',
+                      color: '#92400e',
+                      fontSize: f.sub + 'px',
+                      fontWeight: 700,
+                      lineHeight: 1.4,
+                      maxWidth: '720px',
+                    }}
+                  >
+                    Sin validación del subcontratista — solo consulta/descarga.
+                  </div>
+                ) : vistaPrevia.sinConciliar && (vistaPrevia.tipo === 'corte' || vistaPrevia.tipo === 'corte-pdf') ? (
                   <div
                     style={{
                       marginTop: '8px',

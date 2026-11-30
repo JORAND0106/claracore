@@ -1,11 +1,23 @@
 /**
  * Toggle Todo | Aprobado en Informes de Subcontratista (CC-SUB).
  * query: solo_aprobados=true|false (default true = Aprobado).
+ * Opcional: sin_validacion=true (consulta/descarga sin exigir corte enviado).
  */
 
 /** @param {'todo' | 'aprobado'} filtro */
 export function soloAprobadosFromFiltro(filtro) {
   return filtro !== 'todo'
+}
+
+/** @param {boolean} sinValidacion */
+export function qsSinValidacionSub(sinValidacion, extraParams = {}) {
+  const params = new URLSearchParams()
+  if (sinValidacion) params.set('sin_validacion', 'true')
+  Object.entries(extraParams || {}).forEach(([k, v]) => {
+    if (v != null && v !== '') params.set(k, String(v))
+  })
+  const s = params.toString()
+  return s ? `?${s}` : ''
 }
 
 /** @param {'todo' | 'aprobado'} filtro */
