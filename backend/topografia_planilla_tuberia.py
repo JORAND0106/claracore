@@ -1287,6 +1287,7 @@ def calcular_planilla_completa(
     cantidades_manuales: Optional[list[dict]] = None,
     cama_triturado_m: float = 0.0,
     traslapo_m: float = 0.0,
+    catalog_areas: Optional[list[dict]] = None,
 ) -> dict[str, Any]:
     seccion = calcular_seccion(
         tipo=tipo,
@@ -1297,6 +1298,13 @@ def calcular_planilla_completa(
         cama_triturado_m=cama_triturado_m,
         traslapo_m=traslapo_m,
     )
+    if catalog_areas:
+        try:
+            from contrato_areas_descuento_tuberia import aplicar_catalogo_a_seccion
+
+            seccion = aplicar_catalogo_a_seccion(seccion, catalog_areas)
+        except Exception as _exc_cat:
+            _log.warning("catalogo areas descuento en planilla: %s", _exc_cat)
     cartera = calcular_cartera(filas_campo, seccion)
     cant = calcular_cantidades_y_descuentos(
         seccion,
@@ -1814,17 +1822,21 @@ def lineas_planilla_a_registros_sicoe(
         if isinstance(d, dict)
     ]
 
+    seccion = calculo.get("seccion") if isinstance(calculo.get("seccion"), dict) else {}
+
     def _push(
         nombre: Any, unidad: Any, long: Any, ancho: Any, espesor: Any, cant: Any,
         *, origen: str, codigo: str, observacion: str,
         item_cant_codigo: Optional[str] = None,
+        descuento_catalogo_id: Any = None,
+        descuento_explicacion: Any = None,
     ) -> None:
         if not _cantidad_sicoe_no_cero(cant):
             return
         txt = str(nombre or codigo or "").strip() or codigo
         dims = dims_y_cantidad_registro_sicoe(long, ancho, espesor, cant)
         padre = str(item_cant_codigo or codigo or "").strip().upper() or None
-        out.append({
+        row = {
             "nombre": txt,
             "descripcion": txt,
             "observacion": observacion,
@@ -1836,7 +1848,12 @@ def lineas_planilla_a_registros_sicoe(
             "_origen_tabla": origen,
             # Línea de Resumen de la que hereda el ítem de cobro (descuento → padre).
             "_item_cant_codigo": padre,
-        })
+        }
+        if descuento_catalogo_id is not None:
+            row["descuento_tuberia_catalogo_id"] = descuento_catalogo_id
+        if descuento_explicacion:
+            row["descuento_tuberia_explicacion"] = str(descuento_explicacion)
+        out.append(row)
 
     # Positivos: bruto del resumen (descuentos de volumen/área van aparte en negativo).
     for n in calculo.get("netos") or []:
@@ -1881,15 +1898,31 @@ def lineas_planilla_a_registros_sicoe(
         padre_desc = d.get("item_cant_codigo")
         if not padre_desc:
             padre_desc = (_meta_item_descuento(codigo, str(tipo or "")) or {}).get("item_cant_codigo")
+        cod_u = codigo.upper()
+        cat_id = None
+        cat_exp = None
+        if cod_u == "DESC_A1":
+            cat_id = seccion.get("area_1_catalogo_id")
+            cat_exp = seccion.get("area_1_explicacion")
+        elif cod_u in ("DESC_A2", "DESC_TUB_FILT"):
+            cat_id = seccion.get("area_tubo_catalogo_id") or seccion.get("area_descuento_catalogo_id")
+            cat_exp = seccion.get("area_tubo_explicacion")
+        obs = formatear_observacion_descuento_sicoe(
+            codigo, nombre, tipo, tramo,
+            area_m2=d.get("espesor") or d.get("ancho") or d.get("area_m2"),
+        )
+        if cat_exp:
+            tipo_txt = str(tipo or "").strip().upper() or "—"
+            tramo_txt = str(tramo or "").strip() or "—"
+            obs = f"{cat_exp} para {tipo_txt} para {tramo_txt}"
         _push(
             nombre, d.get("unidad") or "m³",
             d.get("long"), d.get("ancho"), d.get("espesor"), cant_neg,
             origen="descuentos", codigo=codigo,
-            observacion=formatear_observacion_descuento_sicoe(
-                codigo, nombre, tipo, tramo,
-                area_m2=d.get("espesor") or d.get("ancho") or d.get("area_m2"),
-            ),
+            observacion=obs,
             item_cant_codigo=padre_desc,
+            descuento_catalogo_id=cat_id,
+            descuento_explicacion=cat_exp or obs,
         )
 
     # Negativos: descuentos de volumen (EXC_ROC / Otros → línea Resumen)

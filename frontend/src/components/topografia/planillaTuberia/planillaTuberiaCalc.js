@@ -881,6 +881,62 @@ export function seccionTipicaParams(seccion, cartera) {
  * - Con Ø y ancho: cálculo completo (perfil + cantidades + descuentos).
  * - Sin Ø/ancho: preview parcial con perfil desde filas (cantidades vacías).
  */
+/**
+ * Sobrescribe A1 / área tubo / A2 con el catálogo contractual (misma regla que backend).
+ * Match por radio exterior ±0,0005 m.
+ */
+export function aplicarCatalogoAreasASeccion(seccion, areas) {
+  if (!seccion || !Array.isArray(areas) || !areas.length) return seccion
+  const out = { ...seccion }
+  const r = Number(out.radio_externo_m)
+  if (!Number.isFinite(r)) return out
+  const tol = 0.0005
+  const match = (tipo, esFiltro) => {
+    let best = null
+    let bestD = 1e9
+    for (const a of areas) {
+      if (!a || a.activo === false) continue
+      if (tipo && String(a.tipo) !== String(tipo)) continue
+      if (esFiltro != null && !!a.es_filtro !== !!esFiltro) continue
+      const ar = Number(a.radio_exterior_m)
+      if (!Number.isFinite(ar)) continue
+      const d = Math.abs(ar - r)
+      if (d <= tol && d < bestD) {
+        best = a
+        bestD = d
+      }
+    }
+    return best
+  }
+  const tipoPlan = String(out.tipo || '').toUpperCase()
+  if (tipoPlan === 'FILTRO') {
+    const cat = match('completo', true) || match(null, true)
+    if (cat && cat.area_redondeada != null) {
+      out.area_tuberia_m2 = Number(cat.area_redondeada)
+      out.area_2_m2 = 0
+      out.area_descuento_catalogo_id = cat.id
+      out.area_tubo_explicacion = cat.explicacion || null
+    }
+    return out
+  }
+  const catMedio = match('medio', false)
+  const catComp = match('completo', false)
+  if (catMedio && catMedio.area_redondeada != null) {
+    out.area_1_m2 = Number(catMedio.area_redondeada)
+    out.area_1_catalogo_id = catMedio.id
+    out.area_1_explicacion = catMedio.explicacion || null
+  }
+  if (catComp && catComp.area_redondeada != null) {
+    out.area_tuberia_m2 = Number(catComp.area_redondeada)
+    out.area_tubo_catalogo_id = catComp.id
+    out.area_tubo_explicacion = catComp.explicacion || null
+  }
+  const aTub = Number(out.area_tuberia_m2 || 0)
+  const a1 = Number(out.area_1_m2 || 0)
+  out.area_2_m2 = floorArea2dec(Math.max(0, aTub - a1)) ?? 0
+  return out
+}
+
 export function calcularPlanillaLocal({
   tipo,
   diametro_m: diametroM,
@@ -892,6 +948,7 @@ export function calcularPlanillaLocal({
   cantidades_manuales: cantidadesManuales = [],
   cama_triturado_m: camaTrituradoM = 0,
   traslapo_m: traslapoM = 0,
+  catalog_areas: catalogAreas = null,
 }) {
   const tipoU = String(tipo || 'ALCANTARILLA').toUpperCase()
   const diam = f(diametroM)
@@ -912,7 +969,7 @@ export function calcularPlanillaLocal({
     }
   }
   try {
-    const seccion = calcularSeccion({
+    let seccion = calcularSeccion({
       tipo: tipoU,
       diametro_m: diam,
       espesor_m: f(espesorM) ?? 0,
@@ -921,6 +978,9 @@ export function calcularPlanillaLocal({
       cama_triturado_m: f(camaTrituradoM) ?? 0,
       traslapo_m: f(traslapoM) ?? 0,
     })
+    if (catalogAreas?.length) {
+      seccion = aplicarCatalogoAreasASeccion(seccion, catalogAreas)
+    }
     const cartera = calcularCartera(filasCampo, seccion)
     const cant = calcularCantidadesYDescuentos(seccion, cartera, {
       descuentos_manuales: descuentosManuales,
