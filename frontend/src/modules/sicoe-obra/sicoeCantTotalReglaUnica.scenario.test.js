@@ -47,7 +47,9 @@ describe('Sicoe — regla única Cant. Total / blindaje', () => {
 
   it('backend memoria: CANT TOT informe = producto (no valor viejo)', () => {
     const red = readFileSync(join(here, '../../../../backend/sicoe_cantidad_redondeo.py'), 'utf8')
+    const informes = readFileSync(join(here, '../../../../backend/informes.py'), 'utf8')
     assert.match(red, /cantidad_para_informe_memoria/)
-    assert.match(main, /_excel_formula_cantidad_total\(/)
+    assert.match(informes, /_excel_formula_cantidad_total\(/)
+    assert.match(informes, /negativo=neg_desc/)
   })
 })
