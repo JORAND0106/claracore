@@ -43,6 +43,48 @@ def invalidate_caches_dependientes_listado(contrato_id: int) -> None:
         dead_p = [k for k in _GERENCIA_PDF_CACHE if len(k) >= 3 and k[2] == cid]
         for k in dead_p:
             _GERENCIA_PDF_CACHE.pop(k, None)
+    try:
+        _cc_mes_002_cache_invalidate_contrato(cid)
+    except Exception as exc:
+        _log.warning("invalidate MES-002 cache contrato=%s: %s", cid, exc)
+
+
+def _informe_generado_now() -> datetime:
+    """Instante de generación del informe en America/Bogota."""
+    return datetime.now(ZoneInfo("America/Bogota"))
+
+
+def _informe_generado_display(when: Optional[datetime] = None) -> str:
+    """Texto legible de fecha/hora de generación (zona America/Bogota)."""
+    n = when or _informe_generado_now()
+    return n.strftime("%d/%m/%Y %H:%M:%S %Z")
+
+
+def _informe_generado_iso(when: Optional[datetime] = None) -> str:
+    n = when or _informe_generado_now()
+    return n.isoformat()
+
+
+def _doc_footer_institucional_html(*, generado_display: Optional[str] = None) -> str:
+    """Pie institucional con marca de generación vigente."""
+    gen = generado_display or _informe_generado_display()
+    return (
+        f'<div class="doc-footer">Generado: {_h(gen)}. '
+        "Documento institucional de control interno. "
+        "Prohibida su reproduccion parcial o total sin autorizacion escrita.</div>"
+    )
+
+
+def _stamp_html_informe_generado(html: str, *, generado_display: Optional[str] = None) -> str:
+    """Inserta/actualiza la marca de generación en HTML de memorias ya armado."""
+    gen = generado_display or _informe_generado_display()
+    marker = "Documento institucional de control interno."
+    stamped = f"Generado: {gen}. {marker}"
+    if stamped in (html or ""):
+        return html
+    if marker in (html or ""):
+        return (html or "").replace(marker, stamped, 1)
+    return html or ""
 
 
 def _indice_ficha_listado(contrato_id: int) -> dict:
@@ -9373,6 +9415,8 @@ def _cc_mes_002_pdf_completo_bytes(ctx: Dict[str, Any]) -> bytes:
 
 # Caché en disco del PDF consolidado CC-MES-002 (sin sello). Evita regenerar 300+ páginas
 # al pedir /con-sello-firma justo después de la vista previa (causa de demoras >15 min).
+# La clave incluye fingerprint de datos vigentes: si cambian registros/dims/firmas/listado,
+# el hit falla y se regenera (no se sirve un PDF de una generación anterior).
 import tempfile as _ccd_mes_tmp
 
 _CCD_MES_002_CACHE_DIR = _os.environ.get(
@@ -9385,15 +9429,126 @@ _CCD_MES_002_CACHE_TTL_SEC = max(
 _CCD_MES_002_CACHE_LOCK = threading.Lock()
 
 
-def _cc_mes_002_cache_key(
+def _cc_mes_002_fingerprint_from_regs(
+    regs: List[Dict[str, Any]],
+    *,
+    firma_cfg: Optional[Dict[str, Any]] = None,
+    acta: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Huella de contenido que afecta el PDF consolidado CC-MES-002."""
+    h = hashlib.sha256()
+    ac = acta or {}
+    for k in ("id", "numero_rpo", "consecutivo", "fecha_inicio", "fecha_fin", "updated_at"):
+        h.update(f"a:{k}={ac.get(k)!s}|".encode("utf-8", errors="replace"))
+    fc = firma_cfg or {}
+    for k in sorted(
+        {
+            "elaboro_usuario_id",
+            "reviso_usuario_id",
+            "aprobo_usuario_id",
+            "elaboro_nombre",
+            "reviso_nombre",
+            "aprobo_nombre",
+            "elaboro_cargo",
+            "reviso_cargo",
+            "aprobo_cargo",
+            "estilo_pdf",
+            "updated_at",
+            "id",
+        }
+    ):
+        v = fc.get(k)
+        if isinstance(v, (dict, list)):
+            v = json.dumps(v, sort_keys=True, default=str)
+        h.update(f"f:{k}={v!s}|".encode("utf-8", errors="replace"))
+    campos = (
+        "id",
+        "numero_registro",
+        "item_numero",
+        "item_descripcion",
+        "unidad",
+        "capitulo",
+        "longitud",
+        "ancho",
+        "espesor",
+        "cantidad",
+        "cantidad_total",
+        "peso_kg_m",
+        "diametro_varilla",
+        "observacion",
+        "abs_inicio",
+        "abs_final",
+        "tramo",
+        "infraestructura",
+        "calzada",
+        "enlace_soporte",
+        "foto_url",
+        "foto_numero",
+        "grafico_url",
+        "grafico_numero",
+        "vlr_unitario",
+        "costo_directo",
+        "nivel1_estado",
+        "nivel2_estado",
+        "nivel3_estado",
+        "nivel4_estado",
+        "nivel5_estado",
+        "nivel6_estado",
+        "bloqueado",
+    )
+
+    def _sort_key(r: Dict[str, Any]) -> tuple:
+        try:
+            nr = int(r.get("numero_registro") or 0)
+        except (TypeError, ValueError):
+            nr = 0
+        return (str(r.get("item_numero") or ""), nr, str(r.get("id") or ""))
+
+    for r in sorted(regs or [], key=_sort_key):
+        parts = [f"{c}={r.get(c)!s}" for c in campos]
+        h.update(("|".join(parts) + "\n").encode("utf-8", errors="replace"))
+    return h.hexdigest()[:40]
+
+
+def _cc_mes_002_live_content_fingerprint(
     contrato_id: int,
     acta_id: int,
     *,
     nivel_aprobacion: Optional[int] = None,
 ) -> str:
-    # nivel 0 = último nivel activo (default); distinto nivel → distinta clave de caché.
+    """Fingerprint vigente desde BD (registros + firmas + acta) sin renderizar PDF."""
+    regs = fetch_registros_memoria_cc_mes_acta_todos(
+        _sb, contrato_id, acta_id, nivel_aprobacion=nivel_aprobacion
+    )
+    regs = _filtrar_registros_memorias_al_informe(contrato_id, regs)
+    firma_cfg = _get_firma_cfg_para_documento(
+        contrato_id,
+        CODIGO_FORMATO_CCD_CC_MES_002,
+        contexto_tipo="acta_rpo",
+        contexto_id=acta_id,
+    )
+    ac = (
+        _row(
+            "actas",
+            "id, numero_rpo, consecutivo, fecha_inicio, fecha_fin, updated_at",
+            id=acta_id,
+        )
+        or {}
+    )
+    return _cc_mes_002_fingerprint_from_regs(regs, firma_cfg=firma_cfg, acta=ac)
+
+
+def _cc_mes_002_cache_key(
+    contrato_id: int,
+    acta_id: int,
+    *,
+    nivel_aprobacion: Optional[int] = None,
+    content_fp: str = "",
+) -> str:
+    # nivel 0 = último nivel activo (default); distinto nivel/fingerprint → distinta clave.
     nkey = int(nivel_aprobacion) if nivel_aprobacion is not None else 0
-    raw = f"CC-MES-002|completo|{int(contrato_id)}|{int(acta_id)}|n{nkey}"
+    fp = (content_fp or "").strip() or "nofp"
+    raw = f"CC-MES-002|completo|v2|{int(contrato_id)}|{int(acta_id)}|n{nkey}|{fp}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:40]
 
 
@@ -9404,6 +9559,43 @@ def _cc_mes_002_cache_paths(key: str) -> Tuple[str, str]:
         _os.path.join(root, f"{key}.pdf"),
         _os.path.join(root, f"{key}.meta.json"),
     )
+
+
+def _cc_mes_002_cache_unlink_pair(pdf_path: str, meta_path: str) -> None:
+    for p in (pdf_path, meta_path):
+        try:
+            if _os.path.isfile(p):
+                _os.unlink(p)
+        except OSError:
+            pass
+
+
+def _cc_mes_002_cache_invalidate_contrato(contrato_id: int) -> int:
+    """Borra entradas de caché MES-002 del contrato (p. ej. tras editar listado)."""
+    root = _CCD_MES_002_CACHE_DIR
+    if not _os.path.isdir(root):
+        return 0
+    cid = int(contrato_id)
+    removed = 0
+    with _CCD_MES_002_CACHE_LOCK:
+        for name in _os.listdir(root):
+            if not name.endswith(".meta.json"):
+                continue
+            meta_path = _os.path.join(root, name)
+            try:
+                with open(meta_path, encoding="utf-8") as f:
+                    meta = json.load(f)
+                if int(meta.get("contrato_id") or 0) != cid:
+                    continue
+                key = str(meta.get("key") or name[: -len(".meta.json")])
+                pdf_path, _ = _cc_mes_002_cache_paths(key)
+                _cc_mes_002_cache_unlink_pair(pdf_path, meta_path)
+                removed += 1
+            except Exception:
+                continue
+    if removed:
+        _log.info("cc_mes_002 cache invalidate contrato=%s removed=%s", cid, removed)
+    return removed
 
 
 def _cc_mes_002_cache_put(
@@ -9417,11 +9609,45 @@ def _cc_mes_002_cache_put(
     n_items: Any = None,
     n_regs: Any = None,
     nivel_aprobacion: Optional[int] = None,
+    content_fp: str = "",
+    generado_iso: str = "",
+    generado_display: str = "",
 ) -> str:
     """Persiste el PDF sin sello; devuelve la clave de caché."""
-    key = _cc_mes_002_cache_key(contrato_id, acta_id, nivel_aprobacion=nivel_aprobacion)
+    key = _cc_mes_002_cache_key(
+        contrato_id,
+        acta_id,
+        nivel_aprobacion=nivel_aprobacion,
+        content_fp=content_fp,
+    )
     pdf_path, meta_path = _cc_mes_002_cache_paths(key)
     with _CCD_MES_002_CACHE_LOCK:
+        # Limpia otras huellas del mismo acta/nivel (evita acumular PDF obsoletos).
+        try:
+            for name in _os.listdir(_CCD_MES_002_CACHE_DIR):
+                if not name.endswith(".meta.json"):
+                    continue
+                mp = _os.path.join(_CCD_MES_002_CACHE_DIR, name)
+                try:
+                    with open(mp, encoding="utf-8") as f:
+                        old = json.load(f)
+                except Exception:
+                    continue
+                if int(old.get("contrato_id") or 0) != int(contrato_id):
+                    continue
+                if int(old.get("acta_id") or 0) != int(acta_id):
+                    continue
+                old_n = old.get("nivel_aprobacion")
+                new_n = int(nivel_aprobacion) if nivel_aprobacion is not None else None
+                if old_n != new_n:
+                    continue
+                if str(old.get("key") or "") == key:
+                    continue
+                old_key = str(old.get("key") or name[: -len(".meta.json")])
+                op, _ = _cc_mes_002_cache_paths(old_key)
+                _cc_mes_002_cache_unlink_pair(op, mp)
+        except OSError:
+            pass
         tmp = pdf_path + ".part"
         with open(tmp, "wb") as f:
             f.write(pdf_bytes)
@@ -9431,12 +9657,15 @@ def _cc_mes_002_cache_put(
             "contrato_id": int(contrato_id),
             "acta_id": int(acta_id),
             "nivel_aprobacion": int(nivel_aprobacion) if nivel_aprobacion is not None else None,
+            "content_fp": str(content_fp or ""),
             "nrpo": str(nrpo or ""),
             "fname": str(fname or ""),
             "contrato_numero": str(contrato_numero or ""),
             "n_items": n_items,
             "n_regs": n_regs,
             "bytes": len(pdf_bytes),
+            "generado_iso": str(generado_iso or ""),
+            "generado_display": str(generado_display or ""),
             "ts": time.time(),
         }
         tmp_m = meta_path + ".tmp"
@@ -9444,8 +9673,9 @@ def _cc_mes_002_cache_put(
             json.dump(meta, f)
         _os.replace(tmp_m, meta_path)
     _log.info(
-        "cc_mes_002 cache put key=%s bytes=%s acta=%s nivel=%s",
+        "cc_mes_002 cache put key=%s fp=%s bytes=%s acta=%s nivel=%s",
         key[:12],
+        (content_fp or "")[:12],
         len(pdf_bytes),
         acta_id,
         nivel_aprobacion,
@@ -9458,9 +9688,18 @@ def _cc_mes_002_cache_get(
     acta_id: int,
     *,
     nivel_aprobacion: Optional[int] = None,
+    content_fp: str = "",
 ) -> Optional[Tuple[bytes, Dict[str, Any]]]:
-    """Devuelve (pdf_bytes, meta) si el caché es válido; si no, None."""
-    key = _cc_mes_002_cache_key(contrato_id, acta_id, nivel_aprobacion=nivel_aprobacion)
+    """Devuelve (pdf_bytes, meta) si el caché es válido para la huella vigente; si no, None."""
+    fp = (content_fp or "").strip()
+    if not fp:
+        return None
+    key = _cc_mes_002_cache_key(
+        contrato_id,
+        acta_id,
+        nivel_aprobacion=nivel_aprobacion,
+        content_fp=fp,
+    )
     pdf_path, meta_path = _cc_mes_002_cache_paths(key)
     with _CCD_MES_002_CACHE_LOCK:
         if not (_os.path.isfile(pdf_path) and _os.path.isfile(meta_path)):
@@ -9470,14 +9709,10 @@ def _cc_mes_002_cache_get(
                 meta = json.load(f)
             ts = float(meta.get("ts") or 0)
             if time.time() - ts > _CCD_MES_002_CACHE_TTL_SEC:
-                try:
-                    _os.unlink(pdf_path)
-                except OSError:
-                    pass
-                try:
-                    _os.unlink(meta_path)
-                except OSError:
-                    pass
+                _cc_mes_002_cache_unlink_pair(pdf_path, meta_path)
+                return None
+            if str(meta.get("content_fp") or "") != fp:
+                _cc_mes_002_cache_unlink_pair(pdf_path, meta_path)
                 return None
             with open(pdf_path, "rb") as f:
                 data = f.read()
@@ -9497,28 +9732,35 @@ def _cc_mes_002_pdf_completo_bytes_cached(
     force_refresh: bool = False,
     nivel_aprobacion: Optional[int] = None,
 ) -> Tuple[bytes, Dict[str, Any]]:
-    """PDF consolidado reutilizando caché de vista previa cuando exista.
+    """PDF consolidado reutilizando caché solo si la huella de datos vigentes coincide.
 
     Returns:
-        (pdf_bytes, info) donde info incluye nrpo, fname, contrato, from_cache, n_items, n_regs.
+        (pdf_bytes, info) con nrpo, fname, contrato, from_cache, n_items, n_regs,
+        content_fp, generado_iso, generado_display.
     """
+    content_fp = _cc_mes_002_live_content_fingerprint(
+        contrato_id, acta_id, nivel_aprobacion=nivel_aprobacion
+    )
     if not force_refresh:
         hit = _cc_mes_002_cache_get(
-            contrato_id, acta_id, nivel_aprobacion=nivel_aprobacion
+            contrato_id,
+            acta_id,
+            nivel_aprobacion=nivel_aprobacion,
+            content_fp=content_fp,
         )
         if hit:
             pdf_bytes, meta = hit
             _log.info(
-                "cc_mes_002 PDF completo desde caché acta=%s bytes=%s nivel=%s",
+                "cc_mes_002 PDF completo desde caché acta=%s bytes=%s nivel=%s fp=%s",
                 acta_id,
                 len(pdf_bytes),
                 nivel_aprobacion,
+                content_fp[:12],
             )
             nrpo = str(meta.get("nrpo") or acta_id)
             fname = _safe_filename_pdf(
                 str(meta.get("fname") or f"CC-MES-002_acta_{nrpo}_todos-items.pdf")
             )
-            # Contrato mínimo para sello si viene en meta; si no, se relee.
             contrato = {"numero": meta.get("contrato_numero") or ""}
             if not contrato.get("numero"):
                 row = _row("contratos", "numero", id=contrato_id) or {}
@@ -9530,11 +9772,30 @@ def _cc_mes_002_pdf_completo_bytes_cached(
                 "from_cache": True,
                 "n_items": meta.get("n_items"),
                 "n_regs": meta.get("n_regs"),
+                "content_fp": content_fp,
+                "generado_iso": meta.get("generado_iso") or "",
+                "generado_display": meta.get("generado_display") or "",
             }
 
+    gen_dt = _informe_generado_now()
+    gen_iso = _informe_generado_iso(gen_dt)
+    gen_disp = _informe_generado_display(gen_dt)
     ctx = _cc_mes_002_acta_completo_ctx(
         contrato_id, acta_id, current_user, nivel_aprobacion=nivel_aprobacion
     )
+    ctx["generado_display"] = gen_disp
+    ctx["generado_iso"] = gen_iso
+    # Sella pie con fecha/hora de esta generación (también en lotes por ítem).
+    if ctx.get("html_joined"):
+        ctx["html_joined"] = _stamp_html_informe_generado(
+            str(ctx["html_joined"]), generado_display=gen_disp
+        )
+    stamped_items: List[str] = []
+    for h in list(ctx.get("item_htmls") or []):
+        stamped_items.append(_stamp_html_informe_generado(h, generado_display=gen_disp))
+    if stamped_items:
+        ctx["item_htmls"] = stamped_items
+    # Misma huella que en el get (live) para que el sello post-preview acierte el hit.
     pdf_bytes = _cc_mes_002_pdf_completo_bytes(ctx)
     nrpo = ctx["nrpo"]
     fname = _safe_filename_pdf(f"CC-MES-002_acta_{nrpo}_todos-items.pdf")
@@ -9549,6 +9810,9 @@ def _cc_mes_002_pdf_completo_bytes_cached(
         n_items=ctx.get("n_items"),
         n_regs=ctx.get("n_regs"),
         nivel_aprobacion=nivel_aprobacion,
+        content_fp=content_fp,
+        generado_iso=gen_iso,
+        generado_display=gen_disp,
     )
     return pdf_bytes, {
         "nrpo": nrpo,
@@ -9557,6 +9821,9 @@ def _cc_mes_002_pdf_completo_bytes_cached(
         "from_cache": False,
         "n_items": ctx.get("n_items"),
         "n_regs": ctx.get("n_regs"),
+        "content_fp": content_fp,
+        "generado_iso": gen_iso,
+        "generado_display": gen_disp,
     }
 
 
@@ -9565,6 +9832,10 @@ def pdf_cc_mes_002_acta_completo(
     contrato_id: int,
     acta_id: int,
     nivel_aprobacion: Optional[int] = _NIVEL_APROBACION_MES_Q,
+    refresh: bool = Query(
+        False,
+        description="true = ignora caché en disco y regenera el PDF con datos vigentes.",
+    ),
     current_user=Depends(_get_user),
 ):
     """Un solo PDF CC-MES-002: todos los ítems del acta (mismo formato que por ítem, salto entre ítems)."""
@@ -9575,7 +9846,11 @@ def pdf_cc_mes_002_acta_completo(
         niv = _nivel_aprobacion_mes_query(contrato_id, nivel_aprobacion)
         try:
             pdf_bytes, info = _cc_mes_002_pdf_completo_bytes_cached(
-                contrato_id, acta_id, current_user, nivel_aprobacion=niv
+                contrato_id,
+                acta_id,
+                current_user,
+                force_refresh=bool(refresh),
+                nivel_aprobacion=niv,
             )
         except Exception as e:
             _log.exception("pdf_cc_mes_002_acta_completo: fallo PDF")
@@ -9596,6 +9871,8 @@ def pdf_cc_mes_002_acta_completo(
                 "X-ClaraCore-Pdf-Cache": "hit" if info.get("from_cache") else "miss",
                 "X-ClaraCore-Pdf-Items": str(info.get("n_items") or ""),
                 "X-ClaraCore-Pdf-Bytes": str(len(pdf_bytes)),
+                "X-ClaraCore-Generated-At": str(info.get("generado_iso") or ""),
+                "X-ClaraCore-Content-Fp": str(info.get("content_fp") or "")[:40],
             },
         )
     except HTTPException:
@@ -9610,12 +9887,17 @@ def pdf_cc_mes_002_acta_completo_con_sello_firma(
     contrato_id: int,
     acta_id: int,
     nivel_aprobacion: Optional[int] = _NIVEL_APROBACION_MES_Q,
+    refresh: bool = Query(
+        False,
+        description="true = ignora caché y regenera el consolidado antes del sello.",
+    ),
     current_user=Depends(_get_user),
 ):
     """PDF «todos los ítems» CC-MES-002 + página de sello.
 
-    Reutiliza el PDF de la vista previa si está en caché (SHA-256 + 1 página de sello
-    en segundos). Sin caché regenera el consolidado (puede tardar mucho en actas grandes).
+    Reutiliza el PDF de la vista previa solo si la huella de datos vigentes coincide
+    (SHA-256 + 1 página de sello en segundos). Ante cambio de registros/dims/firmas
+    o con refresh=1 regenera el consolidado.
     """
     _perm_informes_ccd(current_user, "ver")
     try:
@@ -9624,7 +9906,11 @@ def pdf_cc_mes_002_acta_completo_con_sello_firma(
         niv = _nivel_aprobacion_mes_query(contrato_id, nivel_aprobacion)
         try:
             pdf_bytes, info = _cc_mes_002_pdf_completo_bytes_cached(
-                contrato_id, acta_id, current_user, nivel_aprobacion=niv
+                contrato_id,
+                acta_id,
+                current_user,
+                force_refresh=bool(refresh),
+                nivel_aprobacion=niv,
             )
         except Exception as e:
             _log.exception(
@@ -9633,10 +9919,11 @@ def pdf_cc_mes_002_acta_completo_con_sello_firma(
             )
             raise HTTPException(500, f"Error generando PDF memoria mensual completa: {e!s}") from e
         _log.info(
-            "cc_mes_002 sello: from_cache=%s bytes=%s items=%s",
+            "cc_mes_002 sello: from_cache=%s bytes=%s items=%s fp=%s",
             info.get("from_cache"),
             len(pdf_bytes),
             info.get("n_items"),
+            str(info.get("content_fp") or "")[:12],
         )
         contrato = info["contrato"]
         nrpo = info["nrpo"]
@@ -9944,10 +10231,11 @@ def excel_cc_mes_002_acta_completo(
     nivel_aprobacion: Optional[int] = _NIVEL_APROBACION_MES_Q,
     current_user=Depends(_get_user),
 ):
-    """Excel CC-MES-002: una hoja por ítem (todos los ítems del acta)."""
+    """Excel CC-MES-002: una hoja por ítem (todos los ítems del acta). Sin caché de bytes."""
     _perm_informes_ccd(current_user, "exportar")
     try:
         niv = _nivel_aprobacion_mes_query(contrato_id, nivel_aprobacion)
+        gen_iso = _informe_generado_iso()
         xbytes = _cc_mes_002_acta_completo_excel_bytes(
             contrato_id, acta_id, current_user, nivel_aprobacion=niv
         )
@@ -9957,7 +10245,11 @@ def excel_cc_mes_002_acta_completo(
         return Response(
             content=xbytes,
             media_type=_XLSX_MEDIA,
-            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="{fname}"',
+                "Cache-Control": "no-store",
+                "X-ClaraCore-Generated-At": gen_iso,
+            },
         )
     except HTTPException:
         raise
@@ -15651,6 +15943,16 @@ def _fill_memoria_excel_ws(
     for cc in (1, 2, 5, 6, 9, 10):
         ws.cell(row=fr0, column=cc).border = bd
 
+    gen_r = fr0 + 2
+    ws.merge_cells(start_row=gen_r, start_column=1, end_row=gen_r, end_column=10)
+    gen_cell = ws.cell(
+        row=gen_r,
+        column=1,
+        value=f"Generado: {_informe_generado_display()}",
+    )
+    gen_cell.font = Font(size=7, color="64748B", italic=True)
+    gen_cell.alignment = Alignment(horizontal="left", vertical="center")
+
     ws.page_setup.orientation = "landscape"
     ws.page_setup.paperSize = 9
     ws.print_options.horizontalCentered = True
@@ -19141,7 +19443,7 @@ def _html_memoria_item_body(
             <td class="total-td" style="width:24%">&nbsp;</td>
         </tr>
     </table>
-<div class="doc-footer">Documento institucional de control interno. Prohibida su reproduccion parcial o total sin autorizacion escrita.</div>
+{_doc_footer_institucional_html()}
 </div>"""
 
     # SUB/SEM: firmas en flujo tras el detalle (antes de fotos).
@@ -19234,10 +19536,7 @@ def _html_memoria_item_body(
                         )
                 parts += "</tr>"
             parts += "</table>"
-            parts += (
-                '<div class="doc-footer">Documento institucional de control interno. '
-                "Prohibida su reproduccion parcial o total sin autorizacion escrita.</div>"
-            )
+            parts += _doc_footer_institucional_html()
             parts += "</div>"
         return parts
 
