@@ -240,6 +240,36 @@ def cantidad_fila_para_total(registro: dict, *, es_varilla: Optional[bool] = Non
     return float(cantidad_total_como_excel(r, es_varilla=es_varilla))
 
 
+def cantidad_para_informe_memoria(registro: dict, *, es_varilla: Optional[bool] = None) -> float:
+    """
+    CANT TOT para memoria PDF/Excel: si hay dims, producto de dims redondeadas
+    (regla única); si no, valor guardado. Catálogo descuento tubería → negativo.
+
+    Garantiza que lo impreso cierre con calculadora (4×1,9×1,7 → 12,92)
+    aunque `cantidad_total` en BD aún esté desfasado.
+    """
+    r = registro or {}
+    if registro_tiene_dims_producto(r, es_varilla=es_varilla):
+        cant = float(cantidad_total_como_excel(r, es_varilla=es_varilla))
+        if r.get("descuento_tuberia_catalogo_id"):
+            try:
+                cant = -abs(cant)
+            except (TypeError, ValueError):
+                pass
+        return cant
+    return float(cantidad_fila_para_total(r, es_varilla=es_varilla))
+
+
+def totalizar_cantidad_informe_memoria(registros: Any) -> float:
+    """Suma directa de CANT TOT de informe (producto dims / guardado)."""
+    total = Decimal("0")
+    for r in registros or []:
+        if not isinstance(r, dict):
+            continue
+        total += Decimal(str(cantidad_para_informe_memoria(r)))
+    return float(total)
+
+
 def totalizar_cantidad_registros(
     registros: Any,
     *,
