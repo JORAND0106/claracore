@@ -1,12 +1,11 @@
 """
 Formatos numéricos únicos CC-SUB / CC-MES (PDF y Excel).
 
-- Dimensiones: 3 decimales (p. ej. 1.000).
-- Cantidades (Cant. Total y agregados): regla única SICOE
-  (entero sin dp; si no 2 dp; <0,01 con los dp necesarios).
+- Dimensiones: 3 decimales con ROUND Excel (p. ej. 1.000).
+- Cantidades memorias PDF: siempre ≥2 dp (84.00); <0,01 con los dp necesarios.
 - Valores: Round0 mostrado con 2 decimales (p. ej. $ 13,239,136.00).
 
-Presentación alineada a sicoe_cantidad_redondeo.
+Presentación alineada a sicoe_cantidad_redondeo (misma lógica que fórmula Excel).
 """
 from __future__ import annotations
 
@@ -36,21 +35,23 @@ def _to_float(n: Any) -> Optional[float]:
 
 
 def fmt_dim_informe(n: Any, *, empty: str = "—") -> str:
-    """Dimensión PDF: siempre 3 decimales (1.000)."""
+    """Dimensión PDF: siempre 3 decimales con ROUND Excel (igual celda 0.000)."""
+    from sicoe_cantidad_redondeo import excel_round
+
     x = _to_float(n)
     if x is None:
         return empty
-    return f"{round(x, 3):,.3f}"
+    return f"{excel_round(x, 3):,.3f}"
 
 
 def fmt_cant_informe(n: Any, *, empty: str = "—") -> str:
-    """Cantidad PDF: misma regla única que formatear_cantidad_total."""
+    """Cantidad PDF memorias: siempre 2 dp (84.00); <0,01 conserva dp necesarios."""
     from sicoe_cantidad_redondeo import formatear_cantidad_total
 
     x = _to_float(n)
     if x is None:
         return empty
-    return formatear_cantidad_total(x, empty=empty)
+    return formatear_cantidad_total(x, empty=empty, siempre_2_decimales=True)
 
 
 def fmt_money_informe(n: Any, *, empty: str = "—") -> str:

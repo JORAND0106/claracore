@@ -27,9 +27,10 @@ def test_fmt_dim_cant_money_siempre_decimales():
     assert fmt_dim_informe(1) == "1.000"
     assert fmt_dim_informe(1.5) == "1.500"
     assert fmt_dim_informe(None) == "—"
-    assert fmt_cant_informe(6) == "6"
+    # Memorias PDF: siempre ≥2 dp (84.00); <0,01 conserva dp necesarios.
+    assert fmt_cant_informe(6) == "6.00"
     assert fmt_cant_informe(6.01) == "6.01"
-    assert fmt_cant_informe(0) == "0"
+    assert fmt_cant_informe(0) == "0.00"
     assert fmt_cant_informe(0.004) == "0.004"
     assert fmt_money_informe(13239136) == "$ 13,239,136.00"
     assert fmt_money_informe(13230.4) == "$ 13,230.00"
@@ -39,7 +40,7 @@ def test_fmt_dim_cant_money_siempre_decimales():
 def test_pdf_helpers_delegan_en_modulo_unico():
     inf = _import_informes_with_stubs()
     assert inf._fn_dim_informe(1) == "1.000"
-    assert inf._fn_cant_informe(6) == "6"
+    assert inf._fn_cant_informe(6) == "6.00"
     assert inf._fm_informe(13230) == "$ 13,230.00"
 
 
@@ -87,11 +88,11 @@ def test_html_memoria_dim_3_cant_2():
             "abs_inicio": 0,
             "abs_final": 10,
             "tramo": "1",
-            "longitud": 1,
-            "ancho": 2,
-            "espesor": 0.15,
+            "longitud": 2,
+            "ancho": 3,
+            "espesor": 1,
             "cantidad": 1,
-            "cantidad_total": 6,
+            "cantidad_total": 999,  # BD ignorada; CANT TOT = 2×3×1 = 6
             "observacion": "ok",
         }
     ]
@@ -104,16 +105,16 @@ def test_html_memoria_dim_3_cant_2():
         "T",
         "D",
     )
-    assert "1.000" in body  # longitud
-    assert "2.000" in body  # ancho
-    assert "0.150" in body  # espesor
-    assert ">6<" in body or ">6</" in body or "6" in body  # cant tot entero
+    assert "2.000" in body  # longitud
+    assert "3.000" in body  # ancho
+    assert "1.000" in body  # espesor
+    assert "6.00" in body  # cant tot con 2 dp
 
 
 def test_excel_pdf_mismo_texto_para_mismos_numeros():
-    """Misma cadena PDF que el valor numérico Excel formateado a ojo."""
+    """Cantidad PDF memorias: siempre 2 dp; dims 3 dp Excel ROUND."""
     inf = _import_informes_with_stubs()
-    assert inf._fn_cant_informe(6.0) == "6"
+    assert inf._fn_cant_informe(6.0) == "6.00"
     assert inf._EXCEL_NUM_FMT_CANT == "#,##0.############"
     assert inf._fm_informe(13230) == "$ 13,230.00"
     assert inf._EXCEL_NUM_FMT_MONEY == '"$"#,##0.00'
