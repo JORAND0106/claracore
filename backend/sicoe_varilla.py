@@ -124,26 +124,14 @@ def sicoe_calcular_cantidad_varilla(
     longitud: Any = None,
     peso_kg_m: Any = None,
     cantidad: Any = None,
+    unidad: Any = None,
 ) -> float:
-    """Longitud × Peso × Cantidad; vacíos=1; todos vacíos→0; redondeo dinámico."""
-    def _empty(v: Any) -> bool:
-        return v is None or v == ""
+    """Longitud × Peso × Cantidad con dims/peso ya redondeados + regla de cantidad."""
+    from sicoe_cantidad_redondeo import calcular_cantidad_varilla_con_redondeo
 
-    if _empty(longitud) and _empty(peso_kg_m) and _empty(cantidad):
-        return 0.0
-
-    def _f(v: Any) -> float:
-        if _empty(v):
-            return 1.0
-        try:
-            return float(v)
-        except (TypeError, ValueError):
-            return float("nan")
-
-    lv, pv, cv = _f(longitud), _f(peso_kg_m), _f(cantidad)
-    if any(x != x for x in (lv, pv, cv)):
-        return 0.0
-    return redondear_cantidad_total_dinamico(lv * pv * cv)
+    return calcular_cantidad_varilla_con_redondeo(
+        longitud, peso_kg_m, cantidad, unidad
+    )
 
 
 def sicoe_calcular_cantidad_registro(
@@ -155,6 +143,7 @@ def sicoe_calcular_cantidad_registro(
     cantidad: Any = None,
     peso_kg_m: Any = None,
     diametro_varilla: Any = None,
+    unidad: Any = None,
 ) -> float:
     from sicoe_cantidad_redondeo import calcular_cantidad_con_redondeo
 
@@ -162,8 +151,10 @@ def sicoe_calcular_cantidad_registro(
         peso = peso_kg_m
         if peso is None or peso == "":
             peso = sicoe_peso_kg_m_por_diametro(diametro_varilla)
-        return sicoe_calcular_cantidad_varilla(longitud, peso, cantidad)
-    return calcular_cantidad_con_redondeo(longitud, ancho, espesor, cantidad)
+        return sicoe_calcular_cantidad_varilla(longitud, peso, cantidad, unidad)
+    return calcular_cantidad_con_redondeo(
+        longitud, ancho, espesor, cantidad, unidad
+    )
 
 
 def sicoe_validar_y_preparar_medicion_varilla(

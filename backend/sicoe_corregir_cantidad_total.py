@@ -34,6 +34,7 @@ def cantidad_esperada_registro(row: dict) -> Optional[float]:
         row.get(k) is not None and row.get(k) != ""
         for k in ("longitud", "ancho", "espesor", "cantidad", "peso_kg_m", "diametro_varilla")
     )
+    unidad = row.get("unidad")
     if has_dims or row.get("es_varilla") is True:
         return float(
             sicoe_calcular_cantidad_registro(
@@ -44,12 +45,13 @@ def cantidad_esperada_registro(row: dict) -> Optional[float]:
                 cantidad=row.get("cantidad"),
                 peso_kg_m=row.get("peso_kg_m"),
                 diametro_varilla=row.get("diametro_varilla"),
+                unidad=unidad,
             )
         )
     cur = _num(row.get("cantidad_total"))
     if cur is None:
         return None
-    return float(redondear_cantidad_total_dinamico(cur))
+    return float(redondear_cantidad_total_dinamico(cur, unidad))
 
 
 def costo_esperado(cant: float, vlr_unitario: Any) -> Optional[float]:

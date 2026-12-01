@@ -1,13 +1,9 @@
 /**
- * Redondeo de Cant. Total (SICOE Obra) — regla única de plataforma.
+ * Redondeo de Cant. Total / dimensiones (SICOE Obra) — regla única.
  *
- * - Si el resultado (tras round a 2 dp) es entero → sin decimales (p. ej. 24).
- * - Si no → 2 decimales.
- * - Si el resultado exacto es < 0,01 y round a 2 quedaría 0 → se conservan
- *   los decimales necesarios para que no quede en cero.
- *
- * Aplica al resultado (cantidad_total). Datos de entrada (p. ej. peso varilla
- * a 3 dp) conservan sus propios decimales.
+ * - Dimensiones: 2 dp (HA → 3 dp hectómetros).
+ * - cantidad_total: producto de dims ya redondeadas, redondeado una vez (2 dp; HA → 3).
+ * - peso_kg_m varilla: 3 dp.
  */
 
 function _isEmpty(v) {
@@ -22,70 +18,68 @@ function _toFactor(v) {
 
 function _roundN(exact, dec) {
   const f = 10 ** dec
-  return Math.round(exact * f) / f
+  // Mitad lejos de cero (como Excel ROUND), no banker's.
+  return Math.round(Number(exact) * f + Number.EPSILON) / f
 }
 
-/** Máximo de decimales persistidos en longitud/ancho/espesor/cantidad. */
-export const SICOE_DIM_DECIMALES = 3
+export function unidadEsHa(unidad) {
+  const u = String(unidad || '').trim().toUpperCase().replace(/Á/g, 'A')
+  return u === 'HA' || u === 'HAS' || u === 'HECTAREA' || u === 'HECTAREAS'
+}
 
-/** Redondea un factor dimensional a 3 decimales (null si vacío/inválido). */
-export function redondearDimension(valor) {
+export function decimalesDimension(unidad) {
+  return unidadEsHa(unidad) ? 3 : 2
+}
+
+export function decimalesCantidadPorUnidad(unidad) {
+  return unidadEsHa(unidad) ? 3 : 2
+}
+
+/** Máximo de decimales dimensionales por defecto (no HA). */
+export const SICOE_DIM_DECIMALES = 2
+
+export function redondearDimension(valor, unidad) {
   if (_isEmpty(valor)) return null
   const n = typeof valor === 'number' ? valor : parseFloat(String(valor).replace(',', '.'))
   if (!Number.isFinite(n)) return null
-  return Math.round(n * 1000) / 1000
+  return _roundN(n, decimalesDimension(unidad))
 }
 
-/** Visualización de dimensión (hasta 3 decimales, sin forzar ceros). */
+export function redondearPesoKgM(valor) {
+  if (_isEmpty(valor)) return null
+  const n = typeof valor === 'number' ? valor : parseFloat(String(valor).replace(',', '.'))
+  if (!Number.isFinite(n)) return null
+  return _roundN(n, 3)
+}
+
 export function formatearDimension(valor, opts = {}) {
   const empty = opts.empty !== undefined ? opts.empty : '—'
   if (_isEmpty(valor)) return empty
-  const n = redondearDimension(valor)
+  const n = redondearDimension(valor, opts.unidad)
   if (n == null) return String(valor)
-  if (opts.locale === false) {
-    return String(n)
-  }
+  const maxDp = decimalesDimension(opts.unidad)
+  if (opts.locale === false) return String(n)
   try {
-    return n.toLocaleString('es-CO', {
-      maximumFractionDigits: SICOE_DIM_DECIMALES,
-    })
+    return n.toLocaleString('es-CO', { maximumFractionDigits: maxDp })
   } catch {
     return String(n)
   }
 }
 
-/**
- * Aplica la regla única a un producto ya calculado.
- * @returns {number}
- */
-export function redondearCantidadTotalDinamico(valorExacto) {
+export function redondearCantidadTotalDinamico(valorExacto, unidad) {
   const exact = Number(valorExacto)
   if (!Number.isFinite(exact)) return 0
   if (exact === 0) return 0
-
-  const abs = Math.abs(exact)
-  const r2 = _roundN(exact, 2)
-
-  if (abs < 0.01) {
-    if (r2 !== 0) return r2
-    for (let d = 3; d <= 12; d += 1) {
-      const rd = _roundN(exact, d)
-      if (rd !== 0) return rd
-    }
-    return exact
-  }
-
-  if (Number.isInteger(r2) || Math.abs(r2 - Math.round(r2)) < 1e-9) {
-    return Math.round(r2)
-  }
-  return r2
+  return _roundN(exact, decimalesCantidadPorUnidad(unidad))
 }
 
-/**
- * Producto longitud × ancho × espesor [× cantidad], con factores vacíos = 1.
- * Si todos vacíos → 0.
- */
-export function calcularCantidadConRedondeo(longitud, ancho, espesor, cantidad) {
+function _factorDim(v, unidad) {
+  if (_isEmpty(v)) return 1
+  const rd = redondearDimension(v, unidad)
+  return rd == null ? NaN : rd
+}
+
+export function calcularCantidadConRedondeo(longitud, ancho, espesor, cantidad, unidad) {
   if (
     _isEmpty(longitud)
     && _isEmpty(ancho)
@@ -94,46 +88,31 @@ export function calcularCantidadConRedondeo(longitud, ancho, espesor, cantidad) 
   ) {
     return 0
   }
-  const lv = _toFactor(longitud)
-  const av = _toFactor(ancho)
-  const ev = _toFactor(espesor)
-  const cv = _toFactor(cantidad)
+  const lv = _factorDim(longitud, unidad)
+  const av = _factorDim(ancho, unidad)
+  const ev = _factorDim(espesor, unidad)
+  const cv = _factorDim(cantidad, unidad)
   if ([lv, av, ev, cv].some((n) => Number.isNaN(n))) return 0
-  return redondearCantidadTotalDinamico(lv * av * ev * cv)
+  return redondearCantidadTotalDinamico(lv * av * ev * cv, unidad)
 }
 
-/** Decimales a mostrar para un cantidad_total ya persistido. */
-export function decimalesCantidadTotal(valor) {
+export function decimalesCantidadTotal(valor, unidad) {
+  if (unidadEsHa(unidad)) return 3
   const n = Number(valor)
   if (!Number.isFinite(n)) return 2
   if (n === 0) return 0
-  const abs = Math.abs(n)
-  if (abs < 0.01) {
-    for (let d = 2; d <= 12; d += 1) {
-      if (_roundN(n, d) !== 0) return d
-    }
-    return 12
-  }
   const r2 = _roundN(n, 2)
   if (Number.isInteger(r2) || Math.abs(r2 - Math.round(r2)) < 1e-9) return 0
   return 2
 }
 
-/**
- * Formato de visualización (reportes / UI).
- * @param {object} [opts]
- * @param {string} [opts.empty='—']
- * @param {boolean} [opts.locale=true] usar es-CO
- */
 export function formatearCantidadTotal(valor, opts = {}) {
   const empty = opts.empty !== undefined ? opts.empty : '—'
   if (valor == null || valor === '') return empty
   const n = Number(valor)
   if (!Number.isFinite(n)) return String(valor)
-  const dec = decimalesCantidadTotal(n)
-  if (opts.locale === false) {
-    return n.toFixed(dec)
-  }
+  const dec = decimalesCantidadTotal(n, opts.unidad)
+  if (opts.locale === false) return n.toFixed(dec)
   try {
     return n.toLocaleString('es-CO', {
       minimumFractionDigits: dec,
@@ -142,4 +121,22 @@ export function formatearCantidadTotal(valor, opts = {}) {
   } catch {
     return n.toFixed(dec)
   }
+}
+
+/** Totales = suma directa de valores de fila (sin redondeo intermedio). */
+export function totalizarCantidadRegistros(regs) {
+  let total = 0
+  for (const r of regs || []) {
+    if (!r || typeof r !== 'object') continue
+    const v = r.cantidad_total != null && r.cantidad_total !== ''
+      ? Number(r.cantidad_total)
+      : (r.cant_total != null && r.cant_total !== '' ? Number(r.cant_total) : NaN)
+    if (Number.isFinite(v)) total += v
+    else {
+      total += calcularCantidadConRedondeo(
+        r.longitud, r.ancho, r.espesor, r.cantidad, r.unidad,
+      )
+    }
+  }
+  return total
 }

@@ -1642,13 +1642,27 @@ def formatear_observacion_descuento_sicoe(
     nombre: Any,
     tipo_red: Any,
     tramo: Any,
+    *,
+    area_m2: Any = None,
 ) -> str:
     """
     Observación de registro negativo de Descuentos Específicos:
     indica que es descuento y cómo se obtuvo el área (Area 1 / Area 2 / Tubería Filtro).
+    Si se pasa ``area_m2``, se incluye el mismo valor aplicado (floor 2 dp).
     """
     cod = str(codigo or "").strip().upper()
     nombre_txt = str(nombre or cod or "Descuento").strip()
+    area_txt = None
+    if area_m2 is not None and area_m2 != "":
+        try:
+            if str(codigo or "").strip().upper() == "DESC_TUB_FILT":
+                a = _floor_area_tubo_filtro_2dec(float(area_m2))
+            else:
+                a = _floor_area_2dec(float(area_m2))
+            if a is not None:
+                area_txt = f"{a:.2f}".replace(".", ",")
+        except (TypeError, ValueError):
+            area_txt = None
     explicaciones = {
         "DESC_A1": (
             "Descuento Area 1 (área descontada = Longitud × Area 1 m²; "
@@ -1672,6 +1686,8 @@ def formatear_observacion_descuento_sicoe(
             base = f"{base} — {nombre_txt}"
     else:
         base = explicaciones.get(cod) or f"Descuento {nombre_txt}"
+    if area_txt:
+        base = f"{base}; área aplicada {area_txt} m²"
     tipo = str(tipo_red or "").strip().upper() or "—"
     tramo_txt = str(tramo or "").strip() or "—"
     return f"{base} para {tipo} para {tramo_txt}"
@@ -1869,7 +1885,10 @@ def lineas_planilla_a_registros_sicoe(
             nombre, d.get("unidad") or "m³",
             d.get("long"), d.get("ancho"), d.get("espesor"), cant_neg,
             origen="descuentos", codigo=codigo,
-            observacion=formatear_observacion_descuento_sicoe(codigo, nombre, tipo, tramo),
+            observacion=formatear_observacion_descuento_sicoe(
+                codigo, nombre, tipo, tramo,
+                area_m2=d.get("espesor") or d.get("ancho") or d.get("area_m2"),
+            ),
             item_cant_codigo=padre_desc,
         )
 
@@ -1965,7 +1984,10 @@ def mapa_lineas_sicoe_por_origen(
         out[key] = {
             "nombre": nombre,
             "descripcion": nombre,
-            "observacion": formatear_observacion_descuento_sicoe(codigo, nombre, tipo, tramo),
+            "observacion": formatear_observacion_descuento_sicoe(
+                codigo, nombre, tipo, tramo,
+                area_m2=d.get("espesor") or d.get("ancho") or d.get("area_m2"),
+            ),
             "unidad": d.get("unidad") or "m³",
             **dims,
             "_origen_tabla": "descuentos",

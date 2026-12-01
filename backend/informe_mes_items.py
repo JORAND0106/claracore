@@ -230,11 +230,10 @@ def agrupar_items_np_en_capitulo(items: Optional[Iterable[dict]]) -> List[dict]:
 
 
 def sumar_cantidad_por_clave(registros: Optional[Iterable[dict]]) -> Dict[ClaveItem, float]:
-    """Suma cantidades exactas por capítulo+código (redondeo solo al leer el cuadro).
+    """Suma cantidades guardadas por capítulo+código (misma base que la memoria).
 
-    Usa el producto de dimensiones sin redondeo intermedio cuando hay dims
-    (misma regla que la memoria CC-MES-002). Si no hay dims, usa el valor
-    guardado. ``construir_cuadro_mensual`` aplica ``_round2`` una sola vez.
+    Usa ``cantidad_total`` persistida (o CANT TOT de fila). Sin redondeo
+    intermedio del acumulado — igual que subtotales de tramo/ítem/acta.
     """
     from sicoe_cantidad_redondeo import cantidad_fila_para_total
 

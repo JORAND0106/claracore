@@ -7,13 +7,13 @@ import {
   formatearDimension,
   redondearCantidadTotalDinamico,
   redondearDimension,
+  totalizarCantidadRegistros,
 } from './sicoeCantidadRedondeo.js'
 
 describe('redondearCantidadTotalDinamico — regla única', () => {
   it('entero → sin decimales (valor entero)', () => {
     assert.equal(redondearCantidadTotalDinamico(24), 24)
     assert.equal(calcularCantidadConRedondeo(2, 3, 4, 1), 24)
-    assert.equal(redondearCantidadTotalDinamico(5.004), 5)
   })
 
   it('no entero → 2 decimales', () => {
@@ -21,16 +21,15 @@ describe('redondearCantidadTotalDinamico — regla única', () => {
     assert.equal(redondearCantidadTotalDinamico(1.567), 1.57)
   })
 
-  it('menor a 0,01: conserva decimales si 2 dp lo haría cero', () => {
-    // 0.25 × 0.015 = 0.00375 → 0.004
-    assert.equal(calcularCantidadConRedondeo(0.25, 0.015, null, null), 0.004)
-    assert.equal(redondearCantidadTotalDinamico(0.00375), 0.004)
-    assert.equal(redondearCantidadTotalDinamico(0.009), 0.01) // 2 dp no es cero
+  it('M3: espesor 0.809 → 0.81 y producto con dims redondeadas', () => {
+    assert.equal(redondearDimension(0.809, 'M3'), 0.81)
+    assert.equal(calcularCantidadConRedondeo(2, 0.809, 3, null, 'M3'), 4.86)
   })
 
-  it('varilla: peso 3 dp de entrada; Cant Total sigue la regla', () => {
-    // 6 × 0.994 × 4 = 23.856 → 23.86
-    assert.equal(redondearCantidadTotalDinamico(6 * 0.994 * 4), 23.86)
+  it('HA: cantidad a 3 decimales', () => {
+    assert.equal(redondearCantidadTotalDinamico(1.4911, 'HA'), 1.491)
+    assert.equal(calcularCantidadConRedondeo(0.335, 1, 1, null, 'HA'), 0.335)
+    assert.equal(decimalesCantidadTotal(1.491, 'HA'), 3)
   })
 
   it('todos vacíos → 0; multiplica cantidad (× N)', () => {
@@ -40,26 +39,32 @@ describe('redondearCantidadTotalDinamico — regla única', () => {
 })
 
 describe('redondearDimension', () => {
-  it('acepta hasta 3 decimales (no corta a 2)', () => {
-    assert.equal(redondearDimension(0.015), 0.015)
-    assert.equal(redondearDimension(0.00375), 0.004)
-    assert.equal(redondearDimension('1.2345'), 1.235)
+  it('2 dp por defecto; HA 3 dp', () => {
+    assert.equal(redondearDimension(0.015), 0.02)
+    assert.equal(redondearDimension(0.015, 'HA'), 0.015)
+    assert.equal(redondearDimension('1.2345'), 1.23)
     assert.equal(redondearDimension(''), null)
   })
 
-  it('formatearDimension muestra hasta 3 decimales', () => {
-    assert.equal(formatearDimension(0.015, { locale: false }), '0.015')
+  it('formatearDimension', () => {
+    assert.equal(formatearDimension(0.81, { locale: false }), '0.81')
     assert.equal(formatearDimension(1.5, { locale: false }), '1.5')
   })
 })
 
-describe('formatearCantidadTotal', () => {
-  it('entero sin decimales; 2 dp; chicos con los necesarios', () => {
+describe('formatearCantidadTotal y totales', () => {
+  it('formato 2 dp / HA 3 dp', () => {
     assert.equal(decimalesCantidadTotal(24), 0)
     assert.equal(decimalesCantidadTotal(1.5), 2)
-    assert.equal(decimalesCantidadTotal(0.004), 3)
     assert.equal(formatearCantidadTotal(24, { locale: false }), '24')
     assert.equal(formatearCantidadTotal(1.5, { locale: false }), '1.50')
-    assert.equal(formatearCantidadTotal(0.004, { locale: false }), '0.004')
+  })
+
+  it('totalizar = suma de guardados', () => {
+    const tot = totalizarCantidadRegistros([
+      { cantidad_total: 0.34 },
+      { cantidad_total: 0.15 },
+    ])
+    assert.ok(Math.abs(tot - 0.49) < 1e-9)
   })
 })

@@ -32339,9 +32339,10 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
                 detail="Debe conservar al menos un valor en Longitud, Ancho, Espesor o Cantidad (puede borrar los demás).",
             )
 
+    _unidad_put = data.get("unidad") if "unidad" in data else prev_row.get("unidad")
     for dk in ("longitud", "ancho", "espesor", "cantidad"):
         if dk in data and data[dk] is not None:
-            data[dk] = _sicoe_redondear_dimension(data[dk])
+            data[dk] = _sicoe_redondear_dimension(data[dk], _unidad_put)
     # `id_pol` existe en presupuesto, no en `so_registros`; un cliente antiguo no debe romper el UPDATE.
     data.pop("id_pol", None)
 
@@ -32352,8 +32353,8 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
         if _var_err:
             raise HTTPException(status_code=422, detail=_var_err)
 
-    # cantidad_total: redondeo dinámico (2 ó 3 dp). Si hay dims/esquema en el payload, recalcular.
-    _dim_keys_touch = ("longitud", "ancho", "espesor", "cantidad", "es_varilla", "diametro_varilla", "peso_kg_m")
+    # cantidad_total: producto de dims ya redondeadas + redondeo único (2 dp; HA→3).
+    _dim_keys_touch = ("longitud", "ancho", "espesor", "cantidad", "es_varilla", "diametro_varilla", "peso_kg_m", "unidad")
     if any(k in data for k in _dim_keys_touch):
         def _dim_for_cant(k: str):
             return data[k] if k in data else prev_row.get(k)
@@ -32365,9 +32366,12 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
             cantidad=_dim_for_cant("cantidad"),
             peso_kg_m=_dim_for_cant("peso_kg_m"),
             diametro_varilla=_dim_for_cant("diametro_varilla"),
+            unidad=_dim_for_cant("unidad"),
         )
     elif "cantidad_total" in data and data["cantidad_total"] is not None:
-        data["cantidad_total"] = _sicoe_redondear_cantidad_total(data["cantidad_total"])
+        data["cantidad_total"] = _sicoe_redondear_cantidad_total(
+            data["cantidad_total"], _unidad_put
+        )
     vlr_merged = (
         float(data["vlr_unitario"])
         if data.get("vlr_unitario") is not None
@@ -32924,10 +32928,11 @@ def crear_registro(contrato_id: int, body: RegistroCreate, current_user=Depends(
     data["creado_por_reg"] = int(current_user.get("sub") or current_user.get("id", 0))
     data.pop("id_pol", None)
     data.pop("desde_cuadro_aceros", None)  # flag solo de transporte
+    _unidad_new = data.get("unidad")
     for dk in ("longitud", "ancho", "espesor", "cantidad"):
         if data.get(dk) is not None:
             try:
-                data[dk] = _sicoe_redondear_dimension(data[dk])
+                data[dk] = _sicoe_redondear_dimension(data[dk], _unidad_new)
             except (TypeError, ValueError):
                 pass
     if any(
@@ -32945,9 +32950,12 @@ def crear_registro(contrato_id: int, body: RegistroCreate, current_user=Depends(
             cantidad=data.get("cantidad"),
             peso_kg_m=data.get("peso_kg_m"),
             diametro_varilla=data.get("diametro_varilla"),
+            unidad=data.get("unidad"),
         )
     elif data.get("cantidad_total") is not None:
-        data["cantidad_total"] = _sicoe_redondear_cantidad_total(data["cantidad_total"])
+        data["cantidad_total"] = _sicoe_redondear_cantidad_total(
+            data["cantidad_total"], _unidad_new
+        )
     if data.get("cantidad_total") is not None and data.get("vlr_unitario"):
         try:
             data["costo_directo"] = round(
@@ -32998,6 +33006,84 @@ def crear_registro(contrato_id: int, body: RegistroCreate, current_user=Depends(
     except Exception:
         pass
     return row
+
+
+@app.get("/sicoe-obra/{contrato_id}/integridad-redondeo")
+def integridad_redondeo_contrato(
+    contrato_id: int,
+    current_user=Depends(get_current_user),
+):
+    """
+    Control de integridad (solo Desarrollador): lista incumplimientos de
+    redondeo, producto de dims, costo, áreas de descuento e explicaciones.
+    No modifica datos.
+    """
+    from sicoe_integridad_redondeo import construir_informe_integridad
+
+    if not _es_desarrollador(current_user):
+        raise HTTPException(status_code=403, detail="Solo desarrollador")
+    _require_contract_access(current_user, contrato_id)
+
+    cols = (
+        "id, contrato_id, numero_registro, unidad, longitud, ancho, espesor, cantidad, "
+        "cantidad_total, vlr_unitario, costo_directo, es_varilla, diametro_varilla, peso_kg_m"
+    )
+
+    def _fetch_regs():
+        out = []
+        off = 0
+        while True:
+            batch = (
+                supabase.table("so_registros")
+                .select(cols)
+                .eq("contrato_id", int(contrato_id))
+                .order("id")
+                .range(off, off + 999)
+                .execute()
+                .data
+                or []
+            )
+            out.extend(batch)
+            if len(batch) < 1000:
+                break
+            off += 1000
+        return out
+
+    regs = supabase_execute(_fetch_regs) or []
+
+    planillas = []
+    try:
+
+        def _fetch_pl():
+            return (
+                supabase.table("topo_planillas_tuberia")
+                .select("id, contrato_id, tipo, diametro_m, seccion_tipica, datos")
+                .eq("contrato_id", int(contrato_id))
+                .execute()
+                .data
+            )
+
+        planillas = supabase_execute(_fetch_pl) or []
+    except Exception:
+        planillas = []
+
+    # Normalizar seccion_tipica desde datos JSON si aplica
+    norm_pl = []
+    for p in planillas:
+        if not isinstance(p, dict):
+            continue
+        row = dict(p)
+        st = row.get("seccion_tipica")
+        if not st and isinstance(row.get("datos"), dict):
+            st = row["datos"].get("seccion_tipica") or row["datos"].get("seccion")
+            row["seccion_tipica"] = st
+        norm_pl.append(row)
+
+    return construir_informe_integridad(
+        contrato_id=int(contrato_id),
+        registros=regs,
+        planillas=norm_pl,
+    )
 
 
 @app.post("/sicoe-obra/{contrato_id}/corregir-cantidad-total-redondeo")
@@ -36460,11 +36546,11 @@ def asignar_item_registro(contrato_id: int, registro_id: int, body: AsignarItemB
                     detail="Debe conservar al menos un valor en Longitud, Ancho, Espesor o Cantidad (puede borrar los demás).",
                 )
         if pre_patch:
+            # Unidad del ítem destino gobierna el esquema Kg/varilla y decimales.
+            uni_dest = item.get("unidad")
             for dk in ("longitud", "ancho", "espesor", "cantidad"):
                 if dk in pre_patch and pre_patch[dk] is not None:
-                    pre_patch[dk] = _sicoe_redondear_dimension(pre_patch[dk])
-            # Unidad del ítem destino gobierna el esquema Kg/varilla.
-            uni_dest = item.get("unidad")
+                    pre_patch[dk] = _sicoe_redondear_dimension(pre_patch[dk], uni_dest)
             pre_patch, _var_err = _sicoe_validar_preparar_varilla(
                 pre_patch, unidad=uni_dest, prev=registro
             )
@@ -36483,14 +36569,17 @@ def asignar_item_registro(contrato_id: int, registro_id: int, body: AsignarItemB
                     cantidad=merged_for_cant.get("cantidad"),
                     peso_kg_m=merged_for_cant.get("peso_kg_m"),
                     diametro_varilla=merged_for_cant.get("diametro_varilla"),
+                    unidad=uni_dest,
                 )
             elif "cantidad_total" in pre_patch and pre_patch["cantidad_total"] is not None:
-                pre_patch["cantidad_total"] = _sicoe_redondear_cantidad_total(pre_patch["cantidad_total"])
+                pre_patch["cantidad_total"] = _sicoe_redondear_cantidad_total(
+                    pre_patch["cantidad_total"], uni_dest
+                )
             registro = {**registro, **pre_patch}
 
         cant_total = float(pre_patch.get("cantidad_total", registro.get("cantidad_total")) or 0)
         vlr_unit   = float(item.get("precio_unitario") or 0)
-        cant_total = _sicoe_redondear_cantidad_total(cant_total)
+        cant_total = _sicoe_redondear_cantidad_total(cant_total, item.get("unidad"))
         costo_dir  = round(cant_total * vlr_unit, 0)
         reporte_id = registro["reporte_id"]
 

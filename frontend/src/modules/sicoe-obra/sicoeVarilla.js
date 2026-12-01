@@ -104,28 +104,36 @@ function _toFactor(v) {
   return Number.isFinite(n) ? n : NaN
 }
 
-/** Longitud × Peso × Cantidad con redondeo dinámico SICOE. */
-export function calcularCantidadVarilla(longitud, pesoKgM, cantidad) {
+/** Longitud × Peso × Cantidad con dims/peso redondeados + regla de cantidad. */
+export function calcularCantidadVarilla(longitud, pesoKgM, cantidad, unidad) {
   if (_empty(longitud) && _empty(pesoKgM) && _empty(cantidad)) return 0
-  const lv = _toFactor(longitud)
-  const pv = _toFactor(pesoKgM)
-  const cv = _toFactor(cantidad)
-  if ([lv, pv, cv].some((n) => Number.isNaN(n))) return 0
-  return redondearCantidadTotalDinamico(lv * pv * cv)
+  const lv = redondearDimension(longitud, unidad)
+  const pv = (() => {
+    const n = typeof pesoKgM === 'number' ? pesoKgM : parseFloat(String(pesoKgM ?? '').replace(',', '.'))
+    if (!Number.isFinite(n)) return _empty(pesoKgM) ? 1 : NaN
+    return Math.round(n * 1000) / 1000
+  })()
+  const cv = redondearDimension(cantidad, unidad)
+  const L = lv == null ? (_empty(longitud) ? 1 : NaN) : lv
+  const C = cv == null ? (_empty(cantidad) ? 1 : NaN) : cv
+  if ([L, pv, C].some((n) => Number.isNaN(n))) return 0
+  return redondearCantidadTotalDinamico(L * pv * C, unidad)
 }
 
 /**
  * Calcula Cant Total según esquema del registro.
- * @param {{ es_varilla?: boolean|null, longitud?: any, ancho?: any, espesor?: any, cantidad?: any, peso_kg_m?: any, diametro_varilla?: any }} opts
+ * @param {{ es_varilla?: boolean|null, longitud?: any, ancho?: any, espesor?: any, cantidad?: any, peso_kg_m?: any, diametro_varilla?: any, unidad?: any }} opts
  */
 export function calcularCantidadRegistro(opts = {}) {
   if (opts.es_varilla === true) {
     // Preferir tabla NTC (3 dp) por diámetro; fallback a peso guardado.
     let peso = sicoePesoKgMPorDiametro(opts.diametro_varilla)
     if (_empty(peso)) peso = opts.peso_kg_m
-    return calcularCantidadVarilla(opts.longitud, peso, opts.cantidad)
+    return calcularCantidadVarilla(opts.longitud, peso, opts.cantidad, opts.unidad)
   }
-  return calcularCantidadConRedondeo(opts.longitud, opts.ancho, opts.espesor, opts.cantidad)
+  return calcularCantidadConRedondeo(
+    opts.longitud, opts.ancho, opts.espesor, opts.cantidad, opts.unidad,
+  )
 }
 
 /** Encabezados de columnas de medición según los registros visibles. */
