@@ -190,17 +190,22 @@ def test_cc_sub_002_excel_cant_tot_con_y_sin_validacion():
         buf.seek(0)
         ws2 = load_workbook(buf)[ws.title]
 
-        # Filas de dato: H con fórmula producto; sin LET/INT
+        # Filas de dato: H con fórmula producto por fila; totales = ROUND(suma exacta, 2)
         h_data = []
         tramo_hs = []
         item_h = None
         for r in range(1, ws2.max_row + 1):
             a = ws2.cell(r, 1).value
             h = ws2.cell(r, 8).value
-            if isinstance(h, str) and h.startswith("=") and "D" in h and "ROUND(" in h:
+            # CANT TOT por fila (no subtotal/total): empieza con IF(AND(… vacíos …
+            if (
+                isinstance(h, str)
+                and h.startswith("=IF(AND(")
+                and "D" in h
+                and "ROUND(" in h
+            ):
                 assert "LET(" not in h and "INT(" not in h
                 assert "#NOMBRE" not in h and "¿NOMBRE?" not in h
-                # Misma definición compartida MES/SUB
                 from sicoe_cantidad_redondeo import excel_formula_cantidad_total as shared_f
 
                 assert h == shared_f(r)
@@ -216,15 +221,17 @@ def test_cc_sub_002_excel_cant_tot_con_y_sin_validacion():
                     cells[f"D{r}"], cells[f"E{r}"], cells[f"F{r}"], cells[f"G{r}"]
                 )
                 assert got == float(exp)
-                # Coincide con formato PDF (regla única)
                 assert fmt_cant_informe(got) == fmt_cant_informe(exp)
                 h_data.append((r, got, h, cells))
             if isinstance(a, str) and a.startswith("Total tramo"):
-                assert isinstance(h, str) and ("SUM(" in h or h.startswith("=H"))
-                assert "LET(" not in h
+                assert isinstance(h, str) and h.startswith("=ROUND(")
+                assert "LET(" not in h and "INT(" not in h
+                # No suma celdas H ya redondeadas
+                assert "H9" not in h and "H10" not in h and "H11" not in h
                 tramo_hs.append((r, h))
             if isinstance(a, str) and "CANTIDAD TOTAL DEL ÍTEM" in a:
-                assert isinstance(h, str) and ("SUM(" in h or h.startswith("=H"))
+                assert isinstance(h, str) and h.startswith("=ROUND(")
+                assert "LET(" not in h and "INT(" not in h
                 item_h = h
 
         assert len(h_data) == 3
