@@ -1,16 +1,20 @@
 """
-Redondeo de cantidad_total (SICOE Obra) — regla única de plataforma.
+Redondeo de cantidad_total (SICOE Obra) — regla única alineada a Excel ROUND.
 
-- Si el resultado (tras round a 2 dp) es entero → sin decimales (p. ej. 24).
+- ROUND de Excel: la mitad se aleja de cero (no el banker's rounding de Python).
+- Si el resultado (tras ROUND a 2 dp) es entero → valor entero (p. ej. 24).
 - Si no → 2 decimales.
-- Si el resultado exacto es < 0,01 y round a 2 quedaría 0 → se conservan
-  los decimales necesarios para que no quede en cero.
+- Si |p|<0,01 y ROUND(p,2)=0 → más decimales (3…6) hasta no quedar en cero.
 
 Aplica al resultado. Datos de entrada (p. ej. peso varilla a 3 dp) conservan
 sus propios decimales. costo_directo no se trata aquí (round 0 en el llamador).
+
+La fórmula Excel de memorias (``excel_formula_cantidad_total``) y el cálculo
+PDF (``cantidad_total_como_excel``) usan esta misma definición.
 """
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Optional
 
 
@@ -27,18 +31,36 @@ def _to_factor(v: Any) -> float:
         return float("nan")
 
 
+def excel_round(valor: Any, ndigits: int = 0) -> float:
+    """
+    Equivalente a ROUND de Excel: mitad se aleja de cero.
+
+    Python ``round`` usa banker's rounding (0.345 → 0.34); Excel ROUND → 0.35.
+    """
+    try:
+        x = float(valor)
+    except (TypeError, ValueError):
+        return 0.0
+    if x != x or x in (float("inf"), float("-inf")):
+        return 0.0
+    n = int(ndigits)
+    quant = Decimal(1).scaleb(-n) if n >= 0 else Decimal(10) ** (-n)
+    # str(x) evita artefactos binarios tipicos al construir Decimal desde float.
+    return float(Decimal(str(x)).quantize(quant, rounding=ROUND_HALF_UP))
+
+
 def redondear_dimension(valor: Any) -> Optional[float]:
     """Redondea longitud/ancho/espesor/cantidad a 3 decimales (None si vacío)."""
     if _is_empty(valor):
         return None
     try:
-        return float(round(float(valor), 3))
+        return float(excel_round(float(valor), 3))
     except (TypeError, ValueError):
         return None
 
 
 def redondear_cantidad_total_dinamico(valor_exacto: Any) -> float:
-    """Aplica la regla única a un producto ya calculado."""
+    """Aplica la regla única (Excel ROUND) a un producto ya calculado."""
     try:
         exact = float(valor_exacto)
     except (TypeError, ValueError):
@@ -49,13 +71,13 @@ def redondear_cantidad_total_dinamico(valor_exacto: Any) -> float:
         return 0.0
 
     abs_e = abs(exact)
-    r2 = round(exact, 2)
+    r2 = excel_round(exact, 2)
 
     if abs_e < 0.01:
         if r2 != 0.0:
             return float(r2)
         for d in range(3, 13):
-            rd = round(exact, d)
+            rd = excel_round(exact, d)
             if rd != 0.0:
                 return float(rd)
         return float(exact)
@@ -72,7 +94,7 @@ def calcular_cantidad_con_redondeo(
     cantidad: Any = None,
 ) -> float:
     """
-    Producto longitud × ancho × espesor [× cantidad] con redondeo único.
+    Producto longitud × ancho × espesor [× cantidad] con redondeo Excel.
     Factores vacíos cuentan como 1. Si todos vacíos → 0.
     """
     if (
@@ -91,8 +113,46 @@ def calcular_cantidad_con_redondeo(
     return redondear_cantidad_total_dinamico(lv * av * ev * cv)
 
 
+def calcular_cantidad_varilla_con_redondeo(
+    longitud: Any = None,
+    peso_kg_m: Any = None,
+    cantidad: Any = None,
+) -> float:
+    """Producto L × peso × cant (varilla) — misma regla que la fórmula Excel."""
+    if _is_empty(longitud) and _is_empty(peso_kg_m) and _is_empty(cantidad):
+        return 0.0
+    lv = _to_factor(longitud)
+    pv = _to_factor(peso_kg_m)
+    cv = _to_factor(cantidad)
+    if any(x != x for x in (lv, pv, cv)):
+        return 0.0
+    return redondear_cantidad_total_dinamico(lv * pv * cv)
+
+
+def cantidad_total_como_excel(registro: dict, *, es_varilla: Optional[bool] = None) -> float:
+    """
+    Cantidad total de un registro de memoria = evaluación de la fórmula Excel
+    sobre las mismas dimensiones que se escriben en las celdas (valores crudos).
+    """
+    r = registro or {}
+    if es_varilla is None:
+        try:
+            from sicoe_varilla import sicoe_es_varilla_registro
+
+            es_varilla = bool(sicoe_es_varilla_registro(r))
+        except Exception:
+            es_varilla = False
+    if es_varilla:
+        return calcular_cantidad_varilla_con_redondeo(
+            r.get("longitud"), r.get("peso_kg_m"), r.get("cantidad")
+        )
+    return calcular_cantidad_con_redondeo(
+        r.get("longitud"), r.get("ancho"), r.get("espesor"), r.get("cantidad")
+    )
+
+
 def decimales_cantidad_total(valor: Any) -> int:
-    """Decimales a mostrar para un cantidad_total ya persistido."""
+    """Decimales a mostrar para un cantidad_total ya redondeado (regla dinámica)."""
     try:
         n = float(valor)
     except (TypeError, ValueError):
@@ -103,17 +163,23 @@ def decimales_cantidad_total(valor: Any) -> int:
         return 0
     abs_n = abs(n)
     if abs_n < 0.01:
+        # Decimales necesarios para representar el valor ya redondeado (p. ej. 0.005 → 3).
         for d in range(2, 13):
-            if round(n, d) != 0.0:
+            if abs(excel_round(n, d) - n) < 1e-12:
                 return d
         return 12
-    r2 = round(n, 2)
+    r2 = excel_round(n, 2)
     if float(r2).is_integer():
         return 0
     return 2
 
 
-def formatear_cantidad_total(valor: Any, *, empty: str = "—") -> str:
+def formatear_cantidad_total(
+    valor: Any,
+    *,
+    empty: str = "—",
+    siempre_2_decimales: bool = False,
+) -> str:
     """Formato de visualización para PDF/Excel/HTML de informes."""
     if valor is None or valor == "":
         return empty
@@ -123,6 +189,13 @@ def formatear_cantidad_total(valor: Any, *, empty: str = "—") -> str:
         return str(valor)
     if n != n:
         return empty
+    if siempre_2_decimales:
+        abs_n = abs(n)
+        if abs_n < 0.01 and n != 0.0:
+            # Conservar dp de la regla <0.01 (p. ej. 0.005), mínimo 2.
+            dec = max(2, decimales_cantidad_total(n))
+            return f"{n:,.{dec}f}"
+        return f"{n:,.2f}"
     dec = decimales_cantidad_total(n)
     return f"{n:,.{dec}f}"
 

@@ -13810,17 +13810,24 @@ def _fn_cant(n):
 
 
 def _fn_cant_informe(n):
-    """Cantidades CC-SUB/MES (PDF): siempre 2 dp — misma definición que Excel."""
+    """Cantidades memorias/informes PDF: ≥2 dp — alineado a Excel ROUND."""
     from informes_formatos_numericos import fmt_cant_informe
 
     return fmt_cant_informe(n)
 
 
 def _fn_dim_informe(n):
-    """Dimensiones memorias (PDF): siempre 3 dp — misma definición que Excel."""
+    """Dimensiones memorias (PDF): 3 dp con ROUND Excel (celda 0.000)."""
     from informes_formatos_numericos import fmt_dim_informe
 
     return fmt_dim_informe(n)
+
+
+def _memoria_cant_tot_excel(r: Optional[dict]) -> float:
+    """CANT TOT de un registro = misma lógica que la fórmula Excel (dims crudas)."""
+    from sicoe_cantidad_redondeo import cantidad_total_como_excel
+
+    return float(cantidad_total_como_excel(r or {}))
 
 
 def _fm_informe(n):
@@ -18453,7 +18460,7 @@ def _html_memoria_minima(contrato, sub, corte, item_info, registros, usuario_nom
     for entry in plan:
         if entry.get("kind") == "subtramo":
             tramo = str(entry.get("tramo") or "—")
-            sub_sum = sum(_sf(r.get("cantidad_total"), 0.0) for r in (entry.get("regs") or []))
+            sub_sum = sum(_memoria_cant_tot_excel(r) for r in (entry.get("regs") or []))
             filas += f"""<tr style="background:#dbeafe">
           <td colspan="3" style="border:1px solid #999;padding:4px;text-align:right;font-weight:bold">Total tramo {_h(tramo)}</td>
           <td style="border:1px solid #999;padding:4px;text-align:right;font-weight:bold">{_fn_cant_informe(sub_sum)}</td>
@@ -18464,11 +18471,11 @@ def _html_memoria_minima(contrato, sub, corte, item_info, registros, usuario_nom
         filas += f"""<tr>
           <td style="border:1px solid #999;padding:4px">{_h(r.get("numero_registro"))}</td>
           <td style="border:1px solid #999;padding:4px">{_h(_memoria_abscisas_txt(r))}</td>
-          <td style="border:1px solid #999;padding:4px">{_fn_cant_informe(r.get("cantidad_total"))}</td>
+          <td style="border:1px solid #999;padding:4px">{_fn_cant_informe(_memoria_cant_tot_excel(r))}</td>
           <td style="border:1px solid #999;padding:4px">{_h((r.get("observacion") or "")[:300])}</td>
           <td style="border:1px solid #999;padding:4px">&nbsp;</td>
         </tr>"""
-    total_cant = sum(_sf(r.get("cantidad_total"), 0.0) for r in (registros or []))
+    total_cant = sum(_memoria_cant_tot_excel(r) for r in (registros or []))
     return f"""<!DOCTYPE html><html><head><meta charset="UTF-8"/></head>
 <body style="font-family:Arial,sans-serif;font-size:9pt;color:#111">
   <p style="color:#b45309;font-size:8pt">Vista simplificada (hubo un problema al armar el formato completo): {_h(err_note[:400])}</p>
@@ -18816,7 +18823,8 @@ def _html_memoria_item_body(
     aprobo_marca: Optional[Tuple[str, str, str, str]] = None,
     sin_validacion_sub: bool = False,
 ):
-    total_cant = sum(_sf(r.get("cantidad_total"), 0.0) for r in registros)
+    # Misma CANT TOT que la fórmula Excel (no el cantidad_total persistido).
+    total_cant = sum(_memoria_cant_tot_excel(r) for r in registros)
 
     # La altura de la fila decide el corte. 26/30 se conservan en la llamada;
     # una cuota fija partía la hoja con el total y las firmas solos.
@@ -19076,7 +19084,7 @@ def _html_memoria_item_body(
             if isinstance(entry, dict) and entry.get("kind") == "subtramo":
                 tramo = str(entry.get("tramo") or "—")
                 regs_g = entry.get("regs") or []
-                sub_sum = sum(_sf(r.get("cantidad_total"), 0.0) for r in regs_g)
+                sub_sum = sum(_memoria_cant_tot_excel(r) for r in regs_g)
                 body += f"""<tr class="subtramo">
                 <td class="data-td mem002-subtramo" colspan="7" style="text-align:right;font-weight:bold">Total tramo {_h(tramo)}</td>
                 <td class="data-td mem002-subtramo" style="text-align:right;font-weight:bold">{_fn_cant_informe(sub_sum)}</td>
@@ -19105,6 +19113,7 @@ def _html_memoria_item_body(
             else:
                 c2 = _fn_dim_informe(r.get("ancho"))
                 c3 = _fn_dim_informe(r.get("espesor"))
+            cant_tot = _memoria_cant_tot_excel(r)
             body += f"""<tr class="{cls}">
                 <td class="data-td" style="text-align:center">{_h(r.get('numero_registro',''))}</td>
                 <td class="data-td" style="text-align:center">{_h(_memoria_abscisas_txt(r))}</td>
@@ -19113,7 +19122,7 @@ def _html_memoria_item_body(
                 <td class="data-td" style="text-align:right">{c2}</td>
                 <td class="data-td" style="text-align:right">{c3}</td>
                 <td class="data-td" style="text-align:right">{_fn_dim_informe(r.get('cantidad'))}</td>
-                <td class="data-td" style="text-align:right;font-weight:bold">{_fn_cant_informe(r.get('cantidad_total'))}</td>
+                <td class="data-td" style="text-align:right;font-weight:bold">{_fn_cant_informe(cant_tot)}</td>
                 <td class="data-td mem002-enlace">{enlace_cell}</td>
                 <td class="data-td mem002-obs">{_h((obs or '')[:500])}</td>
             </tr>"""
