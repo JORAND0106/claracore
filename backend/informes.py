@@ -14116,17 +14116,17 @@ def _fn_dim_informe(n, unidad=None):
 
 
 def _memoria_cant_tot_excel(r: Optional[dict]) -> float:
-    """CANT TOT de fila = valor guardado o producto de dims redondeadas."""
-    from sicoe_cantidad_redondeo import cantidad_fila_para_total
+    """CANT TOT de fila para memoria PDF/Excel (producto dims redondeadas)."""
+    from sicoe_cantidad_redondeo import cantidad_para_informe_memoria
 
-    return float(cantidad_fila_para_total(r or {}))
+    return float(cantidad_para_informe_memoria(r or {}))
 
 
 def _memoria_total_cantidad_registros(regs: Optional[List[dict]]) -> float:
-    """Total tramo/ítem: suma directa de cantidades de fila (valores guardados)."""
-    from sicoe_cantidad_redondeo import totalizar_cantidad_registros
+    """Total tramo/ítem: suma directa de las CANT TOT usadas en el informe."""
+    from sicoe_cantidad_redondeo import totalizar_cantidad_informe_memoria
 
-    return float(totalizar_cantidad_registros(regs or []))
+    return float(totalizar_cantidad_informe_memoria(regs or []))
 
 
 def _excel_formula_total_cantidad_filas(rows_meta: List[Any]) -> Any:
@@ -14822,14 +14822,23 @@ def _excel_dim_redondeada(v: Any, unidad: Any = None) -> Optional[float]:
     return redondear_dimension(v, unidad)
 
 
-def _excel_formula_cantidad_total(row: int, *, es_varilla: bool = False, ndigits: int = 2) -> str:
+def _excel_formula_cantidad_total(
+    row: int,
+    *,
+    es_varilla: bool = False,
+    ndigits: int = 2,
+    negativo: bool = False,
+) -> str:
     """
-    CANT TOT (cols D–G) — preferir valor literal en exports.
-    Fórmula de respaldo: ROUND(producto dims, ndigits).
+    CANT TOT (cols D–G) = ROUND(producto de dims en celdas, ndigits).
+    Las celdas D–G ya llevan el valor redondeado (lo que se ve = lo que multiplica).
     """
     from sicoe_cantidad_redondeo import excel_formula_cantidad_total
 
-    return excel_formula_cantidad_total(row, es_varilla=es_varilla, ndigits=ndigits)
+    fml = excel_formula_cantidad_total(row, es_varilla=es_varilla, ndigits=ndigits)
+    if negativo and isinstance(fml, str) and fml.startswith("="):
+        return f"=-ABS({fml[1:]})"
+    return fml
 
 
 def _excel_formula_redondeo_cant_ref(cant_ref: str) -> str:
@@ -15698,7 +15707,7 @@ def _fill_memoria_excel_ws(
     unidad_item = str(item_info.get("unidad") or "").strip()
     fill_sub = PatternFill("solid", fgColor="DBEAFE")
     row = data_row
-    # (excel_row, es_varilla) — totales = SUM(H) de CANT TOT ya redondeada.
+    # (excel_row, es_varilla) — H = fórmula ROUND(producto); totales = SUM(H).
     data_h_meta: List[Tuple[int, bool]] = []
     reg_parity = 0
     from sicoe_cantidad_redondeo import (
@@ -15733,8 +15742,7 @@ def _fill_memoria_excel_ws(
             else:
                 col2_val = _excel_dim_redondeada(r.get("ancho"), uni_row)
                 col3_val = _excel_dim_redondeada(r.get("espesor"), uni_row)
-            # CANT TOT: valor ya redondeado (literal), no fórmula con decimales ocultos.
-            cant_tot_val = _memoria_cant_tot_excel(r)
+            # Dims = valores redondeados (lo que se ve). CANT TOT = fórmula del producto.
             vals = [
                 r.get("numero_registro"),
                 _memoria_abscisas_txt(r),
@@ -15743,11 +15751,29 @@ def _fill_memoria_excel_ws(
                 col2_val,
                 col3_val,
                 _excel_dim_redondeada(r.get("cantidad"), uni_row),
-                cant_tot_val,
+                None,  # H se escribe con fórmula abajo
                 None,  # Enlace
                 (obs or "")[:500],
             ]
+            nd_cant = int(_dec_cant_u(uni_row))
+            neg_desc = bool(r.get("descuento_tuberia_catalogo_id"))
             for col, v in enumerate(vals, start=1):
+                if col == 8:
+                    cell = ws.cell(
+                        row=row,
+                        column=col,
+                        value=_excel_formula_cantidad_total(
+                            row,
+                            es_varilla=bool(es_var),
+                            ndigits=nd_cant,
+                            negativo=neg_desc,
+                        ),
+                    )
+                    cell.border = bd
+                    cell.font = Font(size=8)
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+                    cell.number_format = _fmt_cant
+                    continue
                 if col == 9:
                     cell = ws.cell(row=row, column=col)
                     cell.border = bd
@@ -15757,16 +15783,12 @@ def _fill_memoria_excel_ws(
                 cell.border = bd
                 cell.font = Font(size=8)
                 if col in (4, 5, 6, 7):
-                    # Dimensiones / Ø texto / peso (valor ya redondeado)
+                    # Dimensiones / Ø texto / peso (valor ya redondeado = factor real)
                     cell.alignment = Alignment(horizontal="right", vertical="center")
                     if es_var and col == 6:
                         cell.number_format = "0.000"  # peso_kg_m
                     elif not (es_var and col == 5):
                         cell.number_format = _fmt_dim
-                elif col == 8:
-                    # Cant. Total: literal redondeado (misma cifra que suma el subtotal)
-                    cell.alignment = Alignment(horizontal="right", vertical="center")
-                    cell.number_format = _fmt_cant
                 elif col == 10:
                     cell.alignment = Alignment(wrap_text=True, vertical="center")
                 else:
