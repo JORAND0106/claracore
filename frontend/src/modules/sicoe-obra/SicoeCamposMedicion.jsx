@@ -54,6 +54,7 @@ export default function SicoeCamposMedicion({
   showPendienteBanner = true,
   registro = null,
   cantTotalOverride = null,
+  espesorBloqueado = false,
 }) {
   const esKg = sicoeUnidadEsKg(unidad)
   const pendiente = esKg && (esVarilla == null) && (
@@ -247,15 +248,25 @@ export default function SicoeCamposMedicion({
                     />
                   </div>
                   <div>
-                    <label style={labSt}>Espesor</label>
+                    <label style={labSt}>Espesor{espesorBloqueado ? ' (catálogo)' : ''}</label>
                     <input
                       type="number"
                       step="0.001"
                       inputMode="decimal"
                       value={espesor ?? ''}
-                      onChange={(e) => set({ espesor: e.target.value })}
+                      onChange={(e) => {
+                        if (espesorBloqueado) return
+                        set({ espesor: e.target.value })
+                      }}
+                      readOnly={!!espesorBloqueado}
+                      disabled={!!espesorBloqueado}
                       placeholder="m"
-                      style={inpSt}
+                      title={espesorBloqueado ? 'Área de descuento del catálogo (no editable)' : undefined}
+                      style={{
+                        ...inpSt,
+                        opacity: espesorBloqueado ? 0.85 : 1,
+                        fontFamily: espesorBloqueado ? 'ui-monospace, Consolas, monospace' : undefined,
+                      }}
                     />
                   </div>
                   <div>
