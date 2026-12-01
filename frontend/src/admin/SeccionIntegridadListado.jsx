@@ -32,6 +32,9 @@ export default function SeccionIntegridadListado({
   const [loadingRed, setLoadingRed] = useState(false)
   const [errorRed, setErrorRed] = useState(null)
   const [dataRed, setDataRed] = useState(null)
+  const [loadingCorr, setLoadingCorr] = useState(false)
+  const [errorCorr, setErrorCorr] = useState(null)
+  const [dataCorr, setDataCorr] = useState(null)
 
   useEffect(() => {
     if (!contratoId && contratos?.[0]?.id != null) {
@@ -74,6 +77,22 @@ export default function SeccionIntegridadListado({
     }
   }, [actaRpo, call, contratoId, todoContrato, token])
 
+  const apiJson = useCallback(async (method, path) => {
+    if (typeof call === 'function') {
+      return call(method, path)
+    }
+    const tok = token || localStorage.getItem('cc_token') || sessionStorage.getItem('cc_token')
+    const r = await fetch(`${API}${path}`, {
+      method,
+      headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+    })
+    if (!r.ok) {
+      const msg = await r.text().catch(() => '')
+      throw new Error(msg || `HTTP ${r.status}`)
+    }
+    return r.json()
+  }, [call, token])
+
   const cargarRedondeo = useCallback(async () => {
     if (!contratoId) {
       setErrorRed('Seleccione un contrato.')
@@ -83,28 +102,43 @@ export default function SeccionIntegridadListado({
     setErrorRed(null)
     try {
       const path = `/sicoe-obra/${encodeURIComponent(contratoId)}/integridad-redondeo`
-      let j = null
-      if (typeof call === 'function') {
-        j = await call('GET', path)
-      } else {
-        const tok = token || localStorage.getItem('cc_token') || sessionStorage.getItem('cc_token')
-        const r = await fetch(`${API}${path}`, {
-          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-        })
-        if (!r.ok) {
-          const msg = await r.text().catch(() => '')
-          throw new Error(msg || `HTTP ${r.status}`)
-        }
-        j = await r.json()
-      }
-      setDataRed(j)
+      setDataRed(await apiJson('GET', path))
     } catch (e) {
       setDataRed(null)
       setErrorRed(String(e?.message || e || 'Error al cargar'))
     } finally {
       setLoadingRed(false)
     }
-  }, [call, contratoId, token])
+  }, [apiJson, contratoId])
+
+  const corregirCantidad = useCallback(async (aplicar) => {
+    if (!contratoId) {
+      setErrorCorr('Seleccione un contrato.')
+      return
+    }
+    if (aplicar) {
+      const ok = window.confirm(
+        'Se recalcularán cantidad_total y costo_directo de este contrato (incluidos sellados). '
+          + 'Solo esos dos campos. Se crea respaldo en el servidor. ¿Continuar?',
+      )
+      if (!ok) return
+    }
+    setLoadingCorr(true)
+    setErrorCorr(null)
+    try {
+      const path = `/sicoe-obra/${encodeURIComponent(contratoId)}/corregir-cantidad-total-redondeo?dry_run=${aplicar ? 'false' : 'true'}`
+      setDataCorr(await apiJson('POST', path))
+      if (aplicar) {
+        // Tras aplicar, refrescar control de integridad.
+        await cargarRedondeo()
+      }
+    } catch (e) {
+      setDataCorr(null)
+      setErrorCorr(String(e?.message || e || 'Error al corregir'))
+    } finally {
+      setLoadingCorr(false)
+    }
+  }, [apiJson, cargarRedondeo, contratoId])
 
   const vista = useMemo(
     () => presentarRevisionListado(data?.inconsistencias || [], data?.valor_canonico),
@@ -304,22 +338,109 @@ export default function SeccionIntegridadListado({
           Verifica dimensiones, cantidad total, costo directo y áreas de descuento de tubería.
           Solo reporta; no modifica registros.
         </div>
-        <button
-          type="button"
-          onClick={() => void cargarRedondeo()}
-          disabled={loadingRed}
-          style={{
-            padding: '8px 14px',
-            borderRadius: 8,
-            border: `1px solid ${border}`,
-            background: '#1d4ed8',
-            color: '#fff',
-            fontWeight: 700,
-            cursor: loadingRed ? 'wait' : 'pointer',
-          }}
-        >
-          {loadingRed ? 'Verificando…' : 'Ejecutar control de redondeo'}
-        </button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <button
+            type="button"
+            onClick={() => void cargarRedondeo()}
+            disabled={loadingRed}
+            style={{
+              padding: '8px 14px',
+              borderRadius: 8,
+              border: `1px solid ${border}`,
+              background: '#1d4ed8',
+              color: '#fff',
+              fontWeight: 700,
+              cursor: loadingRed ? 'wait' : 'pointer',
+            }}
+          >
+            {loadingRed ? 'Verificando…' : 'Ejecutar control de redondeo'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void corregirCantidad(false)}
+            disabled={loadingCorr}
+            style={{
+              padding: '8px 14px',
+              borderRadius: 8,
+              border: `1px solid ${border}`,
+              background: '#0f766e',
+              color: '#fff',
+              fontWeight: 700,
+              cursor: loadingCorr ? 'wait' : 'pointer',
+            }}
+          >
+            {loadingCorr ? 'Calculando…' : 'Plan recálculo cant/costo'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void corregirCantidad(true)}
+            disabled={loadingCorr}
+            style={{
+              padding: '8px 14px',
+              borderRadius: 8,
+              border: `1px solid ${border}`,
+              background: '#b45309',
+              color: '#fff',
+              fontWeight: 700,
+              cursor: loadingCorr ? 'wait' : 'pointer',
+            }}
+          >
+            Aplicar recálculo (con respaldo)
+          </button>
+        </div>
+        {errorCorr && (
+          <div style={{ padding: 10, borderRadius: 8, background: '#fef2f2', color: '#991b1b', marginTop: 12 }}>
+            {errorCorr}
+          </div>
+        )}
+        {dataCorr && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: 12,
+              borderRadius: 8,
+              border: `1px solid ${border}`,
+              background: bgCard,
+            }}
+          >
+            <div style={{ fontWeight: 700 }}>
+              {dataCorr.aplicado ? 'Recálculo aplicado' : 'Plan de recálculo (dry-run)'}
+              {dataCorr.backup_path ? ` · respaldo: ${dataCorr.backup_path}` : ''}
+            </div>
+            <div style={{ color: muted, fontSize: 12, marginTop: 4 }}>
+              Corregidos: {dataCorr.corregidos ?? 0}
+              {dataCorr.aplicados != null ? ` · aplicados: ${dataCorr.aplicados}` : ''}
+              {' · '}sellados: {dataCorr.sellados_corregidos ?? 0}
+              {' · '}Δ cant: {dataCorr.delta_cantidad_total ?? 0}
+              {' · '}Δ costo: {formatCOP(dataCorr.delta_costo_directo_total ?? 0)}
+              {' · '}revisables (|Δ cantidad| > 0,5): {dataCorr.revisables_count ?? 0}
+            </div>
+            {Array.isArray(dataCorr.revisables) && dataCorr.revisables.length > 0 && (
+              <div style={{ overflowX: 'auto', marginTop: 10 }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 560, fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ background: '#7c2d12', color: '#fff' }}>
+                      <th style={{ textAlign: 'left', padding: 6 }}>Registro</th>
+                      <th style={{ textAlign: 'right', padding: 6 }}>Antes</th>
+                      <th style={{ textAlign: 'right', padding: 6 }}>Después</th>
+                      <th style={{ textAlign: 'right', padding: 6 }}>Δ cant</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dataCorr.revisables.slice(0, 100).map((r) => (
+                      <tr key={r.id} style={{ borderTop: `1px solid ${border}` }}>
+                        <td style={{ padding: 6 }}>{r.numero_registro ?? r.id}</td>
+                        <td style={{ padding: 6, textAlign: 'right' }}>{r.cantidad_total_antes}</td>
+                        <td style={{ padding: 6, textAlign: 'right' }}>{r.cantidad_total_despues}</td>
+                        <td style={{ padding: 6, textAlign: 'right' }}>{r.delta_cantidad}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
         {errorRed && (
           <div style={{ padding: 10, borderRadius: 8, background: '#fef2f2', color: '#991b1b', marginTop: 12 }}>
             {errorRed}

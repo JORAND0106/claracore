@@ -32263,6 +32263,19 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
         if data.get("numero_registro") is not None and int(data["numero_registro"]) != int(prev_row["numero_registro"]):
             raise HTTPException(status_code=400, detail="No puede modificarse el número de registro aprobado en el último nivel de validación.")
         data = {k: v for k, v in data.items() if k in _CAMPOS_N3_PERMITIDOS - {"reporte_id", "numero_registro"}}
+        # Derivados desalineados: se corrigen solos (cantidad_total / costo_directo),
+        # sin pedir autorización ni tocar dims/ítem/firmas/sello.
+        try:
+            from sicoe_corregir_cantidad_total import derivados_esperados, registro_necesita_correccion
+
+            if registro_necesita_correccion(prev_row):
+                cant_exp, costo_exp = derivados_esperados(prev_row)
+                if cant_exp is not None:
+                    data["cantidad_total"] = cant_exp
+                if costo_exp is not None:
+                    data["costo_directo"] = costo_exp
+        except Exception:
+            pass
         if not data:
             return prev_row
     else:
@@ -33105,73 +33118,70 @@ def integridad_redondeo_contrato(
     )
 
 
-@app.post("/sicoe-obra/{contrato_id}/corregir-cantidad-total-redondeo")
-def corregir_cantidad_total_redondeo(
-    contrato_id: int,
-    dry_run: bool = True,
-    current_user=Depends(get_current_user),
-):
-    """
-    Corrige cantidad_total (y costo_directo) de registros no sellados
-    según la regla única. Sellados no se tocan.
-    dry_run=true (default) solo informa el plan.
-    """
-    from sicoe_corregir_cantidad_total import plan_correccion_registros
-
-    if not _es_desarrollador(current_user):
-        raise HTTPException(status_code=403, detail="Solo desarrollador")
-    _require_contract_access(current_user, contrato_id)
-
+def _sicoe_fetch_registros_para_correccion_cant(
+    *,
+    contrato_id: Optional[int] = None,
+) -> List[dict]:
+    """Página todos los so_registros (opcionalmente de un contrato) para el plan de corrección."""
     cols = (
-        "id, contrato_id, longitud, ancho, espesor, cantidad, cantidad_total, "
-        "vlr_unitario, costo_directo, bloqueado, es_varilla, diametro_varilla, "
-        "peso_kg_m, " + SICOE_SELECT_NIVELES_ESTADO
+        "id, contrato_id, numero_registro, unidad, longitud, ancho, espesor, cantidad, "
+        "cantidad_total, vlr_unitario, costo_directo, bloqueado, es_varilla, "
+        "diametro_varilla, peso_kg_m, descuento_tuberia_catalogo_id, "
+        + SICOE_SELECT_NIVELES_ESTADO
     )
 
     def _fetch():
         out = []
         off = 0
         while True:
-            batch = (
-                supabase.table("so_registros")
-                .select(cols)
-                .eq("contrato_id", contrato_id)
-                .order("id")
-                .range(off, off + 999)
-                .execute()
-                .data
-                or []
-            )
+            q = supabase.table("so_registros").select(cols).order("id")
+            if contrato_id is not None:
+                q = q.eq("contrato_id", int(contrato_id))
+            batch = q.range(off, off + 999).execute().data or []
             out.extend(batch)
             if len(batch) < 1000:
                 break
             off += 1000
         return out
 
-    rows = supabase_execute(_fetch) or []
+    return supabase_execute(_fetch) or []
 
-    def _sellado(r: dict) -> bool:
-        if r.get("bloqueado") is True:
-            return True
-        return bool(_registro_nivel_max_aprobado(r, contrato_id))
 
-    plan = plan_correccion_registros(rows, es_sellado=_sellado)
-    if dry_run or plan["corregidos"] == 0:
+def _sicoe_aplicar_plan_correccion_cant(
+    plan: dict,
+    *,
+    contrato_id: Optional[int] = None,
+    meta: Optional[dict] = None,
+) -> dict:
+    """Escribe respaldo JSON y aplica solo cantidad_total / costo_directo."""
+    from sicoe_corregir_cantidad_total import (
+        escribir_respaldo_correccion,
+        payload_update_derivados,
+    )
+
+    if not plan.get("corregidos"):
         plan["aplicado"] = False
+        plan["aplicados"] = 0
+        plan["backup_path"] = None
         return plan
 
-    aplicados = 0
-    for d in plan["detalle"]:
-        upd = {"cantidad_total": d["cantidad_total_despues"]}
-        if d.get("costo_directo_despues") is not None:
-            upd["costo_directo"] = d["costo_directo_despues"]
+    backup_path = escribir_respaldo_correccion(plan, meta=meta or {})
+    plan["backup_path"] = str(backup_path)
 
-        def _upd(pid=d["id"], payload=upd):
+    aplicados = 0
+    for d in plan.get("detalle") or []:
+        upd = payload_update_derivados(d)
+        cid = int(d.get("contrato_id") or contrato_id or 0)
+        pid = d.get("id")
+        if not pid or not cid:
+            continue
+
+        def _upd(p=pid, c=cid, payload=upd):
             return (
                 supabase.table("so_registros")
                 .update(payload)
-                .eq("id", pid)
-                .eq("contrato_id", contrato_id)
+                .eq("id", p)
+                .eq("contrato_id", c)
                 .execute()
                 .data
             )
@@ -33181,7 +33191,95 @@ def corregir_cantidad_total_redondeo(
 
     plan["aplicado"] = True
     plan["aplicados"] = aplicados
+    # No devolver backup completo en la respuesta HTTP (puede ser enorme).
+    for d in plan.get("detalle") or []:
+        d.pop("backup", None)
     return plan
+
+
+@app.post("/sicoe-obra/{contrato_id}/corregir-cantidad-total-redondeo")
+def corregir_cantidad_total_redondeo(
+    contrato_id: int,
+    dry_run: bool = True,
+    current_user=Depends(get_current_user),
+):
+    """
+    Recalcula cantidad_total y costo_directo con la regla única (incluye sellados).
+    En sellados solo actualiza esos dos derivados. dry_run=true (default) solo informa.
+    Antes de aplicar escribe respaldo JSON en el servidor.
+    """
+    from sicoe_corregir_cantidad_total import plan_correccion_registros
+
+    if not _es_desarrollador(current_user):
+        raise HTTPException(status_code=403, detail="Solo desarrollador")
+    _require_contract_access(current_user, contrato_id)
+
+    rows = _sicoe_fetch_registros_para_correccion_cant(contrato_id=int(contrato_id))
+
+    def _sellado(r: dict) -> bool:
+        if r.get("bloqueado") is True:
+            return True
+        return bool(_registro_nivel_max_aprobado(r, int(r.get("contrato_id") or contrato_id)))
+
+    plan = plan_correccion_registros(rows, es_sellado=_sellado, incluir_sellados=True)
+    if dry_run or plan["corregidos"] == 0:
+        plan["aplicado"] = False
+        plan["aplicados"] = 0
+        for d in plan.get("detalle") or []:
+            d.pop("backup", None)
+        return plan
+
+    return _sicoe_aplicar_plan_correccion_cant(
+        plan,
+        contrato_id=int(contrato_id),
+        meta={
+            "contrato_id": int(contrato_id),
+            "usuario_id": _sicoe_uid_from_user(current_user),
+            "dry_run": False,
+        },
+    )
+
+
+@app.post("/sicoe-obra/corregir-cantidad-total-fuente-unica")
+def corregir_cantidad_total_fuente_unica_todos(
+    dry_run: bool = True,
+    current_user=Depends(get_current_user),
+):
+    """
+    Igual que corregir-cantidad-total-redondeo, pero para TODOS los contratos.
+    Solo Desarrollador. dry_run=true por defecto; al aplicar escribe respaldo.
+    """
+    from sicoe_corregir_cantidad_total import plan_correccion_registros
+
+    if not _es_desarrollador(current_user):
+        raise HTTPException(status_code=403, detail="Solo desarrollador")
+
+    rows = _sicoe_fetch_registros_para_correccion_cant(contrato_id=None)
+
+    def _sellado(r: dict) -> bool:
+        if r.get("bloqueado") is True:
+            return True
+        cid = int(r.get("contrato_id") or 0)
+        if not cid:
+            return False
+        return bool(_registro_nivel_max_aprobado(r, cid))
+
+    plan = plan_correccion_registros(rows, es_sellado=_sellado, incluir_sellados=True)
+    if dry_run or plan["corregidos"] == 0:
+        plan["aplicado"] = False
+        plan["aplicados"] = 0
+        for d in plan.get("detalle") or []:
+            d.pop("backup", None)
+        return plan
+
+    return _sicoe_aplicar_plan_correccion_cant(
+        plan,
+        meta={
+            "alcance": "todos_contratos",
+            "usuario_id": _sicoe_uid_from_user(current_user),
+            "dry_run": False,
+        },
+    )
 
 
 class PuntoTopo(BaseModel):

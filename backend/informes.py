@@ -19162,7 +19162,7 @@ def _html_memoria_item_body(
     aprobo_marca: Optional[Tuple[str, str, str, str]] = None,
     sin_validacion_sub: bool = False,
 ):
-    # Filas: CANT TOT redondeada por fila (Excel). Total ítem: suma exacta + ROUND final.
+    # Filas: CANT TOT = valor guardado. Total ítem = suma directa (sin redondeo intermedio).
     total_cant = _memoria_total_cantidad_registros(registros)
 
     # La altura de la fila decide el corte. 26/30 se conservan en la llamada;
