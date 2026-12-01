@@ -3124,6 +3124,9 @@ app.include_router(almacen_router)
 from catalogo_insumos_routes import router as catalogo_insumos_router
 app.include_router(catalogo_insumos_router)
 
+from contrato_areas_descuento_tuberia_routes import router as areas_descuento_tuberia_router
+app.include_router(areas_descuento_tuberia_router)
+
 from seguimiento_routes import router as seguimiento_router
 app.include_router(seguimiento_router)
 
@@ -29936,6 +29939,8 @@ class RegistroCreate(BaseModel):
     inspector_id: Optional[int] = None
     creado_por_reg: Optional[int] = None
     modificado_por_reg: Optional[int] = None
+    descuento_tuberia_catalogo_id: Optional[int] = None
+    descuento_tuberia_explicacion: Optional[str] = None
 
 class RegistroLineaNuevoReporte(BaseModel):
     """Líneas del modal Nuevo reporte: sin reporte_id ni número (los asigna el servidor)."""
@@ -32368,6 +32373,15 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
         )
     elif "cantidad_total" in data and data["cantidad_total"] is not None:
         data["cantidad_total"] = _sicoe_redondear_cantidad_total(data["cantidad_total"])
+    # Descuento tubería (catálogo): cantidad siempre negativa; área = espesor del catálogo.
+    _cat_desc = data.get("descuento_tuberia_catalogo_id")
+    if _cat_desc is None:
+        _cat_desc = prev_row.get("descuento_tuberia_catalogo_id")
+    if _cat_desc and data.get("cantidad_total") is not None:
+        try:
+            data["cantidad_total"] = -abs(float(data["cantidad_total"]))
+        except (TypeError, ValueError):
+            pass
     vlr_merged = (
         float(data["vlr_unitario"])
         if data.get("vlr_unitario") is not None
@@ -32948,6 +32962,11 @@ def crear_registro(contrato_id: int, body: RegistroCreate, current_user=Depends(
         )
     elif data.get("cantidad_total") is not None:
         data["cantidad_total"] = _sicoe_redondear_cantidad_total(data["cantidad_total"])
+    if data.get("descuento_tuberia_catalogo_id") and data.get("cantidad_total") is not None:
+        try:
+            data["cantidad_total"] = -abs(float(data["cantidad_total"]))
+        except (TypeError, ValueError):
+            pass
     if data.get("cantidad_total") is not None and data.get("vlr_unitario"):
         try:
             data["costo_directo"] = round(
@@ -36091,6 +36110,8 @@ class AsignarItemBody(BaseModel):
     diametro_varilla: Optional[str] = None
     peso_kg_m: Optional[float] = None
     observacion: Optional[str] = None
+    descuento_tuberia_catalogo_id: Optional[int] = None
+    descuento_tuberia_explicacion: Optional[str] = None
     civ: Optional[str] = None
     tramo: Optional[str] = None
     infraestructura: Optional[str] = None
@@ -36431,6 +36452,7 @@ def asignar_item_registro(contrato_id: int, registro_id: int, body: AsignarItemB
         _pre_dim_keys = (
             "longitud", "ancho", "espesor", "cantidad", "cantidad_total", "observacion",
             "es_varilla", "diametro_varilla", "peso_kg_m",
+            "descuento_tuberia_catalogo_id", "descuento_tuberia_explicacion",
         )
         _pre_loc_keys = (
             "civ", "tramo", "infraestructura", "calzada", "ubicacion", "coord_lat", "coord_lng",
@@ -36486,11 +36508,24 @@ def asignar_item_registro(contrato_id: int, registro_id: int, body: AsignarItemB
                 )
             elif "cantidad_total" in pre_patch and pre_patch["cantidad_total"] is not None:
                 pre_patch["cantidad_total"] = _sicoe_redondear_cantidad_total(pre_patch["cantidad_total"])
+            _cat_asig = pre_patch.get("descuento_tuberia_catalogo_id")
+            if _cat_asig is None:
+                _cat_asig = registro.get("descuento_tuberia_catalogo_id")
+            if _cat_asig and pre_patch.get("cantidad_total") is not None:
+                try:
+                    pre_patch["cantidad_total"] = -abs(float(pre_patch["cantidad_total"]))
+                except (TypeError, ValueError):
+                    pass
             registro = {**registro, **pre_patch}
 
         cant_total = float(pre_patch.get("cantidad_total", registro.get("cantidad_total")) or 0)
         vlr_unit   = float(item.get("precio_unitario") or 0)
         cant_total = _sicoe_redondear_cantidad_total(cant_total)
+        if (
+            pre_patch.get("descuento_tuberia_catalogo_id")
+            or registro.get("descuento_tuberia_catalogo_id")
+        ):
+            cant_total = -abs(float(cant_total))
         costo_dir  = round(cant_total * vlr_unit, 0)
         reporte_id = registro["reporte_id"]
 

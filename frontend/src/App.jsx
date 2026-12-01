@@ -260,6 +260,13 @@ import {
 } from './modules/sicoe-obra/sicoeActaRevalidacion'
 import { formatearCantidadTotal, formatearDimension, redondearDimension } from './modules/sicoe-obra/sicoeCantidadRedondeo.js'
 import SicoeCamposMedicion from './modules/sicoe-obra/SicoeCamposMedicion.jsx'
+import SicoeAreasDescuentoTuberiaPanel from './modules/sicoe-obra/SicoeAreasDescuentoTuberiaPanel.jsx'
+import SicoeDescuentoTuberiaPicker from './modules/sicoe-obra/SicoeDescuentoTuberiaPicker.jsx'
+import {
+  componerObservacionDescuento,
+  esUsuarioAdminCatalogoTuberia,
+  separarObservacionDescuento,
+} from './modules/sicoe-obra/sicoeAreasDescuentoTuberia.js'
 import SicoeAuditoriaTraslaposModal from './modules/sicoe-obra/SicoeAuditoriaTraslaposModal.jsx'
 import {
   candidatoAuditoriaDesdeHoja,
@@ -3102,6 +3109,12 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
   const previewObjectUrlRef = useRef(null)
   const [fotoMensaje, setFotoMensaje] = useState(null)
   const [observacion,    setObservacion]    = useState(registro.observacion || '')
+  const [descuentoTuberiaCatalogoId, setDescuentoTuberiaCatalogoId] = useState(
+    registro.descuento_tuberia_catalogo_id ?? null,
+  )
+  const [descuentoTuberiaExplicacion, setDescuentoTuberiaExplicacion] = useState(
+    registro.descuento_tuberia_explicacion || '',
+  )
   const [subcontratistaSel, setSubcontratistaSel] = useState(registro.subcontratista_id || reporte.subcontratista_id || '')
   const [listaSubs,      setListaSubs]      = useState([])
   const [editandoSub,    setEditandoSub]    = useState(false)
@@ -4055,11 +4068,14 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
       ? Number(registro.peso_kg_m)
       : sicoePesoKgMPorDiametro(diametroVarilla))
     : null
-  const cantTotal = calcCantTotal(longitud, ancho, espesor, cantidad, {
+  const cantTotalRaw = calcCantTotal(longitud, ancho, espesor, cantidad, {
     es_varilla: esVarilla === true,
     diametro_varilla: diametroVarilla,
     peso_kg_m: pesoVarillaCalc,
   })
+  const cantTotal = descuentoTuberiaCatalogoId && cantTotalRaw != null
+    ? -Math.abs(Number(cantTotalRaw))
+    : cantTotalRaw
   const vlrUnitario = itemSel?.precio_unitario ?? registro.vlr_unitario ?? 0
   const costoDirecto = Math.round(cantTotal * vlrUnitario)
 
@@ -4296,15 +4312,29 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
               ancho: esVarilla === true ? null : anchoN,
               espesor: esVarilla === true ? null : espeN,
               cantidad: cantN,
-              cantidad_total: cantTotal,
+              cantidad_total: descuentoTuberiaCatalogoId && cantTotal != null
+                ? -Math.abs(Number(cantTotal))
+                : cantTotal,
               es_varilla: sicoeUnidadEsKg(uni) ? esVarilla : null,
               diametro_varilla: esVarilla === true ? diamN : null,
               peso_kg_m: esVarilla === true ? pesoN : null,
               ...(sicoeUnidadEsKg(uni) && !itemSel?.unidad ? { unidad: 'kg' } : {}),
+              ...(descuentoTuberiaCatalogoId
+                ? {
+                    descuento_tuberia_catalogo_id: descuentoTuberiaCatalogoId,
+                    descuento_tuberia_explicacion: descuentoTuberiaExplicacion || null,
+                  }
+                : {}),
             }
+        const obsGuardar = descuentoTuberiaCatalogoId
+          ? componerObservacionDescuento(
+            descuentoTuberiaExplicacion,
+            separarObservacionDescuento(observacion).nota,
+          )
+          : (observacion || null)
         const patchOptimista = {
           ...medPatch,
-          observacion: observacion || null,
+          observacion: obsGuardar || null,
           ...locApi,
         }
 
@@ -4326,7 +4356,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
                 item_listado_id: idItem,
                 competencia: competencia || null,
                 ...medPatch,
-                observacion: observacion || null,
+                observacion: obsGuardar || null,
                 ...locApi,
               }
           const asigRes = await sicoeFetchWithRetry(
@@ -4372,7 +4402,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
               ...(editableCamposFinancieros && (itemSel?.item_numero || registro.item_numero) && vlrUnitario != null && !Number.isNaN(Number(vlrUnitario))
                 ? { costo_directo: Math.round(cantTotal * Number(vlrUnitario)) }
                 : {}),
-              observacion:     observacion || null,
+              observacion:     obsGuardar || null,
               ...locApi,
             }),
           })
@@ -5730,6 +5760,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
           cantidad={cantidad}
           diametroVarilla={diametroVarilla}
           cantTotalOverride={cantTotal}
+          espesorBloqueado={!!descuentoTuberiaCatalogoId}
           compact={!!excel}
           registro={registro}
           onChange={(patch) => {
@@ -5739,12 +5770,32 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
             }
             if ('longitud' in patch) setLongitud(patch.longitud ?? '')
             if ('ancho' in patch) setAncho(patch.ancho ?? '')
-            if ('espesor' in patch) setEspesor(patch.espesor ?? '')
+            // Área de descuento de tubería: no editable a mano si viene del catálogo
+            if ('espesor' in patch && !descuentoTuberiaCatalogoId) setEspesor(patch.espesor ?? '')
             if ('cantidad' in patch) setCantidad(patch.cantidad ?? '')
             if ('diametro_varilla' in patch) setDiametroVarilla(patch.diametro_varilla ?? '')
             if ('es_varilla' in patch) setEsVarilla(patch.es_varilla)
           }}
         />
+        {!esRegistroCuadro && !sicoeUnidadEsKg(unidadMedicion) && (
+          <SicoeDescuentoTuberiaPicker
+            t={t}
+            contratoId={contrato_id}
+            apiFetch={(path, opts = {}) => fetch(`${API_URL}${path}`, { ...opts, headers: { ...(hdrs || {}), ...(opts.headers || {}) } })}
+            editable={!!editableCamposDimensionales}
+            longitud={longitud}
+            catalogoId={descuentoTuberiaCatalogoId}
+            explicacionLocked={descuentoTuberiaExplicacion}
+            observacion={observacion}
+            onApply={(payload) => {
+              if (payload.espesor != null) setEspesor(payload.espesor)
+              if ('ancho' in payload) setAncho(payload.ancho ?? '')
+              if (payload.observacion != null) setObservacion(payload.observacion)
+              setDescuentoTuberiaCatalogoId(payload.descuento_tuberia_catalogo_id ?? null)
+              setDescuentoTuberiaExplicacion(payload.descuento_tuberia_explicacion || '')
+            }}
+          />
+        )}
         {nivelInfo.verValoresEconomicos && (
           <div style={{ display:'grid', gridTemplateColumns: excel ? 'repeat(auto-fit, minmax(88px, 1fr))' : 'repeat(auto-fill, minmax(130px,1fr))', gap: excel ? 4 : 10, marginTop: excel ? 4 : 10 }}>
             <CampoRO label="Vlr. Unitario" labelShort="Vlr. Un." valor={vlrUnitario ? fmtD(vlrUnitario) : null} />
@@ -5754,8 +5805,22 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
         <div style={{ marginTop: excel ? 4 : 10 }}>
           {editableObservacion && !esRegistroCuadro ? (
             <div>
+              {descuentoTuberiaCatalogoId && descuentoTuberiaExplicacion ? (
+                <div style={{
+                  marginBottom: 8,
+                  padding: 8,
+                  borderRadius: 8,
+                  border: `1px solid ${t.border}`,
+                  background: t.bg,
+                  fontSize: 12,
+                  color: t.text,
+                }}>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>Explicación (automática)</div>
+                  {descuentoTuberiaExplicacion}
+                </div>
+              ) : null}
               <div style={labSt}>
-                Observación
+                {descuentoTuberiaCatalogoId ? 'Nota adicional' : 'Observación'}
                 {regSelladoMax && puedeEditar ? (
                   <span style={{ marginLeft: 6, fontWeight: 500, color: t.textMuted, fontSize: 'var(--cc-caption)' }}>
                     (editable en sellado)
@@ -5763,8 +5828,19 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
                 ) : null}
               </div>
               <textarea
-                value={observacion}
-                onChange={e => setObservacion(e.target.value)}
+                value={descuentoTuberiaCatalogoId
+                  ? separarObservacionDescuento(observacion).nota
+                  : observacion}
+                onChange={(e) => {
+                  if (descuentoTuberiaCatalogoId) {
+                    setObservacion(componerObservacionDescuento(
+                      descuentoTuberiaExplicacion,
+                      e.target.value,
+                    ))
+                  } else {
+                    setObservacion(e.target.value)
+                  }
+                }}
                 rows={1}
                 onInput={(e) => {
                   const el = e.currentTarget
@@ -10789,6 +10865,7 @@ function ModuloSicoeObra({
   const [hayMas, setHayMas] = useState(false)
   const [offsetActual, setOffsetActual] = useState(0)
   const [modalMoverActasDev, setModalMoverActasDev] = useState(false)
+  const [modalAreasDescuentoTuberia, setModalAreasDescuentoTuberia] = useState(false)
   const [filtros, setFiltros] = useState({
     numero_reporte: '', numero_registro: '',
     semana: '', acta_rpo: '',
@@ -14263,6 +14340,28 @@ function ModuloSicoeObra({
               <span aria-hidden="true" style={{ fontSize: 18, letterSpacing: -2 }}>⇄</span>
             </button>
           )}
+          {esUsuarioAdminCatalogoTuberia(usuario) && (
+            <button
+              type="button"
+              className="cc-sicoe-touch-btn"
+              onClick={() => setModalAreasDescuentoTuberia(true)}
+              title="Catálogo de áreas de descuento de tubería (Desarrollador / Contratista gerencial)"
+              aria-label="Catálogo áreas descuento tubería"
+              style={{
+                background: 'transparent',
+                color: t.text,
+                border: `1px solid ${t.border}`,
+                borderRadius: '8px',
+                padding: '10px 12px',
+                minHeight: sicoeCompact ? 44 : 40,
+                fontWeight: 700,
+                fontSize: 'var(--cc-sm)',
+                cursor: 'pointer',
+              }}
+            >
+              Ø tubo
+            </button>
+          )}
           {puedeCrear && sicoeModuloVista === 'reportes' && (
             <button
               type="button"
@@ -14284,6 +14383,22 @@ function ModuloSicoeObra({
         </div>
       </div>
 
+      {modalAreasDescuentoTuberia && esUsuarioAdminCatalogoTuberia(usuario) && (
+        <SicoeAreasDescuentoTuberiaPanel
+          t={t}
+          contratoId={contrato_id}
+          usuario={usuario}
+          apiFetch={(path, opts = {}) => fetch(`${API}${path.startsWith('/') ? path : `/${path}`}`, {
+            ...opts,
+            headers: {
+              Authorization: `Bearer ${localStorage.getItem('token') || ''}`,
+              ...(opts.headers || {}),
+            },
+          })}
+          open={modalAreasDescuentoTuberia}
+          onClose={() => setModalAreasDescuentoTuberia(false)}
+        />
+      )}
       {modalMoverActasDev && esUsuarioDesarrollador(usuario) && (
         <SicoeMoverRegistrosActasModal
           t={t}

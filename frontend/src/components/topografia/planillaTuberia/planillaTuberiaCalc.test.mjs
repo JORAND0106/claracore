@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   areaTuberiaM2,
+  aplicarCatalogoAreasASeccion,
   calcularPlanillaLocal,
   calcularSeccion,
   floorArea2dec,
@@ -28,6 +29,26 @@ describe('planillaTuberiaCalc — preview reactivo', () => {
     assert.equal(floorArea2dec(0.58), 0.58)
     assert.equal(floorAreaTuboFiltro2dec(0.008), 0.01)
     assert.equal(floorAreaTuboFiltro2dec(0.012), 0.01)
+  })
+
+  it('catálogo contractual sobrescribe A1/A2 por radio', () => {
+    const out = aplicarCatalogoAreasASeccion(
+      {
+        tipo: 'ALCANTARILLA',
+        radio_externo_m: 0.55,
+        area_1_m2: 0.40,
+        area_2_m2: 0.50,
+        area_tuberia_m2: 0.90,
+      },
+      [
+        { id: 1, radio_exterior_m: 0.55, tipo: 'medio', es_filtro: false, activo: true, area_redondeada: 0.47 },
+        { id: 2, radio_exterior_m: 0.55, tipo: 'completo', es_filtro: false, activo: true, area_redondeada: 0.95 },
+      ],
+    )
+    assert.equal(out.area_1_m2, 0.47)
+    assert.equal(out.area_tuberia_m2, 0.95)
+    assert.equal(out.area_2_m2, 0.48)
+    assert.equal(out.area_1_catalogo_id, 1)
   })
 
   it('sección ALC: Ø=0.9 esp=0.05 B=1.2 rel 1:3', () => {

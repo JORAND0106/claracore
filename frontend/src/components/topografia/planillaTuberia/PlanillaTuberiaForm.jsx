@@ -21,6 +21,7 @@ import PlanillaTuberiaItemCobro from './PlanillaTuberiaItemCobro'
 import PlanillaTuberiaTramoMapaModal from './PlanillaTuberiaTramoMapaModal'
 import { OverlayStackProvider } from '../../overlayStack'
 import TopoTrazabilidadButton, { ENTIDAD_PLANILLA_TUBERIA } from '../TopoTrazabilidadButton'
+import { API_BASE } from '../../../apiBase'
 import {
   calcularPlanillaLocal,
   cantidadDesdeDims,
@@ -169,6 +170,7 @@ export default function PlanillaTuberiaForm({
   const editablePerm = puede(permisos, 'editar') && !modoSoloLectura
 
   const [detalle, setDetalle] = useState(null)
+  const [catalogAreasDescuento, setCatalogAreasDescuento] = useState([])
   const [filas, setFilas] = useState(() => Array.from({ length: FILAS_INICIALES_CARTERA }, (_, i) => filaCampoVacia(i + 1)))
   const [params, setParams] = useState({
     tipo: 'ALCANTARILLA',
@@ -242,6 +244,28 @@ export default function PlanillaTuberiaForm({
     cargarLista().catch((e) => setErr(e.message))
     return undefined
   }, [cargarLista, modoSoloLectura])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!contratoId || !token) {
+      setCatalogAreasDescuento([])
+      return undefined
+    }
+    ;(async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE}/sicoe-obra/${contratoId}/areas-descuento-tuberia`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        )
+        if (!res.ok) return
+        const data = await res.json().catch(() => ({}))
+        if (!cancelled) setCatalogAreasDescuento(Array.isArray(data?.items) ? data.items : [])
+      } catch {
+        if (!cancelled) setCatalogAreasDescuento([])
+      }
+    })()
+    return () => { cancelled = true }
+  }, [contratoId, token])
 
   const aplicarDetalle = useCallback((det) => {
     setDetalle(det)
@@ -951,8 +975,9 @@ export default function PlanillaTuberiaForm({
       cantidades_manuales: cantManuales,
       cama_triturado_m: Number.isFinite(Number(cama)) ? Number(cama) : 0,
       traslapo_m: Number.isFinite(Number(traslapo)) ? Number(traslapo) : 0,
+      catalog_areas: catalogAreasDescuento,
     })
-  }, [filas, params, cantManuales, descManuales, planilla?.meta_cabecera, sellada, modoSoloLectura])
+  }, [filas, params, cantManuales, descManuales, planilla?.meta_cabecera, sellada, modoSoloLectura, catalogAreasDescuento])
 
   /** Sellada: snapshot del servidor. Abierta: preview local + dims de enlace. */
   const calculoVista = useMemo(() => {

@@ -652,6 +652,15 @@ def _calcular(
     if diam <= 0 or ancho <= 0:
         raise HTTPException(422, "Configure diámetro y ancho de excavación.")
     motor_eff = motor or MOTOR_VIGENTE
+    catalog_areas = None
+    try:
+        from contrato_areas_descuento_tuberia import listar_areas
+
+        cid = int(planilla.get("contrato_id") or 0)
+        if cid:
+            catalog_areas = listar_areas(supabase, cid, solo_activos=True)
+    except Exception:
+        catalog_areas = None
     kwargs = dict(
         tipo=planilla.get("tipo") or "ALCANTARILLA",
         diametro_m=diam,
@@ -663,10 +672,21 @@ def _calcular(
         cantidades_manuales=_cantidades_manuales_from_meta(planilla),
         cama_triturado_m=_cama_triturado_m(planilla),
         traslapo_m=_traslapo_m(planilla),
+        catalog_areas=catalog_areas,
     )
     if motor_eff == MOTOR_ALTURA_V1:
         from topografia_planilla_tuberia_motor_altura import calcular_planilla_completa_altura
-        calc = calcular_planilla_completa_altura(**kwargs)
+        # Motor altura aún no recibe catálogo; se aplica a seccion tras el calc base.
+        calc = calcular_planilla_completa_altura(
+            **{k: v for k, v in kwargs.items() if k != "catalog_areas"}
+        )
+        if catalog_areas and isinstance(calc.get("seccion"), dict):
+            try:
+                from contrato_areas_descuento_tuberia import aplicar_catalogo_a_seccion
+
+                calc["seccion"] = aplicar_catalogo_a_seccion(calc["seccion"], catalog_areas)
+            except Exception:
+                pass
     else:
         calc = calcular_planilla_completa(**kwargs)
     calc = stamp_motor_en_calculo(calc, motor_eff)
@@ -1443,11 +1463,19 @@ def actualizar_params(contrato_id: int, planilla_id: str, body: ParamsBody, curr
     meta_for_calc = patch.get("meta_cabecera", p.get("meta_cabecera"))
     _assert_traslapo_filtro(tipo_calc, meta_for_calc)
     if diam and ancho:
+        catalog_areas = None
+        try:
+            from contrato_areas_descuento_tuberia import listar_areas
+
+            catalog_areas = listar_areas(supabase, int(contrato_id), solo_activos=True)
+        except Exception:
+            catalog_areas = None
         calc = calcular_planilla_completa(
             tipo=tipo_calc, diametro_m=float(diam), espesor_m=float(esp or 0),
             ancho_excavacion_m=float(ancho), relacion_atraque=rel, filas_campo=[],
             cama_triturado_m=_cama_triturado_m({"meta_cabecera": meta_for_calc}),
             traslapo_m=_traslapo_m({"meta_cabecera": meta_for_calc}),
+            catalog_areas=catalog_areas,
         )
         sec = calc["seccion"]
         patch.update({
