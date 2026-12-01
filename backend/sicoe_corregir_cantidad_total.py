@@ -1,19 +1,24 @@
 """
-Corrección de cantidad_total en so_registros no sellados según la regla única.
+Recálculo de cantidad_total y costo_directo según la regla única de plataforma.
 
-Sellado = bloqueado True o nivel máximo del contrato en Aprobado.
-No modifica sellados. Recalcula Cant. Total desde dimensiones (o re-aplica
-redondeo al valor guardado) y costo_directo = round(cant × VU, 0).
+Incluye registros sellados: solo se actualizan esos dos valores derivados
+(dims, ítem, validaciones, firmas, bloqueo y fechas de modificación no se tocan).
+
+Antes de aplicar, el llamador debe persistir un respaldo JSON de las filas que cambian.
 """
 from __future__ import annotations
 
+import json
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from sicoe_cantidad_redondeo import (
-    cantidad_total_cumple_regla,
-    redondear_cantidad_total_dinamico,
-)
+from sicoe_cantidad_redondeo import redondear_cantidad_total_dinamico
 from sicoe_varilla import sicoe_calcular_cantidad_registro
+
+# Umbral de revisión manual: |Δ cantidad| > 0,5 no es solo redondeo.
+UMBRAL_REVISABLE_CANTIDAD = 0.5
 
 
 def _num(v: Any) -> Optional[float]:
@@ -36,7 +41,7 @@ def cantidad_esperada_registro(row: dict) -> Optional[float]:
     )
     unidad = row.get("unidad")
     if has_dims or row.get("es_varilla") is True:
-        return float(
+        cant = float(
             sicoe_calcular_cantidad_registro(
                 es_varilla=row.get("es_varilla"),
                 longitud=row.get("longitud"),
@@ -48,10 +53,19 @@ def cantidad_esperada_registro(row: dict) -> Optional[float]:
                 unidad=unidad,
             )
         )
-    cur = _num(row.get("cantidad_total"))
-    if cur is None:
-        return None
-    return float(redondear_cantidad_total_dinamico(cur, unidad))
+    else:
+        cur = _num(row.get("cantidad_total"))
+        if cur is None:
+            return None
+        cant = float(redondear_cantidad_total_dinamico(cur, unidad))
+
+    # Descuento tubería (catálogo): cantidad siempre negativa.
+    if row.get("descuento_tuberia_catalogo_id"):
+        try:
+            cant = -abs(float(cant))
+        except (TypeError, ValueError):
+            pass
+    return cant
 
 
 def costo_esperado(cant: float, vlr_unitario: Any) -> Optional[float]:
@@ -64,61 +78,219 @@ def costo_esperado(cant: float, vlr_unitario: Any) -> Optional[float]:
         return None
 
 
+def derivados_esperados(row: dict) -> Tuple[Optional[float], Optional[float]]:
+    """(cantidad_total esperada, costo_directo esperado)."""
+    cant = cantidad_esperada_registro(row)
+    if cant is None:
+        return None, None
+    return cant, costo_esperado(cant, row.get("vlr_unitario"))
+
+
+def registro_necesita_correccion(row: dict) -> bool:
+    """True si cantidad_total o costo_directo no coinciden con la regla."""
+    cant_exp, costo_exp = derivados_esperados(row)
+    if cant_exp is None:
+        return False
+    cur = _num(row.get("cantidad_total"))
+    if cur is None:
+        return False
+    if float(cur) != float(cant_exp):
+        return True
+    if costo_exp is None:
+        return False
+    cd = _num(row.get("costo_directo"))
+    if cd is None:
+        return True
+    return abs(float(cd) - float(costo_exp)) > 0.01
+
+
 def plan_correccion_registros(
     rows: List[dict],
     *,
-    es_sellado: Callable[[dict], bool],
+    es_sellado: Optional[Callable[[dict], bool]] = None,
+    incluir_sellados: bool = True,
 ) -> Dict[str, Any]:
     """
     Devuelve resumen + patches sin escribir en BD.
+
+    Por defecto incluye sellados (solo campos derivados). Si ``incluir_sellados``
+    es False, se omite el sellado como en la versión histórica.
     """
     corregidos: List[dict] = []
-    sellados_sin_cambio = 0
+    omitidos_sellados = 0
     delta_cant = 0.0
     delta_costo = 0.0
+    por_contrato: Dict[Any, dict] = defaultdict(
+        lambda: {
+            "corregidos": 0,
+            "sellados_corregidos": 0,
+            "delta_cantidad": 0.0,
+            "delta_costo": 0.0,
+            "revisables": 0,
+        }
+    )
 
     for row in rows or []:
-        if es_sellado(row):
-            sellados_sin_cambio += 1
+        sellado = bool(es_sellado(row)) if es_sellado else bool(row.get("bloqueado"))
+        if sellado and not incluir_sellados:
+            omitidos_sellados += 1
             continue
+
         cur = _num(row.get("cantidad_total"))
         if cur is None:
             continue
-        if cantidad_total_cumple_regla(cur):
-            # Aun así, si hay dims la Cant puede no coincidir con el producto
-            # bajo la nueva regla (p. ej. varilla 0.99→0.994). Recalcular.
-            pass
+
         nueva = cantidad_esperada_registro(row)
         if nueva is None:
             continue
-        if float(cur) == float(nueva):
-            continue
+
         vu = row.get("vlr_unitario")
         costo_old = _num(row.get("costo_directo"))
         costo_new = costo_esperado(nueva, vu)
+
+        cant_igual = float(cur) == float(nueva)
+        costo_igual = True
+        if costo_new is not None:
+            if costo_old is None:
+                costo_igual = False
+            else:
+                costo_igual = abs(float(costo_old) - float(costo_new)) <= 0.01
+
+        if cant_igual and costo_igual:
+            continue
+
+        delta_c = float(nueva) - float(cur)
+        delta_cd = None
+        if costo_new is not None and costo_old is not None:
+            delta_cd = float(costo_new) - float(costo_old)
+        elif costo_new is not None and costo_old is None:
+            delta_cd = float(costo_new)
+
         patch = {
             "id": row.get("id"),
             "contrato_id": row.get("contrato_id"),
+            "numero_registro": row.get("numero_registro"),
+            "sellado": sellado,
+            "unidad": row.get("unidad"),
+            "longitud": row.get("longitud"),
+            "ancho": row.get("ancho"),
+            "espesor": row.get("espesor"),
+            "cantidad": row.get("cantidad"),
+            "peso_kg_m": row.get("peso_kg_m"),
+            "vlr_unitario": vu,
             "cantidad_total_antes": cur,
             "cantidad_total_despues": nueva,
             "costo_directo_antes": costo_old,
             "costo_directo_despues": costo_new,
-            "delta_cantidad": float(nueva) - float(cur),
-            "delta_costo": (
-                (float(costo_new) - float(costo_old))
-                if costo_new is not None and costo_old is not None
-                else None
-            ),
+            "delta_cantidad": delta_c,
+            "delta_costo": delta_cd,
+            "revisable": abs(delta_c) > UMBRAL_REVISABLE_CANTIDAD,
+            # Snapshot mínimo para respaldo / restauración
+            "backup": {
+                "id": row.get("id"),
+                "contrato_id": row.get("contrato_id"),
+                "numero_registro": row.get("numero_registro"),
+                "cantidad_total": cur,
+                "costo_directo": costo_old,
+                "bloqueado": row.get("bloqueado"),
+                "unidad": row.get("unidad"),
+                "longitud": row.get("longitud"),
+                "ancho": row.get("ancho"),
+                "espesor": row.get("espesor"),
+                "cantidad": row.get("cantidad"),
+                "peso_kg_m": row.get("peso_kg_m"),
+                "vlr_unitario": vu,
+                "es_varilla": row.get("es_varilla"),
+                "descuento_tuberia_catalogo_id": row.get("descuento_tuberia_catalogo_id"),
+            },
         }
-        delta_cant += patch["delta_cantidad"]
-        if patch["delta_costo"] is not None:
-            delta_costo += patch["delta_costo"]
+        delta_cant += delta_c
+        if delta_cd is not None:
+            delta_costo += delta_cd
         corregidos.append(patch)
+
+        cid = row.get("contrato_id")
+        pc = por_contrato[cid]
+        pc["corregidos"] += 1
+        if sellado:
+            pc["sellados_corregidos"] += 1
+        pc["delta_cantidad"] += delta_c
+        if delta_cd is not None:
+            pc["delta_costo"] += delta_cd
+        if patch["revisable"]:
+            pc["revisables"] += 1
+
+    revisables = [p for p in corregidos if p["revisable"]]
+    por_contrato_out = []
+    for cid, pc in sorted(por_contrato.items(), key=lambda x: (x[0] is None, x[0])):
+        por_contrato_out.append(
+            {
+                "contrato_id": cid,
+                "corregidos": pc["corregidos"],
+                "sellados_corregidos": pc["sellados_corregidos"],
+                "delta_cantidad_total": round(pc["delta_cantidad"], 6),
+                "delta_costo_directo_total": round(pc["delta_costo"], 2),
+                "revisables": pc["revisables"],
+            }
+        )
 
     return {
         "corregidos": len(corregidos),
-        "sellados_sin_cambio": sellados_sin_cambio,
+        "sellados_corregidos": sum(1 for p in corregidos if p["sellado"]),
+        "omitidos_sellados": omitidos_sellados,
         "delta_cantidad_total": round(delta_cant, 6),
         "delta_costo_directo_total": round(delta_costo, 2),
+        "revisables_count": len(revisables),
+        "umbral_revisable": UMBRAL_REVISABLE_CANTIDAD,
+        "por_contrato": por_contrato_out,
+        "revisables": [
+            {
+                "id": p["id"],
+                "contrato_id": p["contrato_id"],
+                "numero_registro": p["numero_registro"],
+                "sellado": p["sellado"],
+                "cantidad_total_antes": p["cantidad_total_antes"],
+                "cantidad_total_despues": p["cantidad_total_despues"],
+                "delta_cantidad": p["delta_cantidad"],
+                "delta_costo": p["delta_costo"],
+            }
+            for p in revisables
+        ],
         "detalle": corregidos,
     }
+
+
+def escribir_respaldo_correccion(
+    plan: dict,
+    *,
+    destino: Optional[Path] = None,
+    meta: Optional[dict] = None,
+) -> Path:
+    """Escribe JSON de respaldo con los valores anteriores de las filas que cambian."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = destino or Path(f"/tmp/backup_sicoe_cant_total_fuente_unica_{stamp}.json")
+    payload = {
+        "created_at": stamp,
+        "tipo": "sicoe_cantidad_total_fuente_unica",
+        "meta": meta or {},
+        "resumen": {
+            "corregidos": plan.get("corregidos"),
+            "sellados_corregidos": plan.get("sellados_corregidos"),
+            "delta_cantidad_total": plan.get("delta_cantidad_total"),
+            "delta_costo_directo_total": plan.get("delta_costo_directo_total"),
+            "revisables_count": plan.get("revisables_count"),
+            "por_contrato": plan.get("por_contrato"),
+        },
+        "registros": [p.get("backup") for p in (plan.get("detalle") or []) if p.get("backup")],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def payload_update_derivados(patch: dict) -> dict:
+    """Solo los dos campos derivados — sin tocar dims ni auditoría de edición."""
+    upd: Dict[str, Any] = {"cantidad_total": patch["cantidad_total_despues"]}
+    if patch.get("costo_directo_despues") is not None:
+        upd["costo_directo"] = patch["costo_directo_despues"]
+    return upd
