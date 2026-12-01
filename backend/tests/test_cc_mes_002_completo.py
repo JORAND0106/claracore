@@ -225,11 +225,12 @@ def test_cc_mes_002_pdf_completo_bytes_single_pass_when_small():
 
 
 def test_cc_mes_002_disk_cache_put_get_and_reuse(tmp_path, monkeypatch):
-    """Tras vista previa, el sello debe reutilizar el PDF en disco (sin regenerar)."""
+    """Tras vista previa, el sello reutiliza el PDF solo si la huella de datos coincide."""
     inf = _import_informes_with_stubs()
     monkeypatch.setattr(inf, "_CCD_MES_002_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(inf, "_CCD_MES_002_CACHE_TTL_SEC", 1800)
 
+    fp = "abc123fingerprint0001"
     pdf = b"%PDF-1.4 cache-body"
     key = inf._cc_mes_002_cache_put(
         7,
@@ -240,21 +241,130 @@ def test_cc_mes_002_disk_cache_put_get_and_reuse(tmp_path, monkeypatch):
         contrato_numero="IDU-1",
         n_items=40,
         n_regs=900,
+        content_fp=fp,
+        generado_iso="2026-03-30T12:00:00-05:00",
+        generado_display="30/03/2026 12:00:00 -05",
     )
     assert key
-    hit = inf._cc_mes_002_cache_get(7, 55)
+    hit = inf._cc_mes_002_cache_get(7, 55, content_fp=fp)
     assert hit is not None
     data, meta = hit
     assert data == pdf
     assert meta["nrpo"] == "RPO-9"
     assert meta["n_items"] == 40
+    assert meta["content_fp"] == fp
 
-    with patch.object(inf, "_cc_mes_002_acta_completo_ctx") as mock_ctx:
+    # Sin fingerprint o con otra huella → no reutiliza (evita PDF obsoleto).
+    assert inf._cc_mes_002_cache_get(7, 55) is None
+    assert inf._cc_mes_002_cache_get(7, 55, content_fp="otra-huella") is None
+
+    with patch.object(inf, "_cc_mes_002_live_content_fingerprint", return_value=fp), patch.object(
+        inf, "_cc_mes_002_acta_completo_ctx"
+    ) as mock_ctx:
         out, info = inf._cc_mes_002_pdf_completo_bytes_cached(7, 55, {"sub": "1"})
     assert out == pdf
     assert info["from_cache"] is True
     assert info["fname"].endswith(".pdf")
+    assert info["generado_iso"]
     mock_ctx.assert_not_called()
+
+
+def test_cc_mes_002_cache_miss_when_content_fingerprint_changes(tmp_path, monkeypatch):
+    """Si cambian dims/registros, la huella cambia y se regenera el PDF."""
+    inf = _import_informes_with_stubs()
+    monkeypatch.setattr(inf, "_CCD_MES_002_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(inf, "_CCD_MES_002_CACHE_TTL_SEC", 1800)
+
+    regs_a = [
+        {
+            "id": 1,
+            "numero_registro": 1,
+            "item_numero": "1.01",
+            "longitud": 10,
+            "ancho": 2,
+            "espesor": 0.1,
+            "cantidad": 1,
+            "cantidad_total": 2,
+        }
+    ]
+    regs_b = [
+        {
+            "id": 1,
+            "numero_registro": 1,
+            "item_numero": "1.01",
+            "longitud": 12,
+            "ancho": 2,
+            "espesor": 0.1,
+            "cantidad": 1,
+            "cantidad_total": 2.4,
+        }
+    ]
+    fp_a = inf._cc_mes_002_fingerprint_from_regs(regs_a)
+    fp_b = inf._cc_mes_002_fingerprint_from_regs(regs_b)
+    assert fp_a != fp_b
+
+    old_pdf = b"%PDF-old"
+    inf._cc_mes_002_cache_put(7, 55, old_pdf, content_fp=fp_a, nrpo="9", fname="x.pdf")
+
+    new_pdf = b"%PDF-new-regenerated"
+    ctx = {
+        "nrpo": "9",
+        "contrato": {"numero": "C-1"},
+        "n_items": 1,
+        "n_regs": 1,
+        "html_joined": "<html>Documento institucional de control interno.</html>",
+        "item_htmls": [],
+        "by_item": {},
+        "firma_cfg": {},
+        "cons": "1",
+    }
+
+    with patch.object(inf, "_cc_mes_002_live_content_fingerprint", return_value=fp_b), patch.object(
+        inf, "_cc_mes_002_acta_completo_ctx", return_value=ctx
+    ), patch.object(inf, "_cc_mes_002_pdf_completo_bytes", return_value=new_pdf):
+        out, info = inf._cc_mes_002_pdf_completo_bytes_cached(7, 55, {"sub": "1"})
+
+    assert out == new_pdf
+    assert info["from_cache"] is False
+    assert info["content_fp"] == fp_b
+    assert "Generado:" in (info.get("generado_display") or "") or info.get("generado_iso")
+
+
+def test_cc_mes_002_force_refresh_ignores_valid_cache(tmp_path, monkeypatch):
+    inf = _import_informes_with_stubs()
+    monkeypatch.setattr(inf, "_CCD_MES_002_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(inf, "_CCD_MES_002_CACHE_TTL_SEC", 1800)
+
+    fp = "same-fp"
+    inf._cc_mes_002_cache_put(3, 8, b"%PDF-cached", content_fp=fp, nrpo="1", fname="a.pdf")
+    ctx = {
+        "nrpo": "1",
+        "contrato": {"numero": "N"},
+        "n_items": 1,
+        "n_regs": 1,
+        "html_joined": "<html>Documento institucional de control interno.</html>",
+        "item_htmls": ["<html>Documento institucional de control interno.</html>"],
+        "by_item": {},
+        "firma_cfg": {},
+        "cons": "1",
+    }
+    with patch.object(inf, "_cc_mes_002_live_content_fingerprint", return_value=fp), patch.object(
+        inf, "_cc_mes_002_acta_completo_ctx", return_value=ctx
+    ), patch.object(inf, "_cc_mes_002_pdf_completo_bytes", return_value=b"%PDF-forced") as mock_pdf:
+        out, info = inf._cc_mes_002_pdf_completo_bytes_cached(
+            3, 8, {"sub": "1"}, force_refresh=True
+        )
+    assert out == b"%PDF-forced"
+    assert info["from_cache"] is False
+    mock_pdf.assert_called_once()
+
+
+def test_stamp_html_informe_generado_inserts_datetime():
+    inf = _import_informes_with_stubs()
+    html = '<div class="doc-footer">Documento institucional de control interno. X</div>'
+    out = inf._stamp_html_informe_generado(html, generado_display="30/03/2026 19:40:00 -05")
+    assert "Generado: 30/03/2026 19:40:00 -05" in out
+    assert "Documento institucional de control interno." in out
 
 
 def test_safe_filename_pdf_preserves_extension_when_truncated():

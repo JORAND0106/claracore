@@ -2311,7 +2311,8 @@ export default function ModuloInformes({
     }
   }
 
-  async function abrirVistaPreviaMemoriaMensualCompleto() {
+  async function abrirVistaPreviaMemoriaMensualCompleto(optsRefresh) {
+    const forceRefresh = !!(optsRefresh && optsRefresh.refresh)
     const authToken = getAuthToken()
     if (!authToken) {
       setError('Sesion no autenticada.')
@@ -2339,7 +2340,10 @@ export default function ModuloInformes({
     }
     const cid = encodeURIComponent(contratoId)
     const aid = encodeURIComponent(actaConcId)
-    const pathPdf = withQsNivelAprobacionMes(`/informes/${cid}/pdf/cc-mes-002/acta/${aid}/completo`)
+    const pathPdf = withQsNivelAprobacionMes(
+      `/informes/${cid}/pdf/cc-mes-002/acta/${aid}/completo`,
+      forceRefresh ? { refresh: '1' } : undefined
+    )
     try {
       const r = await fetchConFallback(pathPdf, opts)
       if (!r || !r.ok) {
@@ -2362,6 +2366,7 @@ export default function ModuloInformes({
       const nombreArchivo = asegurarNombreArchivoPdf(
         nombreArchivoDesdeContentDisposition(r.headers.get('content-disposition')) || 'CC-MES-002-todos.pdf',
       )
+      const generadoAt = (r.headers.get('X-ClaraCore-Generated-At') || '').trim()
       setVistaPrevia({
         fase: 'ok',
         tipo: 'memoria-mes-todos-pdf',
@@ -2369,8 +2374,10 @@ export default function ModuloInformes({
         pdfBlob: blob,
         mimeTipo: 'application/pdf',
         nombreArchivo,
+        generadoAt,
         rutaSello: withQsNivelAprobacionMes(
-          `/informes/${cid}/pdf/cc-mes-002/acta/${aid}/completo/con-sello-firma`
+          `/informes/${cid}/pdf/cc-mes-002/acta/${aid}/completo/con-sello-firma`,
+          forceRefresh ? { refresh: '1' } : undefined
         ),
         nombreArchivoSello: asegurarNombreArchivoPdf(nombreArchivo.replace(/\.pdf$/i, '') + '_firmado.pdf'),
       })
@@ -6364,14 +6371,26 @@ export default function ModuloInformes({
                           <button
                             type="button"
                             style={btnCcdToolbar(vistaPrevia?.fase === 'cargando' && vistaPrevia?.tipo === 'memoria-mes-todos', 'vista')}
-                            onClick={abrirVistaPreviaMemoriaMensualCompleto}
+                            onClick={() => abrirVistaPreviaMemoriaMensualCompleto()}
                             disabled={vistaPrevia?.fase === 'cargando' && vistaPrevia?.tipo === 'memoria-mes-todos'}
-                            title="Vista previa: todas las memorias en un solo PDF"
+                            title="Vista previa: todas las memorias en un solo PDF (datos vigentes; regenera si hubo cambios)"
                             aria-label="Vista previa todas las memorias mensuales"
                           >
                             {vistaPrevia?.fase === 'cargando' && vistaPrevia?.tipo === 'memoria-mes-todos'
                               ? <span style={{ fontSize: ui.body + 'px' }} aria-hidden>⏳</span>
                               : <IconoVistaPrevia size={ui.iconSvg} />}
+                          </button>
+                          <button
+                            type="button"
+                            style={btnCcdToolbar(vistaPrevia?.fase === 'cargando' && vistaPrevia?.tipo === 'memoria-mes-todos', 'vista')}
+                            onClick={() => abrirVistaPreviaMemoriaMensualCompleto({ refresh: true })}
+                            disabled={vistaPrevia?.fase === 'cargando' && vistaPrevia?.tipo === 'memoria-mes-todos'}
+                            title="Forzar regeneración del PDF consolidado con datos vigentes (ignora caché)"
+                            aria-label="Regenerar PDF todas las memorias mensuales"
+                          >
+                            {vistaPrevia?.fase === 'cargando' && vistaPrevia?.tipo === 'memoria-mes-todos'
+                              ? <span style={{ fontSize: ui.body + 'px' }} aria-hidden>⏳</span>
+                              : <span style={{ fontSize: Math.max(11, ui.body) + 'px', fontWeight: 800 }} aria-hidden>↻</span>}
                           </button>
                           <button
                             type="button"
@@ -6387,7 +6406,7 @@ export default function ModuloInformes({
                               )
                             }
                             disabled={concPdfBusy}
-                            title="Descargar PDF con sello SHA. Si ya abrió la vista previa, reutiliza ese PDF (segundos). Si no, regenera todo el consolidado y en actas muy grandes puede tardar varios minutos."
+                            title="Descargar PDF con sello SHA. Reutiliza la vista previa solo si los datos no cambiaron; si no, regenera (puede tardar varios minutos)."
                             aria-label="Descargar PDF todas las memorias mensuales con sello"
                           >
                             {concPdfBusy
