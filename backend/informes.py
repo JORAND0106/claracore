@@ -14122,6 +14122,20 @@ def _memoria_cant_tot_excel(r: Optional[dict]) -> float:
     return float(cantidad_total_como_excel(r or {}))
 
 
+def _memoria_total_cantidad_registros(regs: Optional[List[dict]]) -> float:
+    """Total tramo/ítem: suma exacta de filas + ROUND Excel a 2 dp una sola vez."""
+    from sicoe_cantidad_redondeo import totalizar_cantidad_registros
+
+    return float(totalizar_cantidad_registros(regs or []))
+
+
+def _excel_formula_total_cantidad_filas(rows_meta: List[Any]) -> Any:
+    """Total Excel = ROUND(suma productos exactos, 2); no SUM de H redondeadas."""
+    from sicoe_cantidad_redondeo import excel_formula_total_cantidad_filas
+
+    return excel_formula_total_cantidad_filas(rows_meta, ndigits=2)
+
+
 def _fm_informe(n):
     """Valores CC-SUB/MES (PDF): Round0 con .00 — misma definición que Excel."""
     from informes_formatos_numericos import fmt_money_informe
@@ -15676,7 +15690,8 @@ def _fill_memoria_excel_ws(
     unidad_item = str(item_info.get("unidad") or "").strip()
     fill_sub = PatternFill("solid", fgColor="DBEAFE")
     row = data_row
-    data_h_rows: List[int] = []
+    # (excel_row, es_varilla) — totales usan producto exacto, no SUM(H).
+    data_h_meta: List[Tuple[int, bool]] = []
     reg_parity = 0
     for entry in plan:
         if entry.get("kind") == "reg":
@@ -15739,16 +15754,15 @@ def _fill_memoria_excel_ws(
             if reg_parity % 2 == 0:
                 for col in range(1, 11):
                     ws.cell(row=row, column=col).fill = PatternFill("solid", fgColor="F8FAFC")
-            data_h_rows.append(row)
+            data_h_meta.append((row, bool(es_var)))
             reg_parity += 1
             row += 1
             continue
 
-        # Subtotal por tramo
+        # Subtotal por tramo = ROUND(suma productos exactos del tramo, 2)
         tramo = str(entry.get("tramo") or "—")
         n_regs = len(entry.get("regs") or [])
-        # Filas de datos de este tramo: las n_regs anteriores en data_h_rows
-        tramo_rows = data_h_rows[-n_regs:] if n_regs else []
+        tramo_meta = data_h_meta[-n_regs:] if n_regs else []
         ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=7)
         lab = ws.cell(row=row, column=1, value=f"Total tramo {tramo}")
         lab.font = Font(bold=True, size=8)
@@ -15758,7 +15772,7 @@ def _fill_memoria_excel_ws(
         for cc in range(2, 8):
             ws.cell(row=row, column=cc).border = bd
             ws.cell(row=row, column=cc).fill = fill_sub
-        c_sub = ws.cell(row=row, column=8, value=_excel_sum_rows_formula("H", tramo_rows))
+        c_sub = ws.cell(row=row, column=8, value=_excel_formula_total_cantidad_filas(tramo_meta))
         c_sub.font = Font(bold=True, size=8)
         c_sub.alignment = Alignment(horizontal="right", vertical="center")
         c_sub.number_format = _EXCEL_NUM_FMT_CANT
@@ -15780,7 +15794,8 @@ def _fill_memoria_excel_ws(
         horizontal="right", vertical="center"
     )
     ws.cell(row=tot_r, column=1).font = Font(bold=True, size=9)
-    tot_formula = _excel_sum_rows_formula("H", data_h_rows)
+    # Total ítem = ROUND(suma exacta de todas las filas, 2); no suma de subtotales.
+    tot_formula = _excel_formula_total_cantidad_filas(data_h_meta)
     c_tot = ws.cell(row=tot_r, column=8, value=tot_formula)
     c_tot.font = Font(bold=True, size=9)
     c_tot.alignment = Alignment(horizontal="right")
@@ -18762,7 +18777,7 @@ def _html_memoria_minima(contrato, sub, corte, item_info, registros, usuario_nom
     for entry in plan:
         if entry.get("kind") == "subtramo":
             tramo = str(entry.get("tramo") or "—")
-            sub_sum = sum(_memoria_cant_tot_excel(r) for r in (entry.get("regs") or []))
+            sub_sum = _memoria_total_cantidad_registros(entry.get("regs") or [])
             filas += f"""<tr style="background:#dbeafe">
           <td colspan="3" style="border:1px solid #999;padding:4px;text-align:right;font-weight:bold">Total tramo {_h(tramo)}</td>
           <td style="border:1px solid #999;padding:4px;text-align:right;font-weight:bold">{_fn_cant_informe(sub_sum)}</td>
@@ -18777,7 +18792,7 @@ def _html_memoria_minima(contrato, sub, corte, item_info, registros, usuario_nom
           <td style="border:1px solid #999;padding:4px">{_h((r.get("observacion") or "")[:300])}</td>
           <td style="border:1px solid #999;padding:4px">&nbsp;</td>
         </tr>"""
-    total_cant = sum(_memoria_cant_tot_excel(r) for r in (registros or []))
+    total_cant = _memoria_total_cantidad_registros(registros)
     return f"""<!DOCTYPE html><html><head><meta charset="UTF-8"/></head>
 <body style="font-family:Arial,sans-serif;font-size:9pt;color:#111">
   <p style="color:#b45309;font-size:8pt">Vista simplificada (hubo un problema al armar el formato completo): {_h(err_note[:400])}</p>
@@ -19125,8 +19140,8 @@ def _html_memoria_item_body(
     aprobo_marca: Optional[Tuple[str, str, str, str]] = None,
     sin_validacion_sub: bool = False,
 ):
-    # Misma CANT TOT que la fórmula Excel (no el cantidad_total persistido).
-    total_cant = sum(_memoria_cant_tot_excel(r) for r in registros)
+    # Filas: CANT TOT redondeada por fila (Excel). Total ítem: suma exacta + ROUND final.
+    total_cant = _memoria_total_cantidad_registros(registros)
 
     # La altura de la fila decide el corte. 26/30 se conservan en la llamada;
     # una cuota fija partía la hoja con el total y las firmas solos.
@@ -19386,7 +19401,7 @@ def _html_memoria_item_body(
             if isinstance(entry, dict) and entry.get("kind") == "subtramo":
                 tramo = str(entry.get("tramo") or "—")
                 regs_g = entry.get("regs") or []
-                sub_sum = sum(_memoria_cant_tot_excel(r) for r in regs_g)
+                sub_sum = _memoria_total_cantidad_registros(regs_g)
                 body += f"""<tr class="subtramo">
                 <td class="data-td mem002-subtramo" colspan="7" style="text-align:right;font-weight:bold">Total tramo {_h(tramo)}</td>
                 <td class="data-td mem002-subtramo" style="text-align:right;font-weight:bold">{_fn_cant_informe(sub_sum)}</td>

@@ -9,8 +9,12 @@ Redondeo de cantidad_total (SICOE Obra) — regla única alineada a Excel ROUND.
 Aplica al resultado. Datos de entrada (p. ej. peso varilla a 3 dp) conservan
 sus propios decimales. costo_directo no se trata aquí (round 0 en el llamador).
 
-La fórmula Excel de memorias (``excel_formula_cantidad_total``) y el cálculo
-PDF (``cantidad_total_como_excel``) usan esta misma definición.
+Filas (CANT TOT visible): ``cantidad_total_como_excel`` /
+``excel_formula_cantidad_total`` (redondeo por fila).
+
+Totales (tramo / ítem / acta): ``totalizar_cantidad_registros`` /
+``excel_formula_total_cantidad_filas`` — suman el producto exacto y aplican
+ROUND a 2 dp **una sola vez** al final (no suman CANT TOT ya redondeadas).
 """
 from __future__ import annotations
 
@@ -129,20 +133,110 @@ def calcular_cantidad_varilla_con_redondeo(
     return redondear_cantidad_total_dinamico(lv * pv * cv)
 
 
+def _es_varilla_registro(registro: dict, es_varilla: Optional[bool] = None) -> bool:
+    if es_varilla is not None:
+        return bool(es_varilla)
+    try:
+        from sicoe_varilla import sicoe_es_varilla_registro
+
+        return bool(sicoe_es_varilla_registro(registro or {}))
+    except Exception:
+        return False
+
+
+def registro_tiene_dims_producto(registro: dict, *, es_varilla: Optional[bool] = None) -> bool:
+    """True si la fila tiene al menos un factor dimensional para armar el producto."""
+    r = registro or {}
+    if _es_varilla_registro(r, es_varilla):
+        return not (
+            _is_empty(r.get("longitud"))
+            and _is_empty(r.get("peso_kg_m"))
+            and _is_empty(r.get("cantidad"))
+        )
+    return not (
+        _is_empty(r.get("longitud"))
+        and _is_empty(r.get("ancho"))
+        and _is_empty(r.get("espesor"))
+        and _is_empty(r.get("cantidad"))
+    )
+
+
+def cantidad_producto_exacto(registro: dict, *, es_varilla: Optional[bool] = None) -> float:
+    """
+    Producto de dimensiones **sin** redondeo intermedio.
+
+    Usar solo para totalizar (tramo / ítem / acta). Las filas visibles siguen
+    mostrando ``cantidad_total_como_excel`` (redondeo por fila).
+    """
+    r = registro or {}
+    if _es_varilla_registro(r, es_varilla):
+        if (
+            _is_empty(r.get("longitud"))
+            and _is_empty(r.get("peso_kg_m"))
+            and _is_empty(r.get("cantidad"))
+        ):
+            return 0.0
+        lv = _to_factor(r.get("longitud"))
+        pv = _to_factor(r.get("peso_kg_m"))
+        cv = _to_factor(r.get("cantidad"))
+        if any(x != x for x in (lv, pv, cv)):
+            return 0.0
+        return float(lv * pv * cv)
+    if (
+        _is_empty(r.get("longitud"))
+        and _is_empty(r.get("ancho"))
+        and _is_empty(r.get("espesor"))
+        and _is_empty(r.get("cantidad"))
+    ):
+        return 0.0
+    lv = _to_factor(r.get("longitud"))
+    av = _to_factor(r.get("ancho"))
+    ev = _to_factor(r.get("espesor"))
+    cv = _to_factor(r.get("cantidad"))
+    if any(x != x for x in (lv, av, ev, cv)):
+        return 0.0
+    return float(lv * av * ev * cv)
+
+
+def cantidad_fila_para_total(registro: dict, *, es_varilla: Optional[bool] = None) -> float:
+    """Cantidad exacta de una fila para sumar totales (dims si hay; si no, BD)."""
+    r = registro or {}
+    if registro_tiene_dims_producto(r, es_varilla=es_varilla):
+        return cantidad_producto_exacto(r, es_varilla=es_varilla)
+    try:
+        v = r.get("cantidad_total")
+        if v is None or v == "":
+            v = r.get("cant_total")
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def totalizar_cantidad_registros(
+    registros: Any,
+    *,
+    ndigits: int = 2,
+) -> float:
+    """
+    Suma productos exactos de las filas y redondea **una sola vez** al final.
+
+    No suma subtotales ya redondeados. Regla única memoria / acta / PDF / Excel.
+    """
+    total = 0.0
+    for r in registros or []:
+        if not isinstance(r, dict):
+            continue
+        total += cantidad_fila_para_total(r)
+    return float(excel_round(total, ndigits))
+
+
 def cantidad_total_como_excel(registro: dict, *, es_varilla: Optional[bool] = None) -> float:
     """
     Cantidad total de un registro de memoria = evaluación de la fórmula Excel
     sobre las mismas dimensiones que se escriben en las celdas (valores crudos).
     """
     r = registro or {}
-    if es_varilla is None:
-        try:
-            from sicoe_varilla import sicoe_es_varilla_registro
-
-            es_varilla = bool(sicoe_es_varilla_registro(r))
-        except Exception:
-            es_varilla = False
-    if es_varilla:
+    if _es_varilla_registro(r, es_varilla):
         return calcular_cantidad_varilla_con_redondeo(
             r.get("longitud"), r.get("peso_kg_m"), r.get("cantidad")
         )
@@ -243,6 +337,18 @@ def excel_formula_redondeo_producto(
     return body
 
 
+def excel_expr_producto_exacto(row: int, *, es_varilla: bool = False) -> str:
+    """Expresión Excel del producto exacto (sin ROUND) para fila ``row``."""
+    d, e, f, g = f"D{row}", f"E{row}", f"F{row}", f"G{row}"
+    if es_varilla:
+        prod = f'IF({d}="",1,{d})*IF({f}="",1,{f})*IF({g}="",1,{g})'
+        empty = f'AND({d}="",{f}="",{g}="")'
+    else:
+        prod = f'IF({d}="",1,{d})*IF({e}="",1,{e})*IF({f}="",1,{f})*IF({g}="",1,{g})'
+        empty = f'AND({d}="",{e}="",{f}="",{g}="")'
+    return f"IF({empty},0,{prod})"
+
+
 def excel_formula_cantidad_total(row: int, *, es_varilla: bool = False) -> str:
     """CANT TOT fila ``row``: producto D–G (o L×peso×cant en varilla) + redondeo único."""
     d, e, f, g = f"D{row}", f"E{row}", f"F{row}", f"G{row}"
@@ -253,3 +359,32 @@ def excel_formula_cantidad_total(row: int, *, es_varilla: bool = False) -> str:
         prod = f'IF({d}="",1,{d})*IF({e}="",1,{e})*IF({f}="",1,{f})*IF({g}="",1,{g})'
         empty = f'AND({d}="",{e}="",{f}="",{g}="")'
     return excel_formula_redondeo_producto(prod, empty_predicate=empty, leading_eq=True)
+
+
+def excel_formula_total_cantidad_filas(
+    rows_meta: Any,
+    *,
+    ndigits: int = 2,
+) -> Any:
+    """
+    Total Excel = ROUND(suma de productos exactos de las filas, ndigits).
+
+    ``rows_meta``: iterable de ``row`` (int) o ``(row, es_varilla)``.
+    No suma celdas H ya redondeadas (evita 1,52 vs 1,49).
+    """
+    exprs: list[str] = []
+    for entry in rows_meta or []:
+        if isinstance(entry, (tuple, list)) and len(entry) >= 1:
+            row = int(entry[0])
+            es_var = bool(entry[1]) if len(entry) > 1 else False
+        else:
+            row = int(entry)
+            es_var = False
+        exprs.append(excel_expr_producto_exacto(row, es_varilla=es_var))
+    if not exprs:
+        return 0
+    if len(exprs) == 1:
+        body = exprs[0]
+    else:
+        body = "+".join(f"({e})" for e in exprs)
+    return f"=ROUND({body},{int(ndigits)})"

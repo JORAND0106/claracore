@@ -183,19 +183,24 @@ def test_excel_subtotales_formulas_y_unidad_sin_duplicar():
     # Orden por abscisado del tramo: tramo 5 (abs 1314…) antes que tramo 7 (11090…)
     assert ws2["B9"].value == "K1+314.50 – K1+316.00"
     assert str(ws2["A10"].value) == "Total tramo 5"
-    assert isinstance(ws2["H10"].value, str) and "H9" in ws2["H10"].value
+    # Subtotal = ROUND(producto exacto fila(s), 2); no SUM de H redondeadas.
+    assert isinstance(ws2["H10"].value, str) and ws2["H10"].value.startswith("=ROUND(")
+    assert "D9" in str(ws2["H10"].value)
+    assert "H9" not in str(ws2["H10"].value)
     assert ws2["I10"].value == "M3"
     assert ws2["B11"].value == "K11+090.00 – K11+100.00"
     assert ws2["B12"].value == "K11+200.00 – K11+250.00"
     assert str(ws2["A13"].value) == "Total tramo 7"
-    assert isinstance(ws2["H13"].value, str) and "H11" in ws2["H13"].value and "H12" in ws2["H13"].value
+    assert isinstance(ws2["H13"].value, str) and ws2["H13"].value.startswith("=ROUND(")
+    assert "D11" in str(ws2["H13"].value) and "D12" in str(ws2["H13"].value)
+    assert "H11" not in str(ws2["H13"].value) and "H12" not in str(ws2["H13"].value)
     assert ws2["I13"].value == "M3"
     assert tot_r == 14
     assert str(ws2["A14"].value) == "CANTIDAD TOTAL DEL ÍTEM"
     tot_f = str(ws2["H14"].value)
-    assert tot_f.startswith("=")
-    assert "H9" in tot_f and "H11" in tot_f and "H12" in tot_f
-    assert "H10" not in tot_f and "H13" not in tot_f
+    assert tot_f.startswith("=ROUND(")
+    assert "D9" in tot_f and "D11" in tot_f and "D12" in tot_f
+    assert "H9" not in tot_f and "H10" not in tot_f and "H11" not in tot_f and "H13" not in tot_f
     assert ws2["I14"].value == "M3"
 
 
@@ -480,19 +485,23 @@ def test_paridad_html_excel_item_multitramo_desordenado():
     assert ws2["B9"].value == "K1+314.50 – K1+316.00"
     assert ws2["B10"].value == "K1+316.00 – K1+320.00"
     assert str(ws2["A11"].value) == "Total tramo 5"
-    assert "H9" in str(ws2["H11"].value) and "H10" in str(ws2["H11"].value)
+    assert str(ws2["H11"].value).startswith("=ROUND(")
+    assert "D9" in str(ws2["H11"].value) and "D10" in str(ws2["H11"].value)
+    assert "H9" not in str(ws2["H11"].value)
     assert ws2["I11"].value == "M3"
     assert ws2["B12"].value == "K11+090.00 – K11+100.00"
     assert ws2["B13"].value == "K11+200.00 – K11+250.00"
     assert str(ws2["A14"].value) == "Total tramo 7"
-    assert "H12" in str(ws2["H14"].value) and "H13" in str(ws2["H14"].value)
+    assert str(ws2["H14"].value).startswith("=ROUND(")
+    assert "D12" in str(ws2["H14"].value) and "D13" in str(ws2["H14"].value)
+    assert "H12" not in str(ws2["H14"].value)
     assert ws2["I14"].value == "M3"
     assert tot_r == 15
     assert str(ws2["A15"].value) == "CANTIDAD TOTAL DEL ÍTEM"
     tot_f = str(ws2["H15"].value)
-    assert tot_f.startswith("=")
+    assert tot_f.startswith("=ROUND(")
     for r in (9, 10, 12, 13):
-        assert f"H{r}" in tot_f
+        assert f"D{r}" in tot_f
     assert "H11" not in tot_f and "H14" not in tot_f
     assert ws2["I15"].value == "M3"
 

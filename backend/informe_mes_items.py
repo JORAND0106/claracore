@@ -230,7 +230,14 @@ def agrupar_items_np_en_capitulo(items: Optional[Iterable[dict]]) -> List[dict]:
 
 
 def sumar_cantidad_por_clave(registros: Optional[Iterable[dict]]) -> Dict[ClaveItem, float]:
-    """Suma ``cantidad_total`` solo entre filas del mismo capítulo y el mismo código."""
+    """Suma cantidades exactas por capítulo+código (redondeo solo al leer el cuadro).
+
+    Usa el producto de dimensiones sin redondeo intermedio cuando hay dims
+    (misma regla que la memoria CC-MES-002). Si no hay dims, usa el valor
+    guardado. ``construir_cuadro_mensual`` aplica ``_round2`` una sola vez.
+    """
+    from sicoe_cantidad_redondeo import cantidad_fila_para_total
+
     acc: Dict[ClaveItem, float] = {}
     for raw in registros or []:
         if not isinstance(raw, dict):
@@ -241,7 +248,7 @@ def sumar_cantidad_por_clave(registros: Optional[Iterable[dict]]) -> Dict[ClaveI
         clave = clave_item_exacta(raw.get("capitulo"), item)
         if not clave[0] or not clave[1]:
             continue
-        acc[clave] = acc.get(clave, 0.0) + _sf(raw.get("cantidad_total") if raw.get("cantidad_total") is not None else raw.get("cant_total"))
+        acc[clave] = acc.get(clave, 0.0) + float(cantidad_fila_para_total(raw))
     return acc
 
 
@@ -368,15 +375,23 @@ def construir_cuadro_mensual(
     fichas = filas_que_entran_al_informe(filas_listado)
     claves = {(f["capitulo"], f["item_numero"]) for f in fichas}
 
+    from sicoe_cantidad_redondeo import excel_round
+
+    def _cant_final(n: Any) -> float:
+        """Redondeo único a 2 dp (Excel ROUND) — misma regla que la memoria."""
+        return float(excel_round(n, 2))
+
     borrador: List[dict] = []
     for ficha in fichas:
         clave = (ficha["capitulo"], ficha["item_numero"])
         vu = _sf(ficha.get("vlr_unitario"))
-        cant_act = _round2(cantidades.get(clave, 0.0))
-        cant_pres = _round2(presente.get(clave, 0.0))
-        cant_ant = _round2(anterior.get(clave, 0.0))
-        cant_acum = _round2(cant_ant + cant_pres)
-        cant_saldo = _round2(cant_act - cant_acum)
+        cant_act = _cant_final(cantidades.get(clave, 0.0))
+        cant_pres = _cant_final(presente.get(clave, 0.0))
+        cant_ant = _cant_final(anterior.get(clave, 0.0))
+        # Acumulado/saldo: redondear el resultado, no sumar cantidades ya redondeadas
+        # como única fuente del presente (presente ya viene redondeado al final).
+        cant_acum = _cant_final(cant_ant + cant_pres)
+        cant_saldo = _cant_final(cant_act - cant_acum)
         norma = str(ficha.get("especificacion_tecnica") or "").strip()
         valor_act = valor_por_cantidad_vu(cant_act, vu)
         borrador.append(
