@@ -14101,39 +14101,39 @@ def _fn_cant(n):
         return _fn(n, 2)
 
 
-def _fn_cant_informe(n):
-    """Cantidades memorias/informes PDF: ≥2 dp — alineado a Excel ROUND."""
+def _fn_cant_informe(n, unidad=None):
+    """Cantidades memorias/informes PDF: 2 dp (HA → 3)."""
     from informes_formatos_numericos import fmt_cant_informe
 
-    return fmt_cant_informe(n)
+    return fmt_cant_informe(n, unidad=unidad)
 
 
-def _fn_dim_informe(n):
-    """Dimensiones memorias (PDF): 3 dp con ROUND Excel (celda 0.000)."""
+def _fn_dim_informe(n, unidad=None):
+    """Dimensiones memorias (PDF): 2 dp (HA → 3)."""
     from informes_formatos_numericos import fmt_dim_informe
 
-    return fmt_dim_informe(n)
+    return fmt_dim_informe(n, unidad=unidad)
 
 
 def _memoria_cant_tot_excel(r: Optional[dict]) -> float:
-    """CANT TOT de un registro = misma lógica que la fórmula Excel (dims crudas)."""
-    from sicoe_cantidad_redondeo import cantidad_total_como_excel
+    """CANT TOT de fila = valor guardado o producto de dims redondeadas."""
+    from sicoe_cantidad_redondeo import cantidad_fila_para_total
 
-    return float(cantidad_total_como_excel(r or {}))
+    return float(cantidad_fila_para_total(r or {}))
 
 
 def _memoria_total_cantidad_registros(regs: Optional[List[dict]]) -> float:
-    """Total tramo/ítem: suma exacta de filas + ROUND Excel a 2 dp una sola vez."""
+    """Total tramo/ítem: suma directa de cantidades de fila (valores guardados)."""
     from sicoe_cantidad_redondeo import totalizar_cantidad_registros
 
     return float(totalizar_cantidad_registros(regs or []))
 
 
 def _excel_formula_total_cantidad_filas(rows_meta: List[Any]) -> Any:
-    """Total Excel = ROUND(suma productos exactos, 2); no SUM de H redondeadas."""
+    """Total Excel = SUM de celdas H (CANT TOT ya redondeada)."""
     from sicoe_cantidad_redondeo import excel_formula_total_cantidad_filas
 
-    return excel_formula_total_cantidad_filas(rows_meta, ndigits=2)
+    return excel_formula_total_cantidad_filas(rows_meta)
 
 
 def _fm_informe(n):
@@ -14813,15 +14813,23 @@ def _excel_num_or_blank(v: Any) -> Optional[float]:
             return None
 
 
-def _excel_formula_cantidad_total(row: int, *, es_varilla: bool = False) -> str:
+def _excel_dim_redondeada(v: Any, unidad: Any = None) -> Optional[float]:
+    """Dimensión ya redondeada para celda Excel (valor = lo que se ve)."""
+    from sicoe_cantidad_redondeo import redondear_dimension
+
+    if v is None or v == "" or v == "—":
+        return None
+    return redondear_dimension(v, unidad)
+
+
+def _excel_formula_cantidad_total(row: int, *, es_varilla: bool = False, ndigits: int = 2) -> str:
     """
-    CANT TOT (cols D–G) — definición compartida MES/SUB en sicoe_cantidad_redondeo.
-    Estándar: L×A×E×C (vacíos=1). Varilla: L×Peso×Cant.
-    Sin LET/INT (evita #¿NOMBRE? en Excel sin soporte LET).
+    CANT TOT (cols D–G) — preferir valor literal en exports.
+    Fórmula de respaldo: ROUND(producto dims, ndigits).
     """
     from sicoe_cantidad_redondeo import excel_formula_cantidad_total
 
-    return excel_formula_cantidad_total(row, es_varilla=es_varilla)
+    return excel_formula_cantidad_total(row, es_varilla=es_varilla, ndigits=ndigits)
 
 
 def _excel_formula_redondeo_cant_ref(cant_ref: str) -> str:
@@ -15690,9 +15698,18 @@ def _fill_memoria_excel_ws(
     unidad_item = str(item_info.get("unidad") or "").strip()
     fill_sub = PatternFill("solid", fgColor="DBEAFE")
     row = data_row
-    # (excel_row, es_varilla) — totales usan producto exacto, no SUM(H).
+    # (excel_row, es_varilla) — totales = SUM(H) de CANT TOT ya redondeada.
     data_h_meta: List[Tuple[int, bool]] = []
     reg_parity = 0
+    from sicoe_cantidad_redondeo import (
+        decimales_cantidad_por_unidad as _dec_cant_u,
+        redondear_peso_kg_m as _r_peso,
+        unidad_es_ha as _u_ha,
+    )
+    from informes_formatos_numericos import EXCEL_FMT_CANT_HA as _FMT_CANT_HA
+    from informes_formatos_numericos import EXCEL_FMT_DIM_HA as _FMT_DIM_HA
+    _fmt_dim = _FMT_DIM_HA if _u_ha(unidad_item) else _EXCEL_NUM_FMT_DIM
+    _fmt_cant = _FMT_CANT_HA if _u_ha(unidad_item) else _EXCEL_NUM_FMT_CANT
     for entry in plan:
         if entry.get("kind") == "reg":
             r = entry["reg"]
@@ -15709,21 +15726,24 @@ def _fill_memoria_excel_ws(
                 es_var = _esv(r)
             except Exception:
                 es_var = False
+            uni_row = r.get("unidad") or unidad_item
             if es_var:
                 col2_val = f"Ø {r.get('diametro_varilla')}" if r.get("diametro_varilla") else ""
-                col3_val = _excel_num_or_blank(r.get("peso_kg_m"))
+                col3_val = _r_peso(r.get("peso_kg_m"))
             else:
-                col2_val = _excel_num_or_blank(r.get("ancho"))
-                col3_val = _excel_num_or_blank(r.get("espesor"))
+                col2_val = _excel_dim_redondeada(r.get("ancho"), uni_row)
+                col3_val = _excel_dim_redondeada(r.get("espesor"), uni_row)
+            # CANT TOT: valor ya redondeado (literal), no fórmula con decimales ocultos.
+            cant_tot_val = _memoria_cant_tot_excel(r)
             vals = [
                 r.get("numero_registro"),
                 _memoria_abscisas_txt(r),
                 infra or "—",
-                _excel_num_or_blank(r.get("longitud")),
+                _excel_dim_redondeada(r.get("longitud"), uni_row),
                 col2_val,
                 col3_val,
-                _excel_num_or_blank(r.get("cantidad")),
-                _excel_formula_cantidad_total(row, es_varilla=es_var),
+                _excel_dim_redondeada(r.get("cantidad"), uni_row),
+                cant_tot_val,
                 None,  # Enlace
                 (obs or "")[:500],
             ]
@@ -15737,14 +15757,16 @@ def _fill_memoria_excel_ws(
                 cell.border = bd
                 cell.font = Font(size=8)
                 if col in (4, 5, 6, 7):
-                    # Dimensiones / Ø texto / peso
+                    # Dimensiones / Ø texto / peso (valor ya redondeado)
                     cell.alignment = Alignment(horizontal="right", vertical="center")
-                    if not (es_var and col == 5):
-                        cell.number_format = _EXCEL_NUM_FMT_DIM
+                    if es_var and col == 6:
+                        cell.number_format = "0.000"  # peso_kg_m
+                    elif not (es_var and col == 5):
+                        cell.number_format = _fmt_dim
                 elif col == 8:
-                    # Cant. Total: siempre 2 decimales (6.00)
+                    # Cant. Total: literal redondeado (misma cifra que suma el subtotal)
                     cell.alignment = Alignment(horizontal="right", vertical="center")
-                    cell.number_format = _EXCEL_NUM_FMT_CANT
+                    cell.number_format = _fmt_cant
                 elif col == 10:
                     cell.alignment = Alignment(wrap_text=True, vertical="center")
                 else:
@@ -15759,7 +15781,7 @@ def _fill_memoria_excel_ws(
             row += 1
             continue
 
-        # Subtotal por tramo = ROUND(suma productos exactos del tramo, 2)
+        # Subtotal por tramo = SUM de CANT TOT (celdas H) del tramo
         tramo = str(entry.get("tramo") or "—")
         n_regs = len(entry.get("regs") or [])
         tramo_meta = data_h_meta[-n_regs:] if n_regs else []
@@ -15775,7 +15797,7 @@ def _fill_memoria_excel_ws(
         c_sub = ws.cell(row=row, column=8, value=_excel_formula_total_cantidad_filas(tramo_meta))
         c_sub.font = Font(bold=True, size=8)
         c_sub.alignment = Alignment(horizontal="right", vertical="center")
-        c_sub.number_format = _EXCEL_NUM_FMT_CANT
+        c_sub.number_format = _fmt_cant
         c_sub.border = bd
         c_sub.fill = fill_sub
         c_und = ws.cell(row=row, column=9, value=unidad_item or None)
@@ -15794,12 +15816,12 @@ def _fill_memoria_excel_ws(
         horizontal="right", vertical="center"
     )
     ws.cell(row=tot_r, column=1).font = Font(bold=True, size=9)
-    # Total ítem = ROUND(suma exacta de todas las filas, 2); no suma de subtotales.
+    # Total ítem = SUM de CANT TOT de todas las filas (igual a sumar filas visibles).
     tot_formula = _excel_formula_total_cantidad_filas(data_h_meta)
     c_tot = ws.cell(row=tot_r, column=8, value=tot_formula)
     c_tot.font = Font(bold=True, size=9)
     c_tot.alignment = Alignment(horizontal="right")
-    c_tot.number_format = _EXCEL_NUM_FMT_CANT
+    c_tot.number_format = _fmt_cant
     c_tot.border = bd
     c_tot.fill = fill_tot
     c_lab = ws.cell(row=tot_r, column=1)
@@ -19424,22 +19446,25 @@ def _html_memoria_item_body(
                 es_var_pdf = _esv_pdf(r)
             except Exception:
                 es_var_pdf = False
+            uni_pdf = (r or {}).get("unidad") or unidad_item
             if es_var_pdf:
+                from sicoe_cantidad_redondeo import excel_round as _er_pdf
                 c2 = _h(f"Ø {r.get('diametro_varilla')}" if r.get("diametro_varilla") else "—")
-                c3 = _fn_dim_informe(r.get("peso_kg_m"))
+                pw = r.get("peso_kg_m")
+                c3 = f"{_er_pdf(pw, 3):,.3f}" if pw not in (None, "") else "—"
             else:
-                c2 = _fn_dim_informe(r.get("ancho"))
-                c3 = _fn_dim_informe(r.get("espesor"))
+                c2 = _fn_dim_informe(r.get("ancho"), uni_pdf)
+                c3 = _fn_dim_informe(r.get("espesor"), uni_pdf)
             cant_tot = _memoria_cant_tot_excel(r)
             body += f"""<tr class="{cls}">
                 <td class="data-td" style="text-align:center">{_h(r.get('numero_registro',''))}</td>
                 <td class="data-td" style="text-align:center">{_h(_memoria_abscisas_txt(r))}</td>
                 <td class="data-td" style="text-align:center">{_h(infra)}</td>
-                <td class="data-td" style="text-align:right">{_fn_dim_informe(r.get('longitud'))}</td>
+                <td class="data-td" style="text-align:right">{_fn_dim_informe(r.get('longitud'), uni_pdf)}</td>
                 <td class="data-td" style="text-align:right">{c2}</td>
                 <td class="data-td" style="text-align:right">{c3}</td>
-                <td class="data-td" style="text-align:right">{_fn_dim_informe(r.get('cantidad'))}</td>
-                <td class="data-td" style="text-align:right;font-weight:bold">{_fn_cant_informe(cant_tot)}</td>
+                <td class="data-td" style="text-align:right">{_fn_dim_informe(r.get('cantidad'), uni_pdf)}</td>
+                <td class="data-td" style="text-align:right;font-weight:bold">{_fn_cant_informe(cant_tot, uni_pdf)}</td>
                 <td class="data-td mem002-enlace">{enlace_cell}</td>
                 <td class="data-td mem002-obs">{_h((obs or '')[:500])}</td>
             </tr>"""

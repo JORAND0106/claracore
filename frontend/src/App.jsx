@@ -4209,11 +4209,11 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
 
   const guardarCambios = async ({ skipConfirmCantidad = false } = {}) => {
     const idItem = itemListadoId
-    const longN = redondearDimension(longitud)
-    const anchoN = redondearDimension(ancho)
-    const espeN = redondearDimension(espesor)
-    const cantN = redondearDimension(cantidad)
     const uni = unidadMedicion
+    const longN = redondearDimension(longitud, uni)
+    const anchoN = redondearDimension(ancho, uni)
+    const espeN = redondearDimension(espesor, uni)
+    const cantN = redondearDimension(cantidad, uni)
     // Dims/media de cuadro: solo desde el modal (ítem sí se puede asignar aquí).
     if (esRegistroCuadro && editableCamposDimensionales) {
       const dimsTocadas =

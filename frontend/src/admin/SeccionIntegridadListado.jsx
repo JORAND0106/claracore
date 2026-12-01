@@ -29,6 +29,9 @@ export default function SeccionIntegridadListado({
   const [error, setError] = useState(null)
   const [data, setData] = useState(null)
   const [filtroCaso, setFiltroCaso] = useState(CASO_TODOS)
+  const [loadingRed, setLoadingRed] = useState(false)
+  const [errorRed, setErrorRed] = useState(null)
+  const [dataRed, setDataRed] = useState(null)
 
   useEffect(() => {
     if (!contratoId && contratos?.[0]?.id != null) {
@@ -70,6 +73,38 @@ export default function SeccionIntegridadListado({
       setLoading(false)
     }
   }, [actaRpo, call, contratoId, todoContrato, token])
+
+  const cargarRedondeo = useCallback(async () => {
+    if (!contratoId) {
+      setErrorRed('Seleccione un contrato.')
+      return
+    }
+    setLoadingRed(true)
+    setErrorRed(null)
+    try {
+      const path = `/sicoe-obra/${encodeURIComponent(contratoId)}/integridad-redondeo`
+      let j = null
+      if (typeof call === 'function') {
+        j = await call('GET', path)
+      } else {
+        const tok = token || localStorage.getItem('cc_token') || sessionStorage.getItem('cc_token')
+        const r = await fetch(`${API}${path}`, {
+          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+        })
+        if (!r.ok) {
+          const msg = await r.text().catch(() => '')
+          throw new Error(msg || `HTTP ${r.status}`)
+        }
+        j = await r.json()
+      }
+      setDataRed(j)
+    } catch (e) {
+      setDataRed(null)
+      setErrorRed(String(e?.message || e || 'Error al cargar'))
+    } finally {
+      setLoadingRed(false)
+    }
+  }, [call, contratoId, token])
 
   const vista = useMemo(
     () => presentarRevisionListado(data?.inconsistencias || [], data?.valor_canonico),
@@ -262,6 +297,82 @@ export default function SeccionIntegridadListado({
           </table>
         </div>
       )}
+
+      <div style={{ marginTop: 28, paddingTop: 16, borderTop: `1px solid ${border}` }}>
+        <div style={{ fontWeight: 800, marginBottom: 8 }}>Integridad de redondeo</div>
+        <div style={{ color: muted, fontSize: 12, marginBottom: 10, maxWidth: 720, lineHeight: 1.45 }}>
+          Verifica dimensiones, cantidad total, costo directo y áreas de descuento de tubería.
+          Solo reporta; no modifica registros.
+        </div>
+        <button
+          type="button"
+          onClick={() => void cargarRedondeo()}
+          disabled={loadingRed}
+          style={{
+            padding: '8px 14px',
+            borderRadius: 8,
+            border: `1px solid ${border}`,
+            background: '#1d4ed8',
+            color: '#fff',
+            fontWeight: 700,
+            cursor: loadingRed ? 'wait' : 'pointer',
+          }}
+        >
+          {loadingRed ? 'Verificando…' : 'Ejecutar control de redondeo'}
+        </button>
+        {errorRed && (
+          <div style={{ padding: 10, borderRadius: 8, background: '#fef2f2', color: '#991b1b', marginTop: 12 }}>
+            {errorRed}
+          </div>
+        )}
+        {dataRed && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: 12,
+              borderRadius: 8,
+              border: `1px solid ${dataRed.conforme ? '#86efac' : '#fcd34d'}`,
+              background: dataRed.conforme ? 'rgba(22,163,74,0.08)' : 'rgba(245,158,11,0.08)',
+            }}
+          >
+            <div style={{ fontWeight: 700 }}>{dataRed.mensaje}</div>
+            <div style={{ color: muted, fontSize: 12, marginTop: 4 }}>
+              Registros revisados: {dataRed.totales?.registros_revisados ?? '—'} · Hallazgos:{' '}
+              {dataRed.totales?.hallazgos ?? 0}
+            </div>
+            {!dataRed.conforme && Array.isArray(dataRed.hallazgos) && dataRed.hallazgos.length > 0 && (
+              <div style={{ overflowX: 'auto', marginTop: 10 }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 640, fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ background: '#1e3a8a', color: '#fff' }}>
+                      <th style={{ textAlign: 'left', padding: 6 }}>Tipo</th>
+                      <th style={{ textAlign: 'left', padding: 6 }}>Registro</th>
+                      <th style={{ textAlign: 'left', padding: 6 }}>Detalle</th>
+                      <th style={{ textAlign: 'right', padding: 6 }}>Actual</th>
+                      <th style={{ textAlign: 'right', padding: 6 }}>Esperado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dataRed.hallazgos.map((h, i) => (
+                      <tr key={`${h.tipo}-${h.registro_id}-${i}`} style={{ borderTop: `1px solid ${border}` }}>
+                        <td style={{ padding: 6 }}>{h.tipo}</td>
+                        <td style={{ padding: 6 }}>{h.numero_registro ?? h.registro_id ?? '—'}</td>
+                        <td style={{ padding: 6 }}>{h.detalle}</td>
+                        <td style={{ padding: 6, textAlign: 'right' }}>
+                          {h.actual == null ? '—' : String(h.actual)}
+                        </td>
+                        <td style={{ padding: 6, textAlign: 'right' }}>
+                          {h.esperado == null ? '—' : String(h.esperado)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

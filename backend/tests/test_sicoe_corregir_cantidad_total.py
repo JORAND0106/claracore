@@ -11,7 +11,8 @@ def test_plan_corrige_no_sellados_y_respeta_sellados():
             "ancho": 0.015,
             "espesor": None,
             "cantidad": None,
-            "cantidad_total": 0.00375,  # no cumple → 0.004
+            # 0.25 × 0.015 → dims 0.25 × 0.02 = 0.005 → ROUND 2dp = 0.01
+            "cantidad_total": 0.00375,
             "vlr_unitario": 1000,
             "costo_directo": 4,
             "bloqueado": False,
@@ -48,5 +49,5 @@ def test_plan_corrige_no_sellados_y_respeta_sellados():
     ids = {d["id"] for d in out["detalle"]}
     assert ids == {1, 3}
     by_id = {d["id"]: d for d in out["detalle"]}
-    assert by_id[1]["cantidad_total_despues"] == 0.004
+    assert by_id[1]["cantidad_total_despues"] == 0.01
     assert by_id[3]["cantidad_total_despues"] == 23.86
