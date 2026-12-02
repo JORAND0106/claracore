@@ -122,6 +122,38 @@ class TestPlanillaARegistrosSicoe(unittest.TestCase):
         self.assertEqual(tub["cantidad_total"], -0.5)
         self.assertIn("Tubería Filtro", tub["observacion"])
         self.assertIn("Longitud × área de tubería", tub["observacion"])
+        # Explicación solo en observacion — no columnas opcionales inexistentes.
+        for reg in regs:
+            self.assertNotIn("descuento_tuberia_explicacion", reg)
+            self.assertNotIn("descuento_tuberia_catalogo_id", reg)
+
+    def test_explicacion_catalogo_filtro_va_en_observacion(self):
+        calc = {
+            "seccion": {
+                "area_tubo_explicacion": (
+                    "Tubería Ø 0,90 m · área 0,47 m² (catálogo contrato)"
+                ),
+                "area_descuento_catalogo_id": 12,
+            },
+            "netos": [
+                {
+                    "codigo": "TRI", "nombre": "Material filtrante", "unidad": "m³",
+                    "bruto": 2.0, "neto": 1.5, "long": 10, "ancho": 1, "espesor": 0.2,
+                },
+            ],
+            "descuentos": [
+                {
+                    "codigo": "DESC_TUB_FILT", "nombre": "Tubería Filtro",
+                    "cantidad": 0.5, "unidad": "m³", "long": 10, "espesor": 0.05,
+                },
+            ],
+        }
+        regs = lineas_planilla_a_registros_sicoe(calc, tipo="FILTRO", tramo="T9")
+        tub = next(r for r in regs if r.get("_origen_codigo") == "DESC_TUB_FILT")
+        self.assertIn("Tubería Ø 0,90 m", tub["observacion"])
+        self.assertIn("para FILTRO para T9", tub["observacion"])
+        self.assertNotIn("descuento_tuberia_explicacion", tub)
+        self.assertNotIn("descuento_tuberia_catalogo_id", tub)
 
     def test_formatear_observacion(self):
         self.assertEqual(
@@ -216,11 +248,31 @@ class TestRutaUsaTramoYFiltroCero(unittest.TestCase):
         self.assertIn("**ubicacion_pk", text)
         self.assertIn('data["cantidad"] = None', text)
         self.assertIn("redondear_costo_directo_sicoe", text)
+        self.assertIn("_rollback_crear_reporte_planilla_parcial", text)
+        self.assertIn("_so_registros_insert_rows_omit_missing", text)
+        self.assertIn('data.pop("descuento_tuberia_explicacion"', text)
         motor = (
             Path(__file__).resolve().parents[1] / "topografia_planilla_tuberia.py"
         ).read_text(encoding="utf-8")
         self.assertIn("formatear_observacion_descuento_sicoe", motor)
         self.assertIn("cant_neg = -abs", motor)
+        # Mapper ya no escribe columnas opcionales de descuento tubería.
+        self.assertNotIn('row["descuento_tuberia_explicacion"]', motor)
+        self.assertNotIn('row["descuento_tuberia_catalogo_id"]', motor)
+
+    def test_rollback_borra_parcial_y_sync_contadores(self):
+        from pathlib import Path
+        src = (
+            Path(__file__).resolve().parents[1] / "topografia_planilla_tuberia_routes.py"
+        ).read_text(encoding="utf-8")
+        block = src.split("def _rollback_crear_reporte_planilla_parcial", 1)[1].split(
+            "def _insertar_puntos_topograficos_planilla", 1,
+        )[0]
+        self.assertIn("so_registros", block)
+        self.assertIn("so_puntos_topograficos", block)
+        self.assertIn("so_reportes", block)
+        self.assertIn("_sincronizar_contador_numero_reporte", block)
+        self.assertIn("_sincronizar_contador_numero_registro", block)
 
 
 if __name__ == "__main__":

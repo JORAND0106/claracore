@@ -2598,6 +2598,75 @@ def _subir_bytes_sicoe_grafico(contrato_id: int, content: bytes, mime: str) -> t
     return url, numero
 
 
+def _rollback_crear_reporte_planilla_parcial(
+    contrato_id: int,
+    reporte_id: Optional[int],
+    *,
+    supabase_execute=None,
+) -> None:
+    """Compensa un Crear reporte a medias: borra registros/puntos/cabecera y realinea contadores.
+
+    Sin esto, un PGRST204 (p. ej. columna inexistente) deja reporte huérfano,
+    puntos sueltos y números de reporte/registro consumidos.
+    No toca planillas ni reportes ajenos.
+    """
+    if reporte_id is None:
+        return
+    cid = int(contrato_id)
+    rid = int(reporte_id)
+    exec_fn = supabase_execute or (lambda fn: fn())
+    for label, fn in (
+        (
+            "so_registros",
+            lambda: (
+                supabase.table("so_registros")
+                .delete()
+                .eq("contrato_id", cid)
+                .eq("reporte_id", rid)
+                .execute()
+            ),
+        ),
+        (
+            "so_puntos_topograficos",
+            lambda: (
+                supabase.table("so_puntos_topograficos")
+                .delete()
+                .eq("contrato_id", cid)
+                .eq("reporte_id", rid)
+                .execute()
+            ),
+        ),
+        (
+            "so_reportes",
+            lambda: (
+                supabase.table("so_reportes")
+                .delete()
+                .eq("contrato_id", cid)
+                .eq("id", rid)
+                .execute()
+            ),
+        ),
+    ):
+        try:
+            exec_fn(fn)
+        except Exception:
+            logger.exception(
+                "rollback crear-reporte planilla: %s contrato=%s reporte=%s",
+                label, cid, rid,
+            )
+    try:
+        from main import (
+            _sincronizar_contador_numero_registro,
+            _sincronizar_contador_numero_reporte,
+        )
+        _sincronizar_contador_numero_reporte(cid)
+        _sincronizar_contador_numero_registro(cid)
+    except Exception:
+        logger.exception(
+            "rollback crear-reporte planilla: sync contadores contrato=%s", cid,
+        )
+
+
 def _insertar_puntos_topograficos_planilla(
     contrato_id: int, reporte_id: int, planilla: dict, uid: int,
 ) -> int:
@@ -2688,6 +2757,9 @@ def crear_reporte_sicoe_desde_planilla(
     Crea so_reportes + so_registros con el ítem ya asignado en la planilla.
     El reporte queda en «No Revisados» (pestaña Ítem/Registros). Los niveles
     siguen en «No Revisado» hasta el cierre de la planilla.
+
+    Todo o nada: si falla tras crear la cabecera (p. ej. insert de registros),
+    se eliminan reporte/registros/puntos parciales y se realinean contadores.
     """
     _require_contract_access(current_user, contrato_id)
     _perm(current_user, "editar", contrato_id)
@@ -2824,6 +2896,7 @@ def crear_reporte_sicoe_desde_planilla(
             _get_niveles_activos_contrato,
             _invalidate_dashboard_financial_caches,
             _so_registro_normalizar_graficos_historial,
+            _so_registros_insert_rows_omit_missing,
             _so_reportes_normalizar_payload_cabecera,
             _sicoe_resolver_acta_semana_corte,
             registrar_log,
@@ -2832,6 +2905,7 @@ def crear_reporte_sicoe_desde_planilla(
     except ImportError:
         _so_reportes_normalizar_payload_cabecera = None  # type: ignore
         _so_registro_normalizar_graficos_historial = lambda d: d  # type: ignore
+        _so_registros_insert_rows_omit_missing = None  # type: ignore
         _sicoe_resolver_acta_semana_corte = lambda *_a, **_k: (None, None, None)  # type: ignore
         _get_niveles_activos_contrato = lambda *_a, **_k: [1, 2, 3]  # type: ignore
         _invalidate_dashboard_financial_caches = lambda *_a, **_k: None  # type: ignore
@@ -2882,203 +2956,232 @@ def crear_reporte_sicoe_desde_planilla(
     if _so_reportes_normalizar_payload_cabecera:
         _so_reportes_normalizar_payload_cabecera(reporte_payload)
 
-    rep_rows = supabase_execute(
-        lambda: supabase.table("so_reportes").insert(reporte_payload).execute().data
-    )
-    if not rep_rows:
-        raise HTTPException(500, "No se pudo crear el reporte en SICOE Obra")
-    reporte = rep_rows[0]
-    reporte_id = int(reporte["id"])
-
-    # 1b) Coordenadas topográficas (tabla so_puntos_topograficos — Inicio/Fin GK)
-    n_puntos = _insertar_puntos_topograficos_planilla(contrato_id, reporte_id, p, uid)
-
-    # 1c) Esquema del tramo → gráfico SICOE (compartido por todos los registros)
-    grafico_url = None
-    grafico_numero = None
-    graficos_historial: list[dict[str, Any]] = []
-    esquema_bytes, esquema_mime = _esquema_desde_data_uri(getattr(body, "esquema_data_uri", None))
-    if esquema_bytes:
-        grafico_url, grafico_numero = _subir_bytes_sicoe_grafico(
-            contrato_id, esquema_bytes, esquema_mime,
-        )
-        if grafico_url:
-            graficos_historial = [{
-                "url": grafico_url,
-                "numero": grafico_numero,
-                "descripcion": "Esquema del tramo — planilla de tubería",
-                "nombre": "esquema_tramo.png",
-                "origen": "planilla_tuberia",
-            }]
-
-    # Evidencias fotográficas por línea (meta_cabecera)
-    evidencias = _evidencias_from_meta(p)
-
-    # 2) Números de registro + insert lote
-    nlines = len(lineas)
-    numeros: list[int] = []
-    try:
-        raw_nums = supabase_execute(
-            lambda: supabase.rpc(
-                "siguiente_n_numeros_registro",
-                {"p_contrato_id": contrato_id, "p_n": nlines},
-            ).execute().data
-        )
-        if isinstance(raw_nums, list) and len(raw_nums) == nlines:
-            numeros = [int(x) for x in raw_nums]
-    except Exception:
-        numeros = []
-    if len(numeros) != nlines:
-        numeros = []
-        for _ in range(nlines):
-            numeros.append(int(supabase_execute(
-                lambda: supabase.rpc(
-                    "siguiente_numero_registro", {"p_contrato_id": contrato_id}
-                ).execute().data
-            )))
-
-    niveles = _get_niveles_activos_contrato(int(contrato_id)) or [1, 2, 3]
-    rows_ins: list[dict[str, Any]] = []
-    mapa_codigos: dict[str, int] = {}
+    reporte_id: Optional[int] = None
+    reporte: dict[str, Any] = {}
+    n_puntos = 0
     n_fotos = 0
-    for line, num in zip(lineas, numeros):
-        data = {k: v for k, v in line.items() if not str(k).startswith("_")}
-        # Solo Longitud/Ancho/Espesor como dims; cantidad (factor) vacío.
-        # cantidad_total ya viene del Resumen (2 dec) — no recalcular PRODUCT.
-        data["cantidad"] = None
-        item_line = dict(item_de_linea(line, items_cobro, p.get("tipo")) or {})
-        # Capítulo y V.U. del ítem asignado (no del capítulo general del reporte).
-        cap_item = capitulo_para_precio_item(item_line, capitulo)
-        vu_cap = precio_listado_cap_item(
-            listado_idx, cap_item, item_line.get("item_numero"),
-        )
-        if vu_cap is not None:
-            item_line["precio_unitario"] = vu_cap
-        data.update(campos_item_en_registro(line, item_line))
-        if data.get("costo_directo") is not None:
-            data["costo_directo"] = redondear_costo_directo_sicoe(data.get("costo_directo"))
-        data.update({
-            "reporte_id": reporte_id,
-            "numero_registro": int(num),
-            "contrato_id": contrato_id,
-            "creado_por_reg": uid,
-            "modificado_por_reg": uid,
-            "bloqueado": False,
-            "capitulo": cap_item or capitulo,
-            "pk_id_id": pk_id_id,
-            "margen": margen,
-            **ubicacion_pk,
-            "abs_inicio": abs0,
-            "abs_final": abs1,
-            "nodo_ini": nodo_ini,
-            "nodo_fin": nodo_fin,
-            "coord_lat": lat,
-            "coord_lng": lng,
-            "subcontratista_id": int(body.subcontratista_id),
-            "inspector_id": int(body.inspector_id),
-            "acta_rpo_id": acta_rpo_id,
-            "semana_id": semana_id,
-            "corte_id": corte_id,
-        })
-        # Foto de la línea → so_registros.foto_url
-        scope = str(line.get("_origen_tabla") or "").strip()
-        codigo = str(line.get("_origen_codigo") or "").strip()
-        fotos_linea = list((evidencias.get(scope) or {}).get(codigo) or [])
-        if fotos_linea:
-            content, mime = _bytes_desde_evidencia_foto(fotos_linea[0])
-            if content:
-                foto_url, foto_numero = _subir_bytes_sicoe_foto(contrato_id, content, mime)
-                if foto_url:
-                    data["foto_url"] = foto_url
-                    data["foto_numero"] = foto_numero
-                    data["foto_descripcion"] = (
-                        str(fotos_linea[0].get("nombre") or "").strip()
-                        or f"Evidencia {codigo}"
-                    )
-                    n_fotos += 1
-        # Esquema del tramo → grafico_url / graficos_historial
-        if grafico_url:
-            data["grafico_url"] = grafico_url
-            data["grafico_numero"] = grafico_numero
-            data["grafico_descripcion"] = "Esquema del tramo — planilla de tubería"
-            data["graficos_historial"] = list(graficos_historial)
-        for n in niveles:
-            try:
-                ni = int(n)
-            except (TypeError, ValueError):
-                continue
-            if 1 <= ni <= 6:
-                data[f"nivel{ni}_estado"] = "No Revisado"
-                data[f"nivel{ni}_usuario_id"] = None
-                data[f"nivel{ni}_fecha"] = None
-        _so_registro_normalizar_graficos_historial(data)
-        rows_ins.append(data)
-        origen_key = origen_key_linea_sicoe(line)
-        mapa_codigos[origen_key] = int(num)
+    grafico_url = None
+    inserted: list = []
+    rows_ins: list[dict[str, Any]] = []
+    link: dict[str, Any] = {}
 
-    inserted = supabase_execute(
-        lambda: supabase.table("so_registros").insert(rows_ins).execute().data
-    ) or []
-    by_num: dict[int, dict] = {}
-    for row in inserted:
+    try:
+        rep_rows = supabase_execute(
+            lambda: supabase.table("so_reportes").insert(reporte_payload).execute().data
+        )
+        if not rep_rows:
+            raise HTTPException(500, "No se pudo crear el reporte en SICOE Obra")
+        reporte = rep_rows[0]
+        reporte_id = int(reporte["id"])
+
+        # 1b) Coordenadas topográficas (tabla so_puntos_topograficos — Inicio/Fin GK)
+        n_puntos = _insertar_puntos_topograficos_planilla(contrato_id, reporte_id, p, uid)
+
+        # 1c) Esquema del tramo → gráfico SICOE (compartido por todos los registros)
+        grafico_numero = None
+        graficos_historial: list[dict[str, Any]] = []
+        esquema_bytes, esquema_mime = _esquema_desde_data_uri(getattr(body, "esquema_data_uri", None))
+        if esquema_bytes:
+            grafico_url, grafico_numero = _subir_bytes_sicoe_grafico(
+                contrato_id, esquema_bytes, esquema_mime,
+            )
+            if grafico_url:
+                graficos_historial = [{
+                    "url": grafico_url,
+                    "numero": grafico_numero,
+                    "descripcion": "Esquema del tramo — planilla de tubería",
+                    "nombre": "esquema_tramo.png",
+                    "origen": "planilla_tuberia",
+                }]
+
+        # Evidencias fotográficas por línea (meta_cabecera)
+        evidencias = _evidencias_from_meta(p)
+
+        # 2) Números de registro + insert lote
+        nlines = len(lineas)
+        numeros: list[int] = []
         try:
-            by_num[int(row.get("numero_registro"))] = row
-        except (TypeError, ValueError):
-            continue
-    if any(not (row or {}).get("id") for row in by_num.values()) or len(by_num) != len(numeros):
-        try:
-            fetched = (
-                supabase.table("so_registros")
-                .select("id,numero_registro")
-                .eq("contrato_id", int(contrato_id))
-                .eq("reporte_id", reporte_id)
-                .execute()
-                .data
-            ) or []
-            for row in fetched:
+            raw_nums = supabase_execute(
+                lambda: supabase.rpc(
+                    "siguiente_n_numeros_registro",
+                    {"p_contrato_id": contrato_id, "p_n": nlines},
+                ).execute().data
+            )
+            if isinstance(raw_nums, list) and len(raw_nums) == nlines:
+                numeros = [int(x) for x in raw_nums]
+        except Exception:
+            numeros = []
+        if len(numeros) != nlines:
+            numeros = []
+            for _ in range(nlines):
+                numeros.append(int(supabase_execute(
+                    lambda: supabase.rpc(
+                        "siguiente_numero_registro", {"p_contrato_id": contrato_id}
+                    ).execute().data
+                )))
+
+        niveles = _get_niveles_activos_contrato(int(contrato_id)) or [1, 2, 3]
+        mapa_codigos: dict[str, int] = {}
+        n_fotos = 0
+        for line, num in zip(lineas, numeros):
+            data = {k: v for k, v in line.items() if not str(k).startswith("_")}
+            # Defensa: nunca persistir columnas de descuento no garantizadas en so_registros.
+            data.pop("descuento_tuberia_explicacion", None)
+            data.pop("descuento_tuberia_catalogo_id", None)
+            # Solo Longitud/Ancho/Espesor como dims; cantidad (factor) vacío.
+            # cantidad_total ya viene del Resumen (2 dec) — no recalcular PRODUCT.
+            data["cantidad"] = None
+            item_line = dict(item_de_linea(line, items_cobro, p.get("tipo")) or {})
+            # Capítulo y V.U. del ítem asignado (no del capítulo general del reporte).
+            cap_item = capitulo_para_precio_item(item_line, capitulo)
+            vu_cap = precio_listado_cap_item(
+                listado_idx, cap_item, item_line.get("item_numero"),
+            )
+            if vu_cap is not None:
+                item_line["precio_unitario"] = vu_cap
+            data.update(campos_item_en_registro(line, item_line))
+            if data.get("costo_directo") is not None:
+                data["costo_directo"] = redondear_costo_directo_sicoe(data.get("costo_directo"))
+            data.update({
+                "reporte_id": reporte_id,
+                "numero_registro": int(num),
+                "contrato_id": contrato_id,
+                "creado_por_reg": uid,
+                "modificado_por_reg": uid,
+                "bloqueado": False,
+                "capitulo": cap_item or capitulo,
+                "pk_id_id": pk_id_id,
+                "margen": margen,
+                **ubicacion_pk,
+                "abs_inicio": abs0,
+                "abs_final": abs1,
+                "nodo_ini": nodo_ini,
+                "nodo_fin": nodo_fin,
+                "coord_lat": lat,
+                "coord_lng": lng,
+                "subcontratista_id": int(body.subcontratista_id),
+                "inspector_id": int(body.inspector_id),
+                "acta_rpo_id": acta_rpo_id,
+                "semana_id": semana_id,
+                "corte_id": corte_id,
+            })
+            # Foto de la línea → so_registros.foto_url
+            scope = str(line.get("_origen_tabla") or "").strip()
+            codigo = str(line.get("_origen_codigo") or "").strip()
+            fotos_linea = list((evidencias.get(scope) or {}).get(codigo) or [])
+            if fotos_linea:
+                content, mime = _bytes_desde_evidencia_foto(fotos_linea[0])
+                if content:
+                    foto_url, foto_numero = _subir_bytes_sicoe_foto(contrato_id, content, mime)
+                    if foto_url:
+                        data["foto_url"] = foto_url
+                        data["foto_numero"] = foto_numero
+                        data["foto_descripcion"] = (
+                            str(fotos_linea[0].get("nombre") or "").strip()
+                            or f"Evidencia {codigo}"
+                        )
+                        n_fotos += 1
+            # Esquema del tramo → grafico_url / graficos_historial
+            if grafico_url:
+                data["grafico_url"] = grafico_url
+                data["grafico_numero"] = grafico_numero
+                data["grafico_descripcion"] = "Esquema del tramo — planilla de tubería"
+                data["graficos_historial"] = list(graficos_historial)
+            for n in niveles:
                 try:
-                    by_num[int(row.get("numero_registro"))] = {
-                        **(by_num.get(int(row.get("numero_registro"))) or {}),
-                        **row,
-                    }
+                    ni = int(n)
                 except (TypeError, ValueError):
                     continue
-        except Exception:
-            logger.exception("leer ids de registros del reporte %s", reporte_id)
-    enlaces_planilla: list[dict[str, Any]] = []
-    for line, num in zip(lineas, numeros):
-        item_line = item_de_linea(line, items_cobro, p.get("tipo")) or {}
-        row = by_num.get(int(num)) or {}
-        try:
-            rid = int(row["id"]) if row.get("id") is not None else None
-        except (TypeError, ValueError, KeyError):
-            rid = None
-        enlaces_planilla.append(construir_enlace(
-            line, item_line, registro_id=rid, numero_registro=int(num),
-        ))
+                if 1 <= ni <= 6:
+                    data[f"nivel{ni}_estado"] = "No Revisado"
+                    data[f"nivel{ni}_usuario_id"] = None
+                    data[f"nivel{ni}_fecha"] = None
+            _so_registro_normalizar_graficos_historial(data)
+            rows_ins.append(data)
+            origen_key = origen_key_linea_sicoe(line)
+            mapa_codigos[origen_key] = int(num)
 
-    # 3) Vínculo cruzado en meta_cabecera de la planilla
-    prev_meta = p.get("meta_cabecera") if isinstance(p.get("meta_cabecera"), dict) else {}
-    links = _sicoe_links_from_meta(prev_meta)
-    link = {
-        "reporte_id": reporte_id,
-        "numero_reporte": reporte.get("numero_reporte"),
-        "created_at": _now(),
-        "capitulo": capitulo,
-        "n_registros": len(rows_ins),
-        "registro_numeros_por_codigo": mapa_codigos,
-        "enlaces": enlaces_planilla,
-        "n_puntos_topograficos": n_puntos,
-        "n_fotos_sincronizadas": n_fotos,
-        "esquema_adjunto": bool(grafico_url),
-    }
-    links.append(link)
-    new_meta = {**prev_meta, "sicoe_reportes": links, "sicoe_items_por_linea": items_cobro}
-    supabase.table("topo_planillas_tuberia").update({
-        "meta_cabecera": new_meta,
-        "updated_at": _now(),
-        "version": int(p.get("version") or 1) + 1,
-    }).eq("id", planilla_id).execute()
+        if _so_registros_insert_rows_omit_missing:
+            inserted = _so_registros_insert_rows_omit_missing(rows_ins) or []
+        else:
+            inserted = supabase_execute(
+                lambda: supabase.table("so_registros").insert(rows_ins).execute().data
+            ) or []
+        by_num: dict[int, dict] = {}
+        for row in inserted:
+            try:
+                by_num[int(row.get("numero_registro"))] = row
+            except (TypeError, ValueError):
+                continue
+        if any(not (row or {}).get("id") for row in by_num.values()) or len(by_num) != len(numeros):
+            try:
+                fetched = (
+                    supabase.table("so_registros")
+                    .select("id,numero_registro")
+                    .eq("contrato_id", int(contrato_id))
+                    .eq("reporte_id", reporte_id)
+                    .execute()
+                    .data
+                ) or []
+                for row in fetched:
+                    try:
+                        by_num[int(row.get("numero_registro"))] = {
+                            **(by_num.get(int(row.get("numero_registro"))) or {}),
+                            **row,
+                        }
+                    except (TypeError, ValueError):
+                        continue
+            except Exception:
+                logger.exception("leer ids de registros del reporte %s", reporte_id)
+        enlaces_planilla: list[dict[str, Any]] = []
+        for line, num in zip(lineas, numeros):
+            item_line = item_de_linea(line, items_cobro, p.get("tipo")) or {}
+            row = by_num.get(int(num)) or {}
+            try:
+                rid = int(row["id"]) if row.get("id") is not None else None
+            except (TypeError, ValueError, KeyError):
+                rid = None
+            enlaces_planilla.append(construir_enlace(
+                line, item_line, registro_id=rid, numero_registro=int(num),
+            ))
+
+        # 3) Vínculo cruzado en meta_cabecera de la planilla
+        prev_meta = p.get("meta_cabecera") if isinstance(p.get("meta_cabecera"), dict) else {}
+        links = _sicoe_links_from_meta(prev_meta)
+        link = {
+            "reporte_id": reporte_id,
+            "numero_reporte": reporte.get("numero_reporte"),
+            "created_at": _now(),
+            "capitulo": capitulo,
+            "n_registros": len(rows_ins),
+            "registro_numeros_por_codigo": mapa_codigos,
+            "enlaces": enlaces_planilla,
+            "n_puntos_topograficos": n_puntos,
+            "n_fotos_sincronizadas": n_fotos,
+            "esquema_adjunto": bool(grafico_url),
+        }
+        links.append(link)
+        new_meta = {**prev_meta, "sicoe_reportes": links, "sicoe_items_por_linea": items_cobro}
+        supabase.table("topo_planillas_tuberia").update({
+            "meta_cabecera": new_meta,
+            "updated_at": _now(),
+            "version": int(p.get("version") or 1) + 1,
+        }).eq("id", planilla_id).execute()
+    except HTTPException:
+        _rollback_crear_reporte_planilla_parcial(
+            contrato_id, reporte_id, supabase_execute=supabase_execute,
+        )
+        raise
+    except Exception as exc:
+        logger.exception(
+            "crear reporte planilla falló contrato=%s planilla=%s reporte=%s: %s",
+            contrato_id, planilla_id, reporte_id, exc,
+        )
+        _rollback_crear_reporte_planilla_parcial(
+            contrato_id, reporte_id, supabase_execute=supabase_execute,
+        )
+        detail = str(exc) or "No se pudo crear el reporte SICOE desde la planilla"
+        raise HTTPException(500, detail) from exc
 
     try:
         if registrar_log:
@@ -3445,6 +3548,8 @@ def asociar_reporte_sicoe_existente(
         rows_ins: list[dict[str, Any]] = []
         for line, num in zip(lineas_crear, numeros):
             data = {k: v for k, v in line.items() if not str(k).startswith("_")}
+            data.pop("descuento_tuberia_explicacion", None)
+            data.pop("descuento_tuberia_catalogo_id", None)
             data["cantidad"] = None
             if data.get("costo_directo") is not None:
                 data["costo_directo"] = redondear_costo_directo_sicoe(data.get("costo_directo"))
