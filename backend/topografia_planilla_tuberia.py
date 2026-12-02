@@ -1828,15 +1828,20 @@ def lineas_planilla_a_registros_sicoe(
         nombre: Any, unidad: Any, long: Any, ancho: Any, espesor: Any, cant: Any,
         *, origen: str, codigo: str, observacion: str,
         item_cant_codigo: Optional[str] = None,
-        descuento_catalogo_id: Any = None,
-        descuento_explicacion: Any = None,
     ) -> None:
+        """Arma fila de so_registros.
+
+        La explicación del descuento (catálogo FILTRO / Area 1-2) va solo en
+        ``observacion`` — columna estable de SICOE. No se escriben
+        ``descuento_tuberia_explicacion`` ni ``descuento_tuberia_catalogo_id``
+        (columnas opcionales de migración; PGRST204 si aún no existen).
+        """
         if not _cantidad_sicoe_no_cero(cant):
             return
         txt = str(nombre or codigo or "").strip() or codigo
         dims = dims_y_cantidad_registro_sicoe(long, ancho, espesor, cant)
         padre = str(item_cant_codigo or codigo or "").strip().upper() or None
-        row = {
+        out.append({
             "nombre": txt,
             "descripcion": txt,
             "observacion": observacion,
@@ -1848,12 +1853,7 @@ def lineas_planilla_a_registros_sicoe(
             "_origen_tabla": origen,
             # Línea de Resumen de la que hereda el ítem de cobro (descuento → padre).
             "_item_cant_codigo": padre,
-        }
-        if descuento_catalogo_id is not None:
-            row["descuento_tuberia_catalogo_id"] = descuento_catalogo_id
-        if descuento_explicacion:
-            row["descuento_tuberia_explicacion"] = str(descuento_explicacion)
-        out.append(row)
+        })
 
     # Positivos: bruto del resumen (descuentos de volumen/área van aparte en negativo).
     for n in calculo.get("netos") or []:
@@ -1899,18 +1899,16 @@ def lineas_planilla_a_registros_sicoe(
         if not padre_desc:
             padre_desc = (_meta_item_descuento(codigo, str(tipo or "")) or {}).get("item_cant_codigo")
         cod_u = codigo.upper()
-        cat_id = None
         cat_exp = None
         if cod_u == "DESC_A1":
-            cat_id = seccion.get("area_1_catalogo_id")
             cat_exp = seccion.get("area_1_explicacion")
         elif cod_u in ("DESC_A2", "DESC_TUB_FILT"):
-            cat_id = seccion.get("area_tubo_catalogo_id") or seccion.get("area_descuento_catalogo_id")
             cat_exp = seccion.get("area_tubo_explicacion")
         obs = formatear_observacion_descuento_sicoe(
             codigo, nombre, tipo, tramo,
             area_m2=d.get("espesor") or d.get("ancho") or d.get("area_m2"),
         )
+        # Catálogo de áreas: la explicación oficial va en observacion (sin columnas extra).
         if cat_exp:
             tipo_txt = str(tipo or "").strip().upper() or "—"
             tramo_txt = str(tramo or "").strip() or "—"
@@ -1921,8 +1919,6 @@ def lineas_planilla_a_registros_sicoe(
             origen="descuentos", codigo=codigo,
             observacion=obs,
             item_cant_codigo=padre_desc,
-            descuento_catalogo_id=cat_id,
-            descuento_explicacion=cat_exp or obs,
         )
 
     # Negativos: descuentos de volumen (EXC_ROC / Otros → línea Resumen)
