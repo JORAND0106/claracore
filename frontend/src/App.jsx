@@ -12492,7 +12492,7 @@ function ModuloSicoeObra({
   }
 
   const ejecutarMasivoFiltroApi = async (marcar_estado, comentarioData, registroIds = null, opts = {}) => {
-    const { keepConfirmModalOpen = false } = opts
+    const { keepConfirmModalOpen = false, sinRefreshVista = false, silenciarAlertas = false } = opts
     setPopupMasivoFiltro(null)
 
     const nvBody = elevCapPanel ? nivelMasivoPanelContratista : nivelInfo.nivelValidacion
@@ -12504,7 +12504,7 @@ function ModuloSicoeObra({
       (elevCapPanel && !elevCapLimiteN3Panel && (nvBody < 1 || nvBody > 6)) ||
       (!elevCapPanel && (nvBody < 2 || nvBody > 6))
     ) {
-      return
+      return { ok: false, motivo: 'nivel_o_permiso' }
     }
 
     if (!keepConfirmModalOpen) {
@@ -12529,7 +12529,7 @@ function ModuloSicoeObra({
         marcar_estado,
       }
       if (Array.isArray(registroIds) && registroIds.length > 0) {
-        body.registro_ids = registroIds
+        body.registro_ids = registroIds.slice(0, SICOE_MASIVO_MAX_UI)
       }
       if (comentarioData) {
         body.comentario_data = { ...comentarioData, rol_origen: nivelInfo.rolOrigen }
@@ -12569,27 +12569,46 @@ function ModuloSicoeObra({
       if (data.alerta_tope) msgOk += `\n\n${data.alerta_tope}`
       setMsgMasivoFiltro(msgOk)
       if (
-        data.alerta_item_no_aprobado
-        || data.alerta_topografia
-        || data.alerta_objeto_sub
-        || data.alerta_tope
-        || data.omitidos_topografia
-        || data.omitidos_item_no_aprobado
-        || data.excluidos_objeto_pago_sub
+        !silenciarAlertas && (
+          data.alerta_item_no_aprobado
+          || data.alerta_topografia
+          || data.alerta_objeto_sub
+          || data.alerta_tope
+          || data.omitidos_topografia
+          || data.omitidos_item_no_aprobado
+          || data.excluidos_objeto_pago_sub
+        )
       ) {
         window.alert(msgOk)
       }
       invalidateSicoeVistaCache(contrato_id)
-      await ejecutarBusquedaSicoeCompleta(filtros, capasValidacion)
+      if (!sinRefreshVista) {
+        await ejecutarBusquedaSicoeCompleta(filtros, capasValidacion)
+      }
+      return { ok: true, nivel: nvBody, ...data }
     } catch (e) {
       setMsgMasivoFiltro(`Error: ${e?.message || String(e)}`)
-      window.alert(`Validación masiva: ${e?.message || String(e)}`)
+      if (!silenciarAlertas) {
+        window.alert(`Validación masiva: ${e?.message || String(e)}`)
+      }
+      return { ok: false, error: e?.message || String(e) }
     } finally {
       if (progressTick) clearInterval(progressTick)
       setMasivoFiltroProgresoPct(0)
       setEjecutandoMasivoFiltro(false)
       if (keepConfirmModalOpen) setModalMasivoFiltroConfirm(null)
     }
+  }
+
+  const validarMasivoDesdeConsolidada = async (estado, registroIds, comentarioData = null) => {
+    const ids = (Array.isArray(registroIds) ? registroIds : [])
+      .map((x) => Number(x))
+      .filter((n) => Number.isFinite(n) && n > 0)
+    if (!ids.length) return { ok: false, motivo: 'sin_ids' }
+    return ejecutarMasivoFiltroApi(estado, comentarioData, ids, {
+      sinRefreshVista: true,
+      silenciarAlertas: true,
+    })
   }
 
   const iniciarReversionCantidadesMasiva = () => {
@@ -14882,7 +14901,18 @@ function ModuloSicoeObra({
           buildFiltrosParams={buildCantidadesItemParams}
           onAbrirRegistro={abrirRegistroDesdeCantidadesItem}
           onValidarRapido={validarRapidoCantidadesItem}
+          onValidarMasivo={validarMasivoDesdeConsolidada}
+          puedeMasivaNivel={!!mostrarPanelValidacionMasiva}
           ejecutandoValidacion={ejecutandoCpiValidacion}
+          ejecutandoMasivo={ejecutandoMasivoFiltro}
+          nivelMasivoLabel={nvMasivoPanelGrilla ? `N${nvMasivoPanelGrilla}` : ''}
+          nivelesMasivoOpciones={
+            elevCapPanel && nivelesOpcMasivoSelectorPanel.length > 1
+              ? nivelesOpcMasivoSelectorPanel
+              : null
+          }
+          nivelMasivo={nvMasivoPanelGrilla}
+          onNivelMasivoChange={elevCapPanel ? setNivelMasivoPanelContratista : null}
           refreshNonce={cpiRefreshNonce}
           filtrosVersion={cpiFiltrosVersion}
           exportMeta={exportMetaContrato || {}}
