@@ -20,6 +20,8 @@ import {
   sicoeEjecModoAgrupacion,
   sicoeEjecTieneDatos,
   sicoeFilasExcelEjecucion,
+  sicoeFmtAbscisasRegistro,
+  sicoeFmtCostadoRegistro,
   sicoeTramoLabel,
 } from './sicoeEjecucionConsolidadaHelpers.js'
 
@@ -1601,7 +1603,7 @@ function SubtablaRegistros({
         style={{
           width: '100%',
           borderCollapse: 'collapse',
-          minWidth: verEco ? (mostrarTramo ? 920 : 840) : (mostrarTramo ? 820 : 740),
+          minWidth: verEco ? (mostrarTramo ? 1020 : 940) : (mostrarTramo ? 920 : 840),
           tableLayout: 'auto',
         }}
       >
@@ -1623,6 +1625,8 @@ function SubtablaRegistros({
             {mostrarTramo && <th style={{ ...th, textAlign: 'left' }}>Tramo</th>}
             <th style={{ ...th, textAlign: 'left' }}>Reporte</th>
             <th style={{ ...th, textAlign: 'left' }}>Registro</th>
+            <th style={{ ...th, textAlign: 'left', whiteSpace: 'nowrap' }}>Abscisas</th>
+            <th style={{ ...th, textAlign: 'left', whiteSpace: 'nowrap' }}>Costado</th>
             <th style={{ ...th, textAlign: 'right' }}>Long</th>
             <th style={{ ...th, textAlign: 'right' }} title="Ancho o Diámetro Ø (varilla)">Ancho</th>
             <th style={{ ...th, textAlign: 'right' }} title="Espesor o Peso kg/m (varilla)">Espesor</th>
@@ -1646,6 +1650,8 @@ function SubtablaRegistros({
             const sel = seleccion.has(reg.id) || seleccion.has(String(reg.id))
             const obs = textoObservacionRegistro(reg)
             const ini = inicialEstadoValidacion(chip.estado)
+            const abscisas = sicoeFmtAbscisasRegistro(reg)
+            const costado = sicoeFmtCostadoRegistro(reg)
             return (
               <tr
                 key={reg.id}
@@ -1671,6 +1677,33 @@ function SubtablaRegistros({
                 )}
                 <td style={{ ...tdS, fontWeight: 700 }}>#{reg.numero_reporte ?? '—'}</td>
                 <td style={{ ...tdS, fontWeight: 700 }}>#{reg.numero_registro ?? reg.id}</td>
+                <td
+                  style={{
+                    ...tdS,
+                    whiteSpace: 'nowrap',
+                    fontVariantNumeric: 'tabular-nums',
+                    fontSize: 'var(--cc-caption)',
+                    maxWidth: 128,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                  title={abscisas || undefined}
+                >
+                  {abscisas}
+                </td>
+                <td
+                  style={{
+                    ...tdS,
+                    whiteSpace: 'nowrap',
+                    fontSize: 'var(--cc-caption)',
+                    maxWidth: 88,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                  title={costado || undefined}
+                >
+                  {costado}
+                </td>
                 <td style={num}>{fmtDim(reg.longitud)}</td>
                 <td style={num} title={cel.esVarilla ? 'Diámetro Ø' : 'Ancho'}>
                   {cel.esVarilla ? (cel.col2 || '—') : fmtDim(cel.col2)}

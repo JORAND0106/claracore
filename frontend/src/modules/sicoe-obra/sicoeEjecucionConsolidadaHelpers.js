@@ -8,6 +8,30 @@
  */
 import { costoDirectoDesdeListado, vuEfectivoFila } from './sicoeCantidadesPorItemHelpers.js'
 import { chipValidacionNivel } from './sicoeCantidadesGrillaHelpers.js'
+import { fmtAbscisaK } from './sicoeAuditoriaTraslapos.js'
+
+/** Formato plataforma K#+# (vacío si no hay dato). */
+function _fmtAbscisaCelda(v) {
+  if (v == null || String(v).trim() === '') return ''
+  const s = fmtAbscisaK(v)
+  return !s || s === '—' ? '' : s
+}
+
+/**
+ * Abscisas compactas para subtabla / Excel: `K1+265 – K1+300` o una sola.
+ * Sin dato → cadena vacía.
+ */
+export function sicoeFmtAbscisasRegistro(reg) {
+  const si = _fmtAbscisaCelda(reg?.abs_inicio ?? reg?.absInicio)
+  const sf = _fmtAbscisaCelda(reg?.abs_final ?? reg?.absFinal)
+  if (si && sf && si !== sf) return `${si} – ${sf}`
+  return si || sf || ''
+}
+
+/** Costado/margen/calzada del registro; vacío si no hay. */
+export function sicoeFmtCostadoRegistro(reg) {
+  return String(reg?.margen || reg?.calzada || reg?.costado || '').trim()
+}
 
 /** Catálogo de modos — agregar aquí nuevas agrupaciones futuras. */
 export const SICOE_EJEC_MODO_TRAMO_CAP_ITEM = 'tramo_capitulo_item'
@@ -387,10 +411,13 @@ export function sicoeFilasExcelEjecucion(arbol, { verEco = true, incluirRegistro
     'Validación',
     'N° Reporte',
     'N° Registro',
+    'Abscisas',
+    'Costado',
     ...(verEco ? ['Sin precio listado'] : []),
   ]
   const rows = []
   const modo = arbol?.modo || SICOE_EJEC_MODO_TRAMO_CAP_ITEM
+  const celdasVaciasUbicacion = ['', '']
 
   const pushItemYRegs = (it, { tramoLabel, capitulo }) => {
     const valTxt = (it.validacion?.chips || [])
@@ -409,6 +436,7 @@ export function sicoeFilasExcelEjecucion(arbol, { verEco = true, incluirRegistro
       valTxt,
       '',
       '',
+      ...celdasVaciasUbicacion,
       ...(verEco ? [it.sin_precio_listado ? 'Sí' : ''] : []),
     ])
     if (incluirRegistros) {
@@ -427,6 +455,8 @@ export function sicoeFilasExcelEjecucion(arbol, { verEco = true, incluirRegistro
           `${chip.estado}${chip.nivel != null ? ` N${chip.nivel}` : ''}`,
           r.numero_reporte ?? '',
           r.numero_registro ?? '',
+          sicoeFmtAbscisasRegistro(r),
+          sicoeFmtCostadoRegistro(r),
           ...(verEco ? [r._sin_precio_listado ? 'Sí' : ''] : []),
         ])
       }
@@ -448,6 +478,7 @@ export function sicoeFilasExcelEjecucion(arbol, { verEco = true, incluirRegistro
         '',
         '',
         '',
+        ...celdasVaciasUbicacion,
         ...(verEco ? [''] : []),
       ])
       for (const it of c.items || []) {
@@ -469,6 +500,7 @@ export function sicoeFilasExcelEjecucion(arbol, { verEco = true, incluirRegistro
         '',
         '',
         '',
+        ...celdasVaciasUbicacion,
         ...(verEco ? [''] : []),
       ])
       for (const c of t.capitulos || []) {
@@ -485,6 +517,7 @@ export function sicoeFilasExcelEjecucion(arbol, { verEco = true, incluirRegistro
           '',
           '',
           '',
+          ...celdasVaciasUbicacion,
           ...(verEco ? [''] : []),
         ])
         for (const it of c.items || []) {
@@ -507,6 +540,7 @@ export function sicoeFilasExcelEjecucion(arbol, { verEco = true, incluirRegistro
     '',
     '',
     '',
+    ...celdasVaciasUbicacion,
     ...(verEco ? [''] : []),
   ])
   return { headers, rows }
