@@ -4,6 +4,7 @@ import {
   esDesarrolladorUsuario,
   permisoReporteCantidades,
 } from '../../utils/permisosContrato.js'
+import { sicoeResumenCapasValidacion } from './sicoeCapasValidacionCombinacion.js'
 
 export const SICOE_FILTRO_MODULO = 'sicoe_obra'
 
@@ -640,9 +641,8 @@ export function sicoeResumenFiltros(bundle, itemLabels = {}, encCapas = {}) {
       partes.push(`${def.label}: ${sicoeFiltroChipResumen(def, fSicoe, itemLabels)}`)
     })
   if (capasValidacion?.length) {
-    const capTxt = capasValidacion
-      .map((c) => `${encCapas[c.nivel] || `N${c.nivel}`}: ${c.estado}`)
-      .join(', ')
+    const capTxt = sicoeResumenCapasValidacion(capasValidacion, encCapas)
+      || capasValidacion.map((c) => `${encCapas[c.nivel] || `N${c.nivel}`}: ${c.estado}`).join(', ')
     partes.unshift(`Validación: ${capTxt}`)
   }
   if (!partes.length) return 'Sin criterios de búsqueda'

@@ -4657,16 +4657,21 @@ def _so_registros_q_y_capas_validacion(
     item_v,
     contrato_id: Optional[int] = None,
 ):
-    """AND en la misma fila de so_registros: todas las capas (cargo+estado) a la vez."""
-    for capa in capas:
-        fld = capa.get("campo") or _capa_campo_validacion(capa)
-        if not fld:
+    """
+    Capas de validación en la misma fila de ``so_registros``:
+      - estados del mismo nivel (mismo campo): OR
+      - niveles distintos: AND
+    """
+    from sicoe_capas_validacion_combinacion import agrupar_capas_por_campo
+
+    groups = agrupar_capas_por_campo(capas or [], campo_fn=_capa_campo_validacion)
+    for fld, group in groups:
+        if not group:
             continue
-        evp = (capa.get("estado") or "").strip()
-        if not evp:
-            continue
-        alinea_dash = _sicoe_capa_alinea_dashboard_kpi(capa, contrato_id)
-        # Unificado: también el KPI Aprobado nivel máx. exige prerrequisitos + ítem.
+        # Prerrequisitos / ítem una sola vez por nivel (aplican a todos los estados del grupo).
+        alinea_dash = any(
+            _sicoe_capa_alinea_dashboard_kpi(c, contrato_id) for c in group
+        )
         if contrato_id is not None:
             try:
                 for prereq in _sicoe_matriz_prereqs_activos_para_campo(fld, int(contrato_id)):
@@ -4677,16 +4682,50 @@ def _so_registros_q_y_capas_validacion(
             prereq = CARGO_NIVEL_PRERREQUISITO.get(fld)
             if prereq:
                 q = q.eq(prereq[0], prereq[1])
-        if evp in ("No Revisado", "No Revisados"):
+
+        estados_ui: List[str] = []
+        seen_est = set()
+        for capa in group:
+            evp = (capa.get("estado") or "").strip()
+            if not evp or evp in seen_est:
+                continue
+            seen_est.add(evp)
+            estados_ui.append(evp)
+
+        solo_pendiente = (
+            len(estados_ui) == 1
+            and estados_ui[0] in ("No Revisado", "No Revisados")
+        )
+        if solo_pendiente:
             q = _so_reg_or_pendiente_nivel(q, fld)
-            # N1: misma lógica que "cola" N2/N3: sin ítem asignado no entra a revisión de inspector
-            if fld == "nivel1_estado":
-                q = _so_reg_item_asignado(q)
-        else:
+        elif len(estados_ui) == 1:
+            evp = estados_ui[0]
             evq = _estado_registro_eq_desde_filtro_ui(evp)
             q = q.eq(fld, "Aprobado" if (alinea_dash and evp == "Aprobado") else evq)
-        if _es_validacion_avanzada(fld) or alinea_dash:
+        elif estados_ui:
+            or_parts: List[str] = []
+            seen_parts = set()
+            for evp in estados_ui:
+                if evp in ("No Revisado", "No Revisados"):
+                    for part in (f"{fld}.is.null", f'{fld}.eq."No Revisado"'):
+                        if part not in seen_parts:
+                            seen_parts.add(part)
+                            or_parts.append(part)
+                else:
+                    evq = _estado_registro_eq_desde_filtro_ui(evp)
+                    if alinea_dash and evp == "Aprobado":
+                        evq = "Aprobado"
+                    esc = str(evq).replace("\\", "\\\\").replace('"', '\\"')
+                    part = f'{fld}.eq."{esc}"'
+                    if part not in seen_parts:
+                        seen_parts.add(part)
+                        or_parts.append(part)
+            if or_parts:
+                q = q.or_(",".join(or_parts))
+
+        if fld == "nivel1_estado" or _es_validacion_avanzada(fld) or alinea_dash:
             q = _so_reg_item_asignado(q)
+
     if pk_id_val is not None:
         q = q.eq("pk_id_id", pk_id_val)
     if tramo_v:
@@ -5500,55 +5539,8 @@ def _sicoe_collect_reporte_ids_misma_linea(
         })
     ids: set = set()
     capas_ok = bool(capas_v) and not reversion_modo
-    if (
-        capas_ok
-        and not _estado_filtro_omite_validacion_por_cargo(estado)
-        and _parse_capas_validacion_op(capas_v_op) == "or"
-        and len(capas_v or []) > 1
-    ):
-        merged: set = set()
-        for c in capas_v or []:
-            if not (str(c.get("estado") or "").strip()):
-                continue
-            fld = c.get("campo") or _capa_campo_validacion(c)
-            if not fld:
-                continue
-            merged |= _sicoe_collect_reporte_ids_misma_linea(
-                contrato_id,
-                numero_registro=numero_registro,
-                abs_inicio=abs_inicio,
-                abs_final=abs_final,
-                cantidad_desde=cantidad_desde,
-                cantidad_hasta=cantidad_hasta,
-                costo_directo_desde=costo_directo_desde,
-                costo_directo_hasta=costo_directo_hasta,
-                capitulos=caps_eff,
-                competencia=competencia,
-                items=items_eff,
-                items_op=items_op,
-                subcontratista_id=subcontratista_id,
-                tramo=tramo,
-                costado=costado,
-                pk_id=pk_id,
-                q_observacion=q_observacion,
-                semana_id=semana_id,
-                acta_rpo_ids=aids_eff,
-                reporte_ids_restrict=reporte_ids_restrict,
-                capas_v=[c],
-                capas_v_op="and",
-                estado=estado,
-                registro_ids_etiqueta=registro_ids_etiqueta,
-                pendiente_item=pendiente_item,
-                filtro_fecha_usuario_registro=filtro_fecha_usuario_registro,
-                fecha_desde=fecha_desde,
-                fecha_hasta=fecha_hasta,
-                tipo_fecha=tipo_fecha,
-                usuario_id=usuario_id,
-                usuario_accion=usuario_accion,
-                reversion_modo=reversion_modo,
-                solo_objeto_pago_sub=solo_objeto_pago_sub,
-            )
-        return merged
+    # Capas: OR dentro del nivel / AND entre niveles vía
+    # ``_so_registros_q_y_capas_validacion`` (sin unión global por ``validacion_capas_op``).
 
     # Sincroniza la grilla con el panel /analisis: el filtro SQL de capas se complementa
     # con la MISMA normalización de estado por nivel que aplica el panel
@@ -5832,11 +5824,25 @@ def _filtrar_registros_validacion_sicoe(
 
 
 def _parse_capas_validacion_op(val: Optional[str]) -> str:
-    """AND por defecto. OR acepta variantes en español / inglés."""
+    """
+    Legado: and/or global entre capas.
+
+    La combinación canónica ya no usa este valor (OR dentro del nivel /
+    AND entre niveles en ``_so_registros_q_y_capas_validacion`` y filtros en memoria).
+    Se conserva el parseo por compatibilidad de query params / plantillas.
+    """
     s = (str(val or "").strip().lower())
     if s in ("or", "o", "||", "any", "cualquiera"):
         return "or"
     return "and"
+
+
+def _sicoe_defer_capas_or_global(capas: Optional[List[dict]], op: Optional[str], estado=None) -> bool:
+    """
+    Antes: con ``validacion_capas_op=or`` se difería el SQL y se filtraba en memoria.
+    Ahora la combinación por nivel vive en SQL; no diferir.
+    """
+    return False
 
 
 def _normalize_actas_filtro_list(actas_filtro_json: Optional[str], acta_rpo_legacy: Optional[int]) -> List[int]:
@@ -6120,27 +6126,27 @@ def _filtrar_registros_validacion_capas_sicoe(
     op: str = "and",
     contrato_id: Optional[int] = None,
 ) -> list:
-    """AND: todas las capas (legado). OR: basta que el registro cumpla una capa cualquiera."""
+    """
+    Combinación canónica: OR entre estados del mismo nivel, AND entre niveles.
+    ``op`` se ignora (legado ``validacion_capas_op``); se conserva en la firma.
+    """
     if not capas:
         return regs
-    o = _parse_capas_validacion_op(op)
-    if o == "or" and len(capas) > 1:
-        return [
-            reg for reg in regs
-            if any(
-                _registro_cumple_capa_validacion_sicoe(reg, c, reporte_row, contrato_id)
-                for c in capas
-            )
-        ]
-    out = regs
-    for c in capas:
-        fld = c.get("campo") or _capa_campo_validacion(c)
-        if not fld:
-            continue
-        out = _filtrar_registros_validacion_por_campo(
-            out, fld, c.get("estado"), reporte_row, contrato_id
+    from sicoe_capas_validacion_combinacion import filtrar_registros_capas_agrupadas
+
+    _ = op  # legado; no define la combinación
+
+    def _cumple(reg, capa):
+        return _registro_cumple_capa_validacion_sicoe(
+            reg, capa, reporte_row, contrato_id
         )
-    return out
+
+    return filtrar_registros_capas_agrupadas(
+        regs,
+        capas,
+        campo_fn=_capa_campo_validacion,
+        cumple_capa_fn=_cumple,
+    )
 
 
 # ─────────────────────────────────────────────
@@ -22894,11 +22900,8 @@ def buscar_reportes_obra(
         acta_rpo = None
     _cap_op_buscar = _parse_capas_validacion_op(validacion_capas_op)
     _rev_modo = _sicoe_reversion_modo_filtro(estado, current_user)
-    _defer_capas_or_grilla = (
-        bool(capas_v)
-        and not _estado_filtro_omite_validacion_por_cargo(estado)
-        and len(capas_v) > 1
-        and _cap_op_buscar == "or"
+    _defer_capas_or_grilla = _sicoe_defer_capas_or_global(
+        capas_v, _cap_op_buscar, estado
     )
     _nivel_l = None
     _ev_l = None
@@ -24602,11 +24605,8 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
     if consulta_directa_identificador:
         capas_exp_export = []
     _cap_op_ex = _parse_capas_validacion_op(body.validacion_capas_op)
-    _defer_capas_or_export = (
-        bool(capas_exp_export)
-        and len(capas_exp_export) > 1
-        and _cap_op_ex == "or"
-        and not _estado_filtro_omite_validacion_por_cargo(body.estado)
+    _defer_capas_or_export = _sicoe_defer_capas_or_global(
+        capas_exp_export, _cap_op_ex, body.estado
     )
 
     items_export_norm = _normalize_items_filtro_list(body.items_filtro, body.item)
@@ -24998,11 +24998,8 @@ def exportar_registros_sicoe(
     if consulta_directa_identificador:
         capas_exp_export = []
     _cap_op_ex = _parse_capas_validacion_op(body.validacion_capas_op)
-    _defer_capas_or_export = (
-        bool(capas_exp_export)
-        and len(capas_exp_export) > 1
-        and _cap_op_ex == "or"
-        and not _estado_filtro_omite_validacion_por_cargo(body.estado)
+    _defer_capas_or_export = _sicoe_defer_capas_or_global(
+        capas_exp_export, _cap_op_ex, body.estado
     )
 
     items_export_norm = _normalize_items_filtro_list(body.items_filtro, body.item)
@@ -25413,20 +25410,24 @@ def _sicoe_registro_cumple_estado_capa_ui(reg: dict, fld: str, ev: str, contrato
 
 
 def _sicoe_registros_postfiltro_capas_norm(regs: list, capas: List[dict], contrato_id: int) -> list:
-    """Tras el fetch SQL: alinear con dashboard (norm) en capas de validación."""
+    """Tras el fetch SQL: misma combinación canónica (OR mismo nivel / AND entre niveles)."""
     if not regs or not capas:
         return regs
-    out = regs
-    for capa in capas:
+    from sicoe_capas_validacion_combinacion import filtrar_registros_capas_agrupadas
+
+    def _cumple(reg, capa):
         fld = capa.get("campo") or _capa_campo_validacion(capa)
         ev = (capa.get("estado") or "").strip()
         if not fld or not ev:
-            continue
-        out = [
-            r for r in out
-            if _sicoe_registro_cumple_estado_capa_ui(r, fld, ev, contrato_id)
-        ]
-    return out
+            return False
+        return _sicoe_registro_cumple_estado_capa_ui(reg, fld, ev, contrato_id)
+
+    return filtrar_registros_capas_agrupadas(
+        regs,
+        capas,
+        campo_fn=_capa_campo_validacion,
+        cumple_capa_fn=_cumple,
+    )
 
 
 def _sicoe_analisis_verificacion_totales(
@@ -26033,11 +26034,8 @@ def analisis_registros_obra(
         _s_l = semana_id
         _rp_l = reporte_ids_base
         _cap_op_ana = _parse_capas_validacion_op(validacion_capas_op)
-        _defer_capas_or_ana = (
-            bool(capas_ana)
-            and len(capas_ana) > 1
-            and _cap_op_ana == "or"
-            and not _estado_filtro_omite_validacion_por_cargo(estado)
+        _defer_capas_or_ana = _sicoe_defer_capas_or_global(
+            capas_ana, _cap_op_ana, estado
         )
         _capas_sql = None if _defer_capas_or_ana else capas_ana
         _nr = numero_registro
@@ -27123,11 +27121,8 @@ def obtener_reporte(
         actas_rpo_detalle_norm = []
     capas_aplican_a_lineas = bool(capas_v) and not _estado_filtro_omite_validacion_por_cargo(estado)
     _cap_op_det = _parse_capas_validacion_op(validacion_capas_op)
-    _defer_capas_or_detalle = (
-        capas_aplican_a_lineas
-        and bool(capas_v)
-        and len(capas_v) > 1
-        and _cap_op_det == "or"
+    _defer_capas_or_detalle = _sicoe_defer_capas_or_global(
+        capas_v if capas_aplican_a_lineas else None, _cap_op_det, estado
     )
 
     reg_tag_detalle = None

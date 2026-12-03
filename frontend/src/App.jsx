@@ -2088,29 +2088,6 @@ function sicoeCapasPermitenValidacionMasiva(capas) {
   return true
 }
 
-/** Todas las capas usan nivel 1–6 y comparten el mismo campo en `so_registros` (nivelX_estado). */
-function sicoeCapasMismoCampoValidacionNiveles(capas) {
-  if (!Array.isArray(capas) || capas.length < 2) return false
-  const cmap = {
-    1: 'nivel1_estado',
-    2: 'nivel2_estado',
-    3: 'nivel3_estado',
-    4: 'nivel4_estado',
-    5: 'nivel5_estado',
-    6: 'nivel6_estado',
-  }
-  let fld = null
-  for (const c of capas) {
-    if (c?.nivel == null || c.nivel === '') return false
-    const n = parseInt(c.nivel, 10)
-    if (!Number.isFinite(n) || n < 1 || n > 6) return false
-    const f = cmap[n]
-    if (fld == null) fld = f
-    else if (f !== fld) return false
-  }
-  return fld != null
-}
-
 /** Arma query `item` (legado) o `items_filtro` + `items_filtro_op` alineado con backend. */
 function sicoeAppendItemsFiltroToSearchParams(params, filtros, itemsChips, itemsOp) {
   const draft = String(filtros?.item || '').trim()
@@ -12216,7 +12193,6 @@ function ModuloSicoeObra({
   }
 
   const [capasValidacionOp, setCapasValidacionOp] = useState('and')
-  const [sicoeModalCombCapas, setSicoeModalCombCapas] = useState(null)
   const [capaTemp, setCapaTemp] = useState({ nivel: '', estado: '' })
 
   const filtrosSicoeRef = useRef(filtros)
@@ -13487,7 +13463,6 @@ function ModuloSicoeObra({
     capasSicoeRef.current = []
     capasValidacionOpRef.current = 'and'
     sicoeSyncOfferCapasRef.current = null
-    setSicoeModalCombCapas(null)
     setCapaTemp({ nivel: '', estado: '' })
     setItemsFiltroChips([])
     itemsFiltroChipsRef.current = []
@@ -13850,17 +13825,7 @@ function ModuloSicoeObra({
   const inpStyle = { background: t.inputBg, border: `1px solid ${t.border}`, borderRadius: '7px', padding: '5px 9px', color: t.text, fontSize: 'var(--cc-sm)', outline: 'none' }
   const selStyle = { ...inpStyle, cursor: 'pointer' }
   const sicoePuedeRefinar = true
-  const sicoeAvisoCapasYImposibleMismoNivel = useMemo(() => {
-    if (capasValidacion.length < 2 || capasValidacionOp !== 'and') return ''
-    if (!sicoeCapasMismoCampoValidacionNiveles(capasValidacion)) return ''
-    const estados = new Set(capasValidacion.map((c) => String(c?.estado || '').trim()).filter(Boolean))
-    if (estados.size < 2) return ''
-    return 'Con Y (todas) y varios estados distintos en el mismo nivel de validación, una línea no puede cumplir todas las capas (por ejemplo «Pendiente» y «No revisado» a la vez en ese nivel). El resultado vacío es normal. Usa O (cualquiera) para ver líneas que cumplan cualquiera de los estados elegidos.'
-  }, [capasValidacion, capasValidacionOp])
-  const sicoeModalCombinaMismoNivel = Boolean(
-    sicoeModalCombCapas?.pending
-    && sicoeCapasMismoCampoValidacionNiveles([...capasValidacion, sicoeModalCombCapas.pending]),
-  )
+  const sicoeAvisoCapasYImposibleMismoNivel = ''
   const filtroLbl = { fontSize: 'var(--cc-caption)', fontWeight: '800', color: t.textMuted, letterSpacing: '0.45px', textTransform: 'uppercase', marginBottom: '2px' }
   const filtroCard = {
     padding: '8px 10px',
@@ -14129,112 +14094,6 @@ function ModuloSicoeObra({
             </div>
           </div>
         </div>
-      )}
-
-      {sicoeModalCombCapas?.pending && (
-        <Modal t={t} onClose={() => setSicoeModalCombCapas(null)} width="500px">
-          <div style={{ margin: '-12px 0 0' }}>
-            <h3 style={{ margin: '0 0 10px', color: t.text, fontSize: 'var(--cc-h1)', fontWeight: '800' }}>
-              Combinar capas de validación
-            </h3>
-            <p style={{ margin: 0, color: t.textMuted, fontSize: 'var(--cc-body)', lineHeight: 1.5 }}>
-              Añadirás una capa más al filtro. Elige cómo debe combinarse con las existentes:
-            </p>
-            <ul style={{ margin: '12px 0 0', paddingLeft: '20px', color: t.text, fontSize: 'var(--cc-sm)', lineHeight: 1.55 }}>
-              <li><strong style={{ color: t.primary }}>Y (todas)</strong>: cada registro debe cumplir <em>todas</em> las capas a la vez. Recomendado: más rápido y acotado.</li>
-              <li><strong style={{ color: t.primary }}>O (cualquiera)</strong>: basta con que cumpla <em>al menos una</em> de las capas.</li>
-            </ul>
-            <div style={{
-              marginTop: '12px', padding: '10px 12px', borderRadius: '10px',
-              background: 'rgba(220,38,38,0.10)', border: '1px solid rgba(220,38,38,0.45)',
-              color: '#b91c1c', fontSize: 'var(--cc-sm)', fontWeight: 700, lineHeight: 1.5,
-            }}>
-              ⚠ <strong>O (cualquiera)</strong> puede demorar la carga: trae <strong>todos</strong> los registros que
-              cumplan al menos una capa. Si no lo necesitas, deja <strong>Y (todas)</strong>.
-            </div>
-            {sicoeModalCombinaMismoNivel && (
-              <div style={{
-                marginTop: '14px', padding: '10px 12px', borderRadius: '10px',
-                background: 'rgba(234,179,8,0.14)', border: '1px solid rgba(234,179,8,0.45)',
-                color: t.text, fontSize: 'var(--cc-sm)', lineHeight: 1.5,
-              }}>
-                <strong style={{ color: '#b45309' }}>Mismo nivel de validación.</strong>
-                {' '}Para combinar estados distintos (p. ej. Pendiente y No revisado) en ese nivel, elige <strong>O (cualquiera)</strong>.
-                Con <strong>Y (todas)</strong> una sola línea tendría que cumplir ambos estados en el mismo campo (no aplica).
-              </div>
-            )}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '22px', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                onClick={() => setSicoeModalCombCapas(null)}
-                style={{ flex: '1 1 120px', background: t.bg, border: `1px solid ${t.border}`, borderRadius: '10px', padding: '12px 16px', color: t.textMuted, fontWeight: '700', cursor: 'pointer' }}
-              >Cancelar</button>
-              {sicoeModalCombinaMismoNivel ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = sicoeModalCombCapas.pending
-                      const nextCapas = [...capasValidacion, p]
-                      setCapasValidacion(nextCapas)
-                      setCapasValidacionOp('or')
-                      capasValidacionOpRef.current = 'or'
-                      setCapaTemp({ nivel: '', estado: '' })
-                      setSicoeModalCombCapas(null)
-                      aplicarFiltrosSicoeYBuscar(filtrosSicoeRef.current, { capasOverride: nextCapas, capasOpOverride: 'or' })
-                    }}
-                    style={{ flex: '1 1 160px', background: t.primary, border: 'none', borderRadius: '10px', padding: '12px 16px', color: '#fff', fontWeight: '800', cursor: 'pointer' }}
-                  >O — cualquiera (recomendado)</button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = sicoeModalCombCapas.pending
-                      const nextCapas = [...capasValidacion, p]
-                      setCapasValidacion(nextCapas)
-                      setCapasValidacionOp('and')
-                      capasValidacionOpRef.current = 'and'
-                      setCapaTemp({ nivel: '', estado: '' })
-                      setSicoeModalCombCapas(null)
-                      aplicarFiltrosSicoeYBuscar(filtrosSicoeRef.current, { capasOverride: nextCapas, capasOpOverride: 'and' })
-                    }}
-                    style={{ flex: '1 1 140px', background: t.bg, border: `2px solid ${t.border}`, borderRadius: '10px', padding: '12px 16px', color: t.textMuted, fontWeight: '800', cursor: 'pointer' }}
-                  >Y — todas</button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = sicoeModalCombCapas.pending
-                      const nextCapas = [...capasValidacion, p]
-                      setCapasValidacion(nextCapas)
-                      setCapasValidacionOp('and')
-                      capasValidacionOpRef.current = 'and'
-                      setCapaTemp({ nivel: '', estado: '' })
-                      setSicoeModalCombCapas(null)
-                      aplicarFiltrosSicoeYBuscar(filtrosSicoeRef.current, { capasOverride: nextCapas, capasOpOverride: 'and' })
-                    }}
-                    style={{ flex: '1 1 140px', background: t.bg, border: `2px solid ${t.primary}`, borderRadius: '10px', padding: '12px 16px', color: t.primary, fontWeight: '800', cursor: 'pointer' }}
-                  >Y — todas</button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = sicoeModalCombCapas.pending
-                      const nextCapas = [...capasValidacion, p]
-                      setCapasValidacion(nextCapas)
-                      setCapasValidacionOp('or')
-                      capasValidacionOpRef.current = 'or'
-                      setCapaTemp({ nivel: '', estado: '' })
-                      setSicoeModalCombCapas(null)
-                      aplicarFiltrosSicoeYBuscar(filtrosSicoeRef.current, { capasOverride: nextCapas, capasOpOverride: 'or' })
-                    }}
-                    style={{ flex: '1 1 160px', background: t.primary, border: 'none', borderRadius: '10px', padding: '12px 16px', color: '#fff', fontWeight: '800', cursor: 'pointer' }}
-                  >O — cualquiera</button>
-                </>
-              )}
-            </div>
-          </div>
-        </Modal>
       )}
 
       {/* ── Header ── */}

@@ -127,14 +127,24 @@ function registroCumpleUnaCapaValidacion(reg, capa) {
 
 /**
  * Filtra registros por capas de validación.
- * `op`: 'and' (todas) o 'or' (cualquiera), alineado con `validacion_capas_op` del backend.
+ * Combinación canónica: OR entre estados del mismo nivel; AND entre niveles.
+ * `op` se ignora (legado validacion_capas_op).
  */
 function aplicarCapasFiltro(registros, capas, op = 'and') {
   if (!capas || capas.length === 0) return registros
-  const o = (op || 'and').toLowerCase() === 'or' ? 'or' : 'and'
+  void op
+  const groups = new Map()
+  for (const c of capas) {
+    const n = c?.nivel != null && c.nivel !== '' ? Number(c.nivel) : null
+    const key = Number.isFinite(n) ? `nivel${n}_estado` : (c?.campo || c?.cargo_id || 'x')
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(c)
+  }
   return registros.filter((reg) => {
-    if (o === 'or') return capas.some((c) => registroCumpleUnaCapaValidacion(reg, c))
-    return capas.every((c) => registroCumpleUnaCapaValidacion(reg, c))
+    for (const group of groups.values()) {
+      if (!group.some((c) => registroCumpleUnaCapaValidacion(reg, c))) return false
+    }
+    return true
   })
 }
 

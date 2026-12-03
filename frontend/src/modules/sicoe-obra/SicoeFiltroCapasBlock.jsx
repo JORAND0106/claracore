@@ -1,10 +1,13 @@
 /**
  * Capas de validación (nivel + estado) dentro del modal de filtros SicoeObra.
+ * Combinación fija: OR entre estados del mismo nivel; AND entre niveles.
  */
+import { sicoeResumenCapasValidacion } from './sicoeCapasValidacionCombinacion.js'
+
 export default function SicoeFiltroCapasBlock({
   t,
   capas,
-  capasOp,
+  capasOp: _capasOp,
   onCapasChange,
   onCapasOpChange,
   capaTemp,
@@ -12,8 +15,8 @@ export default function SicoeFiltroCapasBlock({
   nivelesDisponibles,
   encabezadoPorNivel,
   estiloChipCapa,
-  onPedirCombinacion,
-  avisoCapasY,
+  onPedirCombinacion: _onPedirCombinacion,
+  avisoCapasY: _avisoCapasY,
   nivelMaximo = null,
 }) {
   const inp = {
@@ -30,19 +33,25 @@ export default function SicoeFiltroCapasBlock({
   const agregarCapa = () => {
     if (!capaTemp.nivel || !capaTemp.estado) return
     const nueva = { nivel: capaTemp.nivel, estado: capaTemp.estado }
-    if (capas.length >= 1) {
-      onPedirCombinacion?.(nueva)
-    } else {
-      onCapasChange([...capas, nueva])
+    const dup = (capas || []).some(
+      (c) => Number(c.nivel) === Number(nueva.nivel) && String(c.estado) === String(nueva.estado),
+    )
+    if (dup) {
       onCapaTempChange({ nivel: '', estado: '' })
+      return
     }
+    onCapasChange([...(capas || []), nueva])
+    onCapasOpChange?.('and')
+    onCapaTempChange({ nivel: '', estado: '' })
   }
 
   const quitarCapa = (i) => {
     const n = capas.filter((_, j) => j !== i)
     onCapasChange(n)
-    if (n.length <= 1) onCapasOpChange('and')
+    if (n.length <= 1) onCapasOpChange?.('and')
   }
+
+  const resumen = sicoeResumenCapasValidacion(capas, encabezadoPorNivel)
 
   return (
     <div>
@@ -95,47 +104,19 @@ export default function SicoeFiltroCapasBlock({
         </button>
       </div>
 
-      {capas.length >= 2 && (
-        <div style={{ marginBottom: 8 }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-            <span style={{ fontSize: 'var(--cc-caption)', color: t.textMuted, fontWeight: 700 }}>Combinar capas:</span>
-            <button
-              type="button"
-              onClick={() => onCapasOpChange('and')}
-              style={{
-                fontSize: 'var(--cc-caption)', fontWeight: 800, padding: '2px 8px', borderRadius: 6, cursor: 'pointer',
-                border: `1px solid ${capasOp === 'and' ? t.primary : t.border}`,
-                background: capasOp === 'and' ? `${t.primary}18` : t.bg,
-                color: capasOp === 'and' ? t.primary : t.textMuted,
-              }}
-            >
-              Y (todas)
-            </button>
-            <button
-              type="button"
-              onClick={() => onCapasOpChange('or')}
-              style={{
-                fontSize: 'var(--cc-caption)', fontWeight: 800, padding: '2px 8px', borderRadius: 6, cursor: 'pointer',
-                border: `1px solid ${capasOp === 'or' ? '#dc2626' : t.border}`,
-                background: capasOp === 'or' ? 'rgba(220,38,38,0.12)' : t.bg,
-                color: capasOp === 'or' ? '#dc2626' : t.textMuted,
-              }}
-            >
-              O (cualquiera)
-            </button>
-          </div>
-
-          {capasOp === 'or' && (
-            <div style={{
-              marginTop: 8, padding: '8px 10px', borderRadius: 8,
-              background: 'rgba(220,38,38,0.10)', border: '1px solid rgba(220,38,38,0.45)',
-              color: '#b91c1c', fontSize: 'var(--cc-caption)', fontWeight: 700, lineHeight: 1.45,
-            }}>
-              ⚠ Con <strong>O (cualquiera)</strong> la búsqueda puede demorarse: trae <strong>todos</strong> los
-              registros que cumplan al menos una de las capas. Use <strong>Y (todas)</strong> para resultados
-              acotados y rápidos.
-            </div>
-          )}
+      {(capas || []).length >= 1 && (
+        <div style={{
+          marginBottom: 8, padding: '8px 10px', borderRadius: 8,
+          background: `${t.primary}10`, border: `1px solid ${t.primary}33`,
+          color: t.textMuted, fontSize: 'var(--cc-caption)', lineHeight: 1.45,
+        }}>
+          Los estados de un mismo nivel se suman (<strong style={{ color: t.text }}>o</strong>);
+          {' '}niveles distintos se cruzan con el resto de filtros.
+          {resumen ? (
+            <>
+              {' '}Criterio: <strong style={{ color: t.text }}>{resumen}</strong>
+            </>
+          ) : null}
         </div>
       )}
 
@@ -159,15 +140,6 @@ export default function SicoeFiltroCapasBlock({
           )
         })}
       </div>
-
-      {avisoCapasY ? (
-        <div style={{
-          fontSize: 'var(--cc-caption)', color: '#92400e', marginTop: 8, lineHeight: 1.45,
-          padding: '8px 10px', borderRadius: 8, background: 'rgba(234,179,8,0.16)', border: '1px solid rgba(234,179,8,0.4)',
-        }}>
-          {avisoCapasY}
-        </div>
-      ) : null}
 
       {nivelMaximo != null && capas.some((c) => Number(c.nivel) === Number(nivelMaximo) && c.estado === 'Aprobado') ? (
         <div style={{
