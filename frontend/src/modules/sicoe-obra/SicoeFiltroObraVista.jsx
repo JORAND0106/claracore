@@ -10,6 +10,7 @@ import {
   sicoeFSicoeVacios,
   sicoeFiltroSnapshot,
 } from './sicoeFiltroCatalogo'
+import { sicoeResumenCapasValidacion } from './sicoeCapasValidacionCombinacion.js'
 import { useClaraViewport } from '../../useClaraViewport'
 
 /**
@@ -86,8 +87,10 @@ export default function SicoeFiltroObraVista({
     const out = []
     for (const key of keys) {
       if (key === '_capas') {
-        const n = (bundleAplicado?.capasValidacion || []).length
-        out.push({ key: '_capas', label: 'Validación', value: `${n} capa${n === 1 ? '' : 's'}` })
+        const capas = bundleAplicado?.capasValidacion || []
+        const value = sicoeResumenCapasValidacion(capas, encabezadoPorNivel)
+          || `${capas.length} capa${capas.length === 1 ? '' : 's'}`
+        out.push({ key: '_capas', label: 'Validación', value })
         continue
       }
       if (key === '_fechas_usuario') {

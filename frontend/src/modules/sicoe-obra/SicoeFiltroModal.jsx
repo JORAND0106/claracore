@@ -74,7 +74,6 @@ export default function SicoeFiltroModal({
   const [draftCapas, setDraftCapas] = useState([])
   const [draftCapasOp, setDraftCapasOp] = useState('and')
   const [capaTemp, setCapaTemp] = useState({ nivel: '', estado: '' })
-  const [combCapasPendiente, setCombCapasPendiente] = useState(null)
   const [plantillas, setPlantillas] = useState([])
   const [nombrePlantilla, setNombrePlantilla] = useState('')
   const [guardandoPlantilla, setGuardandoPlantilla] = useState(false)
@@ -108,7 +107,6 @@ export default function SicoeFiltroModal({
     setDraftCapas(Array.isArray(snap.capasValidacion) ? [...snap.capasValidacion] : [])
     setDraftCapasOp(snap.capasValidacionOp || 'and')
     setCapaTemp({ nivel: '', estado: '' })
-    setCombCapasPendiente(null)
     setTab('libre')
     setSeccionesAbiertas(Object.fromEntries(seccionIds.map((sid) => [sid, sid === 'reporte'])))
   }, [open, bundleAplicado, seccionIds])
@@ -272,7 +270,6 @@ export default function SicoeFiltroModal({
     setDraftCapas([])
     setDraftCapasOp('and')
     setCapaTemp({ nivel: '', estado: '' })
-    setCombCapasPendiente(null)
   }
 
   const ejecutarBuscar = () => {
@@ -536,46 +533,9 @@ export default function SicoeFiltroModal({
                             nivelesDisponibles={nivelesDisponibles}
                             encabezadoPorNivel={encabezadoPorNivel}
                             estiloChipCapa={estiloChipCapa}
-                            onPedirCombinacion={(nueva) => setCombCapasPendiente(nueva)}
                             avisoCapasY={avisoCapasY}
                             nivelMaximo={nivelMaximo}
                           />
-                          {combCapasPendiente && (
-                            <div style={{ marginTop: 10, padding: 10, borderRadius: 8, border: `1px solid ${t.border}`, background: t.bgCard }}>
-                              <div style={{ fontSize: cc.caption, color: t.textMuted, marginBottom: 8 }}>
-                                ¿Cómo combinar la nueva capa con las existentes?
-                              </div>
-                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setDraftCapas((p) => [...p, combCapasPendiente])
-                                    setDraftCapasOp('and')
-                                    setCapaTemp({ nivel: '', estado: '' })
-                                    setCombCapasPendiente(null)
-                                  }}
-                                  style={{ ...btnSec, background: t.primary, color: '#fff', border: 'none' }}
-                                >
-                                  Y (todas)
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setDraftCapas((p) => [...p, combCapasPendiente])
-                                    setDraftCapasOp('or')
-                                    setCapaTemp({ nivel: '', estado: '' })
-                                    setCombCapasPendiente(null)
-                                  }}
-                                  style={{ ...btnSec, background: t.primary, color: '#fff', border: 'none' }}
-                                >
-                                  O (cualquiera)
-                                </button>
-                                <button type="button" onClick={() => setCombCapasPendiente(null)} style={btnSec}>
-                                  Cancelar
-                                </button>
-                              </div>
-                            </div>
-                          )}
                         </div>
                       )}
                     </div>
