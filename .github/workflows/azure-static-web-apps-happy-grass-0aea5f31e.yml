@@ -44,11 +44,31 @@ jobs:
         run: npm ci
       - name: Run esquema contract tests
         run: npm run test:esquema
+      - name: Run SicoeObra filter combination contract tests
+        run: npm run test:sicoe-filtros
+
+  # Contrato de filtros SicoeObra (backend): bloquea publicación si falla el AND de filtros.
+  sicoe_filtros_contrato:
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
+    runs-on: ubuntu-latest
+    name: sicoe-filtros-contrato
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: pip install pytest
+      - name: Run SicoeObra filter combination tests
+        run: PYTHONPATH=. pytest tests/test_sicoe_filtros_combinacion.py tests/test_sicoe_capas_validacion_combinacion.py tests/test_sicoe_capitulos_efectivos_filtro.py -q
 
   build_and_deploy_job:
     # Solo production hasta liberar cupo de staging en Azure.
     if: github.event_name == 'push'
-    needs: [esquema_contrato]
+    needs: [esquema_contrato, sicoe_filtros_contrato]
     runs-on: ubuntu-latest
     name: Build and Deploy Job
     steps:

@@ -7,7 +7,7 @@ vía ítems del listado evita vaciar la consulta.
 """
 from __future__ import annotations
 
-from typing import Callable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, List, Optional, Sequence, Set, Tuple  # Callable used below
 
 NormCapFn = Callable[[Optional[str]], str]
 ListadoIdxLoader = Callable[[int], dict]
@@ -85,8 +85,12 @@ def apply_capitulos_efectivos_to_q(
     norm_cap: Optional[NormCapFn] = None,
 ):
     """
-    ``capitulo IN aliases OR item_numero IN ítems_del_capítulo_listado``.
-    Si no hay ítems expandibles, cae al filtro exacto histórico.
+    Candidatos SQL: ``capitulo IN aliases OR item_numero IN ítems_del_capítulo``.
+
+    El OR por ítem es solo para no perder líneas cuyo ``capitulo`` guardado no
+    coincide con el del Listado. **Siempre** debe aplicarse después
+    ``filtrar_regs_por_capitulos_efectivos`` (AND con capítulo efectivo), si no
+    un ítem homónimo de otro capítulo (p. ej. 8.07 ETB vs CODENSA) se cuela.
     """
     caps_in = [str(c).strip() for c in (capitulos or []) if c is not None and str(c).strip()]
     if not caps_in:
@@ -106,3 +110,46 @@ def apply_capitulos_efectivos_to_q(
         return q.or_(f"capitulo.in.({caps_csv}),item_numero.in.({items_csv})")
     except Exception:
         return apply_capitulos_exactos_to_q(q, caps_use)
+
+
+def capitulo_efectivo_coincide(
+    capitulo_efectivo: Optional[str],
+    capitulos_filtro: Sequence[str],
+    *,
+    norm_cap: Optional[NormCapFn] = None,
+) -> bool:
+    """True si el capítulo efectivo del ítem está en el filtro de capítulos."""
+    wanted_raw = {str(c).strip() for c in (capitulos_filtro or []) if c is not None and str(c).strip()}
+    if not wanted_raw:
+        return True
+    ce = str(capitulo_efectivo or "").strip()
+    if ce in wanted_raw:
+        return True
+    if norm_cap is None:
+        return False
+    wanted_norm = {norm_cap(c) for c in wanted_raw}
+    wanted_norm.discard("")
+    return bool(ce) and norm_cap(ce) in wanted_norm
+
+
+def filtrar_regs_por_capitulos_efectivos(
+    regs: Sequence[dict],
+    capitulos_filtro: Sequence[str],
+    *,
+    cap_efectivo_fn: Callable[[dict], str],
+    norm_cap: Optional[NormCapFn] = None,
+) -> List[dict]:
+    """
+    AND de capítulo por capítulo efectivo del ítem (no solo el texto guardado).
+
+    Debe correr tras el SQL expandido; corta homónimos de ítem en otros capítulos.
+    """
+    caps = [str(c).strip() for c in (capitulos_filtro or []) if c is not None and str(c).strip()]
+    if not caps:
+        return list(regs or [])
+    out: List[dict] = []
+    for reg in regs or []:
+        ce = cap_efectivo_fn(reg)
+        if capitulo_efectivo_coincide(ce, caps, norm_cap=norm_cap):
+            out.append(reg)
+    return out

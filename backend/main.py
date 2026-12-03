@@ -5550,18 +5550,25 @@ def _sicoe_collect_reporte_ids_misma_linea(
     _postfiltrar_capas_norm = bool(
         capas_ok and capas_v and not _estado_filtro_omite_validacion_por_cargo(estado)
     )
+    _postfiltrar_caps_eff = bool(caps_eff)
     # El postfiltro usa _sicoe_registro_cumple_capa_matriz: necesita item_numero + todos los
     # nivelX_estado (prerrequisitos). Si solo se trae la columna de la capa filtrada, el
     # postfiltro descarta TODAS las filas → panel con datos y grilla vacía.
-    _select_ids_cols = (
-        f"reporte_id,item_numero,{SICOE_SELECT_NIVELES_ESTADO}"
-        if _postfiltrar_capas_norm
-        else "reporte_id"
-    )
+    # Capítulo efectivo: hace falta capitulo + item_numero para resolver Listado.
+    if _postfiltrar_capas_norm:
+        _select_ids_cols = f"reporte_id,capitulo,item_numero,{SICOE_SELECT_NIVELES_ESTADO}"
+    elif _postfiltrar_caps_eff:
+        _select_ids_cols = "reporte_id,capitulo,item_numero"
+    else:
+        _select_ids_cols = "reporte_id"
 
     def _ids_agregar_filas(filas):
         if not filas:
             return
+        if _postfiltrar_caps_eff:
+            filas = _sicoe_registros_postfiltro_capitulos_efectivos(
+                filas, caps_eff, contrato_id
+            )
         if _postfiltrar_capas_norm:
             filas = _sicoe_registros_postfiltro_capas_norm(filas, capas_v, contrato_id)
         for _f in filas:
@@ -5927,8 +5934,8 @@ def _apply_capitulos_efectivos_to_so_registros_q(
     contrato_id: Optional[int] = None,
 ):
     """
-    Filtro de capítulo alineado a capítulo efectivo del Listado del contrato activo.
-    ``capitulo IN aliases OR item_numero IN ítems_del_capítulo_listado``.
+    Candidatos SQL por capítulo efectivo (aliases ∪ ítems del Listado).
+    Obliga postfiltro ``_sicoe_registros_postfiltro_capitulos_efectivos``.
     """
     from sicoe_capitulos_efectivos import apply_capitulos_efectivos_to_q
 
@@ -5937,6 +5944,48 @@ def _apply_capitulos_efectivos_to_so_registros_q(
         capitulos or [],
         contrato_id=contrato_id,
         load_listado_idx=_listado_precios_vu_by_cap_item,
+        norm_cap=_dash_norm_capitulo_key_py,
+    )
+
+
+def _sicoe_registros_postfiltro_capitulos_efectivos(
+    regs: list,
+    capitulos: Optional[List[str]],
+    contrato_id: Optional[int],
+) -> list:
+    """
+    AND de capítulo por capítulo efectivo del ítem (Listado).
+
+    Corta ítems homónimos de otros capítulos que el SQL expandido pudo traer
+    (p. ej. 8.07 en ETB vs CODENSA con filtro «8.ETB…» + ítem 8.07).
+    """
+    caps = [str(c).strip() for c in (capitulos or []) if c is not None and str(c).strip()]
+    if not regs or not caps or contrato_id is None:
+        return regs or []
+    from listado_precios_meta import resolver_ficha_efectiva_sicoe
+    from sicoe_capitulos_efectivos import filtrar_regs_por_capitulos_efectivos
+
+    try:
+        cid = int(contrato_id)
+    except (TypeError, ValueError):
+        return regs
+    listado = _listado_precios_vu_by_cap_item(cid)
+
+    def _ce(reg: dict) -> str:
+        ficha = resolver_ficha_efectiva_sicoe(
+            reg,
+            listado,
+            norm_cap=_dash_norm_capitulo_key_py,
+            norm_item=_dash_norm_item_key_py,
+        )
+        return str(
+            ficha.get("capitulo_efectivo") or reg.get("capitulo") or ""
+        ).strip()
+
+    return filtrar_regs_por_capitulos_efectivos(
+        regs,
+        caps,
+        cap_efectivo_fn=_ce,
         norm_cap=_dash_norm_capitulo_key_py,
     )
 
@@ -23428,6 +23477,10 @@ def buscar_reportes_obra(
                         x for x in reg_estados
                         if not _sicoe_registro_tiene_item_asignado(x)
                     ]
+                if caps_buscar_norm:
+                    reg_estados = _sicoe_registros_postfiltro_capitulos_efectivos(
+                        reg_estados, caps_buscar_norm, contrato_id
+                    )
                 if _defer_capas_or_grilla:
                     reg_estados = _filtrar_registros_validacion_capas_sicoe(
                         reg_estados, capas_v, None, "or", contrato_id
@@ -24610,6 +24663,9 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
     )
 
     items_export_norm = _normalize_items_filtro_list(body.items_filtro, body.item)
+    caps_export_norm = _normalize_items_filtro_list(
+        getattr(body, "capitulos_filtro", None), body.capitulo
+    )
     _rev_modo_collect = _sicoe_reversion_modo_filtro(body.estado, current_user or {})
 
     def _aplicar_filtros_reg(q):
@@ -24623,8 +24679,10 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
             q = q.eq("acta_rpo_id", acta_id_filtro)
         if body.subcontratista_id is not None:
             q = q.eq("subcontratista_id", body.subcontratista_id)
-        if body.capitulo:
-            q = q.eq("capitulo", body.capitulo)
+        if caps_export_norm:
+            q = _apply_capitulos_efectivos_to_so_registros_q(
+                q, caps_export_norm, contrato_id=contrato_id
+            )
         q = _apply_item_patterns_to_so_registros_q(q, items_export_norm, body.items_filtro_op)
         if body.tramo:
             q = q.eq("tramo", body.tramo)
@@ -24696,6 +24754,10 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
                 r for r in batch
                 if not (str(r.get("item_numero") or "").strip())
             ]
+        if caps_export_norm:
+            batch = _sicoe_registros_postfiltro_capitulos_efectivos(
+                batch, caps_export_norm, contrato_id
+            )
         if _defer_capas_or_export and capas_exp_export:
             batch = _filtrar_registros_validacion_capas_sicoe(
                 batch, capas_exp_export, None, "or", contrato_id
@@ -25003,6 +25065,9 @@ def exportar_registros_sicoe(
     )
 
     items_export_norm = _normalize_items_filtro_list(body.items_filtro, body.item)
+    caps_export_norm = _normalize_items_filtro_list(
+        getattr(body, "capitulos_filtro", None), body.capitulo
+    )
     _rev_modo_export = _sicoe_reversion_modo_filtro(body.estado, current_user)
 
     # 3) Query base sobre so_registros
@@ -25017,8 +25082,10 @@ def exportar_registros_sicoe(
             q = q.eq("acta_rpo_id", acta_id_filtro)
         if body.subcontratista_id is not None:
             q = q.eq("subcontratista_id", body.subcontratista_id)
-        if body.capitulo:
-            q = q.eq("capitulo", body.capitulo)
+        if caps_export_norm:
+            q = _apply_capitulos_efectivos_to_so_registros_q(
+                q, caps_export_norm, contrato_id=contrato_id
+            )
         q = _apply_item_patterns_to_so_registros_q(q, items_export_norm, body.items_filtro_op)
         if body.tramo:
             q = q.eq("tramo", body.tramo)
@@ -25144,6 +25211,10 @@ def exportar_registros_sicoe(
                     break
                 off += batch_size + 1
         registros = _sicoe_enriquecer_registros_export(registros)
+        if caps_export_norm:
+            registros = _sicoe_registros_postfiltro_capitulos_efectivos(
+                registros, caps_export_norm, contrato_id
+            )
         if _defer_capas_or_export and registros:
             registros = _filtrar_registros_validacion_capas_sicoe(
                 registros, capas_exp_export, None, "or", contrato_id
@@ -25171,6 +25242,10 @@ def exportar_registros_sicoe(
         registros.extend(_fetch_by_reporte_id_list(chunk))
 
     registros = _sicoe_enriquecer_registros_export(registros)
+    if caps_export_norm:
+        registros = _sicoe_registros_postfiltro_capitulos_efectivos(
+            registros, caps_export_norm, contrato_id
+        )
     if _defer_capas_or_export and registros:
         registros = _filtrar_registros_validacion_capas_sicoe(
             registros, capas_exp_export, None, "or", contrato_id
@@ -26142,6 +26217,13 @@ def analisis_registros_obra(
 
     if capas_ana and registros and not _estado_filtro_omite_validacion_por_cargo(estado):
         registros = _sicoe_registros_postfiltro_capas_norm(registros, capas_ana, contrato_id)
+
+    # Capítulo + ítem (y capítulo solo): AND por capítulo efectivo del ítem.
+    # Sin esto, el SQL expandido (OR ítems del Listado) mete homónimos de otros capítulos.
+    if caps_ana and registros:
+        registros = _sicoe_registros_postfiltro_capitulos_efectivos(
+            registros, caps_ana, contrato_id
+        )
 
     _usa_costo_matriz = False  # Totales: regla canónica cant×VU listado (cap+ítem)
     _acta_id_verif = acta_id
@@ -27229,6 +27311,10 @@ def obtener_reporte(
             if len(batch) < page:
                 break
             off += page
+        if caps_detalle_norm:
+            out = _sicoe_registros_postfiltro_capitulos_efectivos(
+                out, caps_detalle_norm, contrato_id
+            )
         if _defer_capas_or_detalle:
             out = _filtrar_registros_validacion_capas_sicoe(
                 out, capas_v, None, "or", contrato_id
@@ -34246,34 +34332,29 @@ def sicoe_cantidades_por_item(
                 }
         enriched.append(row)
 
-    # Red de seguridad: si el filtro de capítulo vino del panel (efectivo), conservar
-    # solo filas cuyo capitulo_efectivo coincide (aunque el SQL ya expandió ítems).
+    # AND por capítulo efectivo (corta homónimos de ítem en otros capítulos).
     if caps_ana:
-        wanted_raw = {str(c).strip() for c in caps_ana if str(c).strip()}
-        wanted_norm = {_dash_norm_capitulo_key_py(c) for c in wanted_raw}
-        wanted_norm.discard("")
-        filtered = []
+        enriched = _sicoe_registros_postfiltro_capitulos_efectivos(
+            enriched, caps_ana, contrato_id
+        )
         items_seen = {}
         n_sin_precio = 0
         for row in enriched:
             ce = str(row.get("capitulo_efectivo") or row.get("capitulo") or "").strip()
-            if ce in wanted_raw or _dash_norm_capitulo_key_py(ce) in wanted_norm:
-                filtered.append(row)
-                it_k = str(row.get("item_numero") or "").strip()
-                if it_k:
-                    key_it = f"{ce}\u0001{it_k}"
-                    if key_it not in items_seen:
-                        items_seen[key_it] = {
-                            "capitulo": ce,
-                            "item": it_k,
-                            "item_descripcion": (row.get("item_descripcion") or "").strip() or None,
-                            "unidad": (row.get("unidad") or "").strip() or None,
-                            "vlr_unitario_listado": float(row.get("vlr_unitario_listado") or 0),
-                            "sin_precio_listado": bool(row.get("sin_precio_listado")),
-                        }
-                if it_k and row.get("sin_precio_listado"):
-                    n_sin_precio += 1
-        enriched = filtered
+            it_k = str(row.get("item_numero") or "").strip()
+            if it_k:
+                key_it = f"{ce}\u0001{it_k}"
+                if key_it not in items_seen:
+                    items_seen[key_it] = {
+                        "capitulo": ce,
+                        "item": it_k,
+                        "item_descripcion": (row.get("item_descripcion") or "").strip() or None,
+                        "unidad": (row.get("unidad") or "").strip() or None,
+                        "vlr_unitario_listado": float(row.get("vlr_unitario_listado") or 0),
+                        "sin_precio_listado": bool(row.get("sin_precio_listado")),
+                    }
+            if it_k and row.get("sin_precio_listado"):
+                n_sin_precio += 1
 
     n_items = len(items_seen)
     modo = "analisis" if n_items == 1 else ("general" if n_items > 1 or enriched else "vacio")
