@@ -5356,7 +5356,10 @@ def _sicoe_so_registros_q_linea_filtros_busqueda(
     if not caps_eff and capitulo is not None and str(capitulo).strip():
         caps_eff = [str(capitulo).strip()]
     if caps_eff:
-        q = _apply_capitulos_to_so_registros_q(q, caps_eff)
+        # Capítulo efectivo (Listado): no amarrar al texto exacto guardado en la línea.
+        q = _apply_capitulos_efectivos_to_so_registros_q(
+            q, caps_eff, contrato_id=contrato_id
+        )
     if competencia is not None and str(competencia).strip():
         q = q.eq("competencia", str(competencia).strip())
     q = _apply_item_patterns_to_so_registros_q(q, items_eff, items_op)
@@ -5885,11 +5888,51 @@ def _sicoe_resolve_acta_ids_por_rpo(contrato_id: int, rpo_list: List[int]) -> Li
 
 
 def _apply_capitulos_to_so_registros_q(q, capitulos: List[str]):
-    if not capitulos:
-        return q
-    if len(capitulos) == 1:
-        return q.eq("capitulo", capitulos[0])
-    return q.in_("capitulo", capitulos)
+    from sicoe_capitulos_efectivos import apply_capitulos_exactos_to_q
+
+    return apply_capitulos_exactos_to_q(q, capitulos or [])
+
+
+def _expand_capitulos_filtro_via_listado(
+    contrato_id: Optional[int],
+    capitulos: List[str],
+) -> Tuple[List[str], List[str]]:
+    """Expande capítulos efectivos del Listado a aliases + ítems (contrato activo)."""
+    from sicoe_capitulos_efectivos import expand_capitulos_filtro_via_listado
+
+    return expand_capitulos_filtro_via_listado(
+        contrato_id,
+        capitulos or [],
+        load_listado_idx=_listado_precios_vu_by_cap_item,
+        norm_cap=_dash_norm_capitulo_key_py,
+    )
+
+
+def _pg_in_list_quoted(vals: List[str]) -> str:
+    from sicoe_capitulos_efectivos import pg_in_list_quoted
+
+    return pg_in_list_quoted(vals or [])
+
+
+def _apply_capitulos_efectivos_to_so_registros_q(
+    q,
+    capitulos: List[str],
+    *,
+    contrato_id: Optional[int] = None,
+):
+    """
+    Filtro de capítulo alineado a capítulo efectivo del Listado del contrato activo.
+    ``capitulo IN aliases OR item_numero IN ítems_del_capítulo_listado``.
+    """
+    from sicoe_capitulos_efectivos import apply_capitulos_efectivos_to_q
+
+    return apply_capitulos_efectivos_to_q(
+        q,
+        capitulos or [],
+        contrato_id=contrato_id,
+        load_listado_idx=_listado_precios_vu_by_cap_item,
+        norm_cap=_dash_norm_capitulo_key_py,
+    )
 
 
 def _apply_acta_rpo_ids_to_so_registros_q(q, acta_rpo_ids: List[int]):
@@ -23318,7 +23361,9 @@ def buscar_reportes_obra(
                     if aids_linea_buscar:
                         q = _apply_acta_rpo_ids_to_so_registros_q(q, aids_linea_buscar)
                     if caps_buscar_norm:
-                        q = _apply_capitulos_to_so_registros_q(q, caps_buscar_norm)
+                        q = _apply_capitulos_efectivos_to_so_registros_q(
+                            q, caps_buscar_norm, contrato_id=contrato_id
+                        )
                     if subcontratista_id is not None:
                         q = q.eq("subcontratista_id", subcontratista_id)
                     q = _apply_item_patterns_to_so_registros_q(q, items_buscar_norm, items_buscar_op)
@@ -34054,13 +34099,12 @@ def sicoe_cantidades_por_item(
         ambito_fecha, tipo_fecha, fecha_desde, fecha_hasta, usuario_id, usuario_accion
     )
 
-    # No listar fotos_historial aquí: el detalle del reporte usa select(*) y la
-    # galería ya reintenta sin esa columna. Un SELECT explícito tumba /analisis
-    # si la migración aún no está aplicada.
+    # Select liviano para consolidada / CPI (sin historiales de gráfico/foto: no se
+    # usan en esta vista y en contratos grandes hinchan la respuesta hasta cortarla).
     cols = (
         "id,reporte_id,numero_registro,capitulo,item_numero,item_descripcion,unidad,"
         "competencia,longitud,ancho,espesor,cantidad,cantidad_total,observacion,"
-        "foto_url,foto_numero,grafico_url,grafico_numero,graficos_historial,"
+        "foto_url,foto_numero,grafico_url,grafico_numero,"
         "tramo,infraestructura,calzada,margen,abs_inicio,abs_final,nodo_ini,nodo_fin,"
         "pk_id_id,civ,ubicacion,coord_lat,coord_lng,bloqueado,acta_rpo_id,semana_id,"
         f"{SICOE_SELECT_NIVELES_ESTADO}"
@@ -34193,6 +34237,7 @@ def sicoe_cantidades_por_item(
             row["costo_directo_calc"] = cd_calc
         row.pop("costo_directo", None)
         row.pop("vlr_unitario", None)
+        # Incluye ítems sin precio en Listado (indicador sin_precio_listado); no se ocultan.
         if it_raw:
             key_it = f"{cap_eff}\u0001{it_raw}"
             if key_it not in items_seen:
@@ -34205,6 +34250,35 @@ def sicoe_cantidades_por_item(
                     "sin_precio_listado": sin_precio,
                 }
         enriched.append(row)
+
+    # Red de seguridad: si el filtro de capítulo vino del panel (efectivo), conservar
+    # solo filas cuyo capitulo_efectivo coincide (aunque el SQL ya expandió ítems).
+    if caps_ana:
+        wanted_raw = {str(c).strip() for c in caps_ana if str(c).strip()}
+        wanted_norm = {_dash_norm_capitulo_key_py(c) for c in wanted_raw}
+        wanted_norm.discard("")
+        filtered = []
+        items_seen = {}
+        n_sin_precio = 0
+        for row in enriched:
+            ce = str(row.get("capitulo_efectivo") or row.get("capitulo") or "").strip()
+            if ce in wanted_raw or _dash_norm_capitulo_key_py(ce) in wanted_norm:
+                filtered.append(row)
+                it_k = str(row.get("item_numero") or "").strip()
+                if it_k:
+                    key_it = f"{ce}\u0001{it_k}"
+                    if key_it not in items_seen:
+                        items_seen[key_it] = {
+                            "capitulo": ce,
+                            "item": it_k,
+                            "item_descripcion": (row.get("item_descripcion") or "").strip() or None,
+                            "unidad": (row.get("unidad") or "").strip() or None,
+                            "vlr_unitario_listado": float(row.get("vlr_unitario_listado") or 0),
+                            "sin_precio_listado": bool(row.get("sin_precio_listado")),
+                        }
+                if it_k and row.get("sin_precio_listado"):
+                    n_sin_precio += 1
+        enriched = filtered
 
     n_items = len(items_seen)
     modo = "analisis" if n_items == 1 else ("general" if n_items > 1 or enriched else "vacio")

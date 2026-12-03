@@ -124,10 +124,20 @@ export default function SicoeEjecucionConsolidadaVista({
   }, [])
 
   const abortRef = useRef(null)
+  const loadGenRef = useRef(0)
   const [ultimaCargaMs, setUltimaCargaMs] = useState(null)
+
+  const avisoConsultaFallida = (razon) => {
+    const detalle = String(razon || '').trim()
+    if (!detalle) {
+      return 'No se pudo completar la consulta de Ejecución consolidada. Intente de nuevo.'
+    }
+    return `No se pudo completar la consulta de Ejecución consolidada. ${detalle}`
+  }
 
   const cargar = useCallback(async () => {
     if (!contratoId || !token || !busquedaActiva) {
+      loadGenRef.current += 1
       setPayload(null)
       setError(null)
       expandInitRef.current = false
@@ -137,6 +147,7 @@ export default function SicoeEjecucionConsolidadaVista({
     if (typeof buildFiltrosParams !== 'function') return
     if (abortRef.current) abortRef.current.abort()
     const ac = new AbortController()
+    const myGen = ++loadGenRef.current
     abortRef.current = ac
     setCargando(true)
     setError(null)
@@ -144,6 +155,7 @@ export default function SicoeEjecucionConsolidadaVista({
     try {
       const params = buildFiltrosParams()
       if (!params || ![...params.keys()].length) {
+        if (myGen !== loadGenRef.current) return
         setPayload({ ok: true, total: 0, registros: [], ocultar_costo_directo: false })
         setUltimaCargaMs(0)
         return
@@ -153,10 +165,34 @@ export default function SicoeEjecucionConsolidadaVista({
         signal: ac.signal,
         cache: 'no-store',
       })
-      const data = await res.json().catch(() => ({}))
-      if (ac.signal.aborted) return
-      if (!res.ok) throw new Error(data?.detail || `Error ${res.status}`)
+      const rawText = await res.text()
+      if (myGen !== loadGenRef.current) return
+      let data = {}
+      try {
+        data = rawText ? JSON.parse(rawText) : {}
+      } catch {
+        throw new Error(
+          res.ok
+            ? 'La respuesta del servidor está incompleta o no es válida.'
+            : `Error ${res.status}`,
+        )
+      }
+      if (!res.ok) {
+        const d = data?.detail
+        const msg = typeof d === 'string'
+          ? d
+          : Array.isArray(d)
+            ? d.map((x) => x?.msg || x).filter(Boolean).join('; ')
+            : (d && typeof d === 'object' && d.msg)
+              ? String(d.msg)
+              : `Error ${res.status}`
+        throw new Error(msg || `Error ${res.status}`)
+      }
+      if (data && data.ok === false) {
+        throw new Error(data.detail || data.error || 'La consulta no se completó.')
+      }
       setPayload(data)
+      setError(null)
       const ms = Math.round(((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0)
       setUltimaCargaMs(ms)
       if (typeof window !== 'undefined') {
@@ -167,13 +203,21 @@ export default function SicoeEjecucionConsolidadaVista({
         expandInitRef.current = true
       }
     } catch (e) {
-      if (e?.name === 'AbortError') return
+      if (myGen !== loadGenRef.current) return
+      if (e?.name === 'AbortError') {
+        // Abort por una carga más nueva: no avisar. Abort “huérfano”: sí avisar.
+        if (abortRef.current && abortRef.current !== ac) return
+        setPayload(null)
+        setError(avisoConsultaFallida('La petición se interrumpió antes de terminar.'))
+        setUltimaCargaMs(null)
+        return
+      }
       setPayload(null)
-      setError(e?.message || String(e))
+      setError(avisoConsultaFallida(e?.message || String(e)))
       setUltimaCargaMs(null)
     } finally {
       if (abortRef.current === ac) abortRef.current = null
-      if (!ac.signal.aborted) setCargando(false)
+      if (myGen === loadGenRef.current) setCargando(false)
     }
   }, [API_URL, contratoId, token, busquedaActiva, buildFiltrosParams, aplicarExpandDefault])
 
@@ -185,6 +229,7 @@ export default function SicoeEjecucionConsolidadaVista({
   useEffect(() => {
     void cargar()
     return () => {
+      loadGenRef.current += 1
       if (abortRef.current) abortRef.current.abort()
     }
   }, [cargar, refreshNonce, filtrosVersion])
@@ -523,14 +568,26 @@ export default function SicoeEjecucionConsolidadaVista({
         </div>
       )}
       {error && (
-        <div style={{ padding: 12, color: '#dc2626', background: '#fef2f2', borderRadius: 8, fontSize: 'var(--cc-sm)' }}>
+        <div
+          role="alert"
+          style={{
+            padding: 14,
+            color: t.text || '#1f2937',
+            background: `color-mix(in srgb, ${t.primary || '#0077B6'} 8%, ${t.bgCard || '#fff'})`,
+            border: `1px solid ${t.border || '#e5e7eb'}`,
+            borderLeft: `4px solid ${t.primary || '#0077B6'}`,
+            borderRadius: 8,
+            fontSize: 'var(--cc-sm)',
+            lineHeight: 1.45,
+          }}
+        >
           {error}
         </div>
       )}
 
       {!cargando && !error && arbol.tramos.length === 0 && (
         <div style={{ background: t.bgCard, border: `1px solid ${t.border}`, borderRadius: 12, padding: 20, color: t.textMuted }}>
-          No hay registros con ítem para los filtros activos.
+          No hay registros para los filtros activos.
         </div>
       )}
 
