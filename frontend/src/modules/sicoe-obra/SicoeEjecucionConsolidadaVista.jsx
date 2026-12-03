@@ -4,7 +4,7 @@ import CcModalBrandHeader from '../../components/CcModalBrandHeader'
 import { downloadSicoeRegistrosExcel } from './sicoeExportExcel.js'
 import {
   chipValidacionNivel,
-  nivelMaximoAprobado,
+  sicoeEtiquetaNivValidacion,
 } from './sicoeCantidadesGrillaHelpers.js'
 import {
   pastelDeEstadoValidacion,
@@ -86,15 +86,6 @@ function IconBtn({ title, onClick, disabled, t, children }) {
 /**
  * Vista consolidada tipo informe mensual de ejecución (Tramo → Capítulo → Ítem → registros).
  */
-function inicialEstadoValidacion(estado) {
-  const e = String(estado || '').trim()
-  if (e === 'Aprobado') return 'A'
-  if (e === 'Pendiente') return 'P'
-  if (e === 'Rechazado') return 'R'
-  if (e === 'No Objeto de Cobro') return 'NOC'
-  return '—'
-}
-
 function textoObservacionRegistro(reg) {
   return String(reg?.observacion || reg?.observaciones || '').trim()
 }
@@ -1511,17 +1502,36 @@ function SubtablaRegistros({
     lineHeight: 1.2,
   }
   const num = { ...tdS, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }
-  const thNarrow = {
+  const thVal = {
     ...th,
-    width: 52,
-    maxWidth: 64,
+    width: 86,
+    minWidth: 78,
+    maxWidth: 100,
     textAlign: 'center',
     padding: vistaCompacta ? '3px 2px' : '4px 3px',
   }
-  const tdNarrow = {
+  const tdVal = {
     ...tdS,
-    width: 52,
-    maxWidth: 64,
+    width: 86,
+    minWidth: 78,
+    maxWidth: 100,
+    textAlign: 'center',
+    padding: vistaCompacta ? '3px 2px' : '4px 3px',
+    whiteSpace: 'nowrap',
+  }
+  const thNiv = {
+    ...th,
+    width: 88,
+    minWidth: 80,
+    maxWidth: 120,
+    textAlign: 'center',
+    padding: vistaCompacta ? '3px 2px' : '4px 3px',
+  }
+  const tdNiv = {
+    ...tdS,
+    width: 88,
+    minWidth: 80,
+    maxWidth: 120,
     textAlign: 'center',
     padding: vistaCompacta ? '3px 2px' : '4px 3px',
   }
@@ -1634,22 +1644,21 @@ function SubtablaRegistros({
             <th style={{ ...th, textAlign: 'right' }}>Cant Total</th>
             {verEco && <th style={{ ...th, textAlign: 'right' }}>Costo Directo</th>}
             <th style={{ ...th, textAlign: 'left', minWidth: 96, maxWidth: 180 }}>Observación</th>
-            <th style={thNarrow} title="Validación">Val.</th>
-            <th style={thNarrow} title="Último nivel validado">Niv.</th>
+            <th style={thVal} title="Botones de validación">Val.</th>
+            <th style={thNiv} title="Estado de la última validación">Niv.</th>
           </tr>
         </thead>
         <tbody>
           {(registros || []).map((reg) => {
             const cel = sicoeMedicionCeldasDisplay(reg)
             const chip = chipValidacionNivel(reg, nivelesActivos)
+            const nivUi = sicoeEtiquetaNivValidacion(reg, nivelesActivos)
             const pastel = pastelDeEstadoValidacion(chip.estado)
-            const maxApr = nivelMaximoAprobado(reg, nivelesActivos)
             const estMi = nvUsuario ? estadoNivelRegistro(reg, nvUsuario) : 'No Revisado'
             const puede = puedeValidarFila(reg)
             const busy = ejecutandoValidacion || ejecutandoMasivo || String(validandoId) === String(reg.id)
             const sel = seleccion.has(reg.id) || seleccion.has(String(reg.id))
             const obs = textoObservacionRegistro(reg)
-            const ini = inicialEstadoValidacion(chip.estado)
             const abscisas = sicoeFmtAbscisasRegistro(reg)
             const costado = sicoeFmtCostadoRegistro(reg)
             return (
@@ -1733,14 +1742,71 @@ function SubtablaRegistros({
                 >
                   {obs || '—'}
                 </td>
-                <td style={tdNarrow} onClick={(e) => e.stopPropagation()}>
-                  <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 3 }}>
+                <td style={tdVal} onClick={(e) => e.stopPropagation()}>
+                  {puede ? (
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 3,
+                        flexWrap: 'nowrap',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        disabled={busy || estMi === 'Aprobado'}
+                        title="Aprobar en mi nivel"
+                        aria-label="Aprobar en mi nivel"
+                        onClick={() => onValidar?.(reg, 'Aprobado')}
+                        style={btnVal('#16a34a', busy || estMi === 'Aprobado')}
+                      >
+                        ✓
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || estMi === 'Pendiente'}
+                        title="Pendiente en mi nivel"
+                        aria-label="Pendiente en mi nivel"
+                        onClick={() => onValidar?.(reg, 'Pendiente')}
+                        style={btnVal('#d97706', busy || estMi === 'Pendiente')}
+                      >
+                        ⏸
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || estMi === 'Rechazado'}
+                        title="Rechazar en mi nivel"
+                        aria-label="Rechazar en mi nivel"
+                        onClick={() => onValidar?.(reg, 'Rechazado')}
+                        style={btnVal('#dc2626', busy || estMi === 'Rechazado')}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ) : (
+                    <span style={{ color: t.textMuted, fontSize: 'var(--cc-caption)' }}>—</span>
+                  )}
+                </td>
+                <td style={tdNiv} onClick={(e) => e.stopPropagation()}>
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 4,
+                      flexWrap: 'nowrap',
+                      maxWidth: '100%',
+                    }}
+                  >
                     <span
-                      title={chip.tooltip}
+                      title={nivUi.tooltip}
                       style={{
                         fontSize: 'var(--cc-caption)',
                         fontWeight: 800,
-                        padding: '1px 5px',
+                        padding: '2px 6px',
                         borderRadius: 5,
                         background: pastel.bg !== 'transparent' ? pastel.bg : `${t.textMuted}18`,
                         border: pastel.border !== 'transparent'
@@ -1749,52 +1815,35 @@ function SubtablaRegistros({
                         color: pastel.color || t.textMuted,
                         whiteSpace: 'nowrap',
                         lineHeight: 1.2,
+                        maxWidth: 72,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
                       }}
                     >
-                      {chip.label}{ini !== '—' ? `·${ini}` : ''}
+                      {nivUi.display}
                     </span>
-                    {puede && (
-                      <div style={{ display: 'inline-flex', gap: 2 }}>
-                        <button
-                          type="button"
-                          disabled={busy || estMi === 'Aprobado'}
-                          title="Aprobar en mi nivel"
-                          onClick={() => onValidar?.(reg, 'Aprobado')}
-                          style={btnVal('#16a34a', busy || estMi === 'Aprobado')}
-                        >
-                          ✓
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy || estMi === 'Pendiente'}
-                          title="Pendiente en mi nivel"
-                          onClick={() => onValidar?.(reg, 'Pendiente')}
-                          style={btnVal('#d97706', busy || estMi === 'Pendiente')}
-                        >
-                          ⏸
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy || estMi === 'Rechazado'}
-                          title="Rechazar en mi nivel"
-                          onClick={() => onValidar?.(reg, 'Rechazado')}
-                          style={btnVal('#dc2626', busy || estMi === 'Rechazado')}
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    )}
+                    <button
+                      type="button"
+                      title={nivUi.tooltip}
+                      aria-label={`Información de validación: ${nivUi.tooltip}`}
+                      style={{
+                        background: 'transparent',
+                        border: `1px solid ${t.border}`,
+                        borderRadius: 5,
+                        width: 22,
+                        height: 22,
+                        padding: 0,
+                        fontSize: 'var(--cc-caption)',
+                        fontWeight: 800,
+                        color: t.textMuted,
+                        cursor: 'help',
+                        flexShrink: 0,
+                        lineHeight: 1,
+                      }}
+                    >
+                      ℹ
+                    </button>
                   </div>
-                </td>
-                <td
-                  style={tdNarrow}
-                  title={maxApr != null ? `Último nivel validado: N${maxApr}` : 'Sin nivel validado'}
-                >
-                  {maxApr != null ? (
-                    <span style={{ fontWeight: 800, color: '#166534', fontSize: 'var(--cc-caption)' }}>N{maxApr}</span>
-                  ) : (
-                    <span style={{ color: t.textMuted, fontSize: 'var(--cc-caption)' }}>—</span>
-                  )}
                 </td>
               </tr>
             )

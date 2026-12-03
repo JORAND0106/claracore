@@ -10,6 +10,8 @@ import {
   nivelMaximoAprobado,
   registroTieneFoto,
   registroTieneGrafico,
+  sicoeEtiquetaNivValidacion,
+  sicoeInicialesPersona,
   textoItemCompacto,
   textoItemDescripcion,
   textoTramoTooltip,
@@ -38,6 +40,24 @@ describe('sicoeCantidadesGrillaHelpers', () => {
       etiquetaValidacionConsolidada({ nivel1_estado: 'Aprobado' }, [1, 2, 3]),
       'Aprobado hasta N1',
     )
+  })
+
+  it('sicoeEtiquetaNivValidacion: iniciales de persona o del estado', () => {
+    assert.equal(sicoeInicialesPersona('Laura López'), 'LL')
+    const conNombre = sicoeEtiquetaNivValidacion({
+      nivel1_estado: 'Aprobado',
+      nivel2_estado: 'Aprobado',
+      nivel3_estado: 'Aprobado',
+      nivel3_usuario_nombre: 'Laura López',
+    }, [1, 2, 3])
+    assert.equal(conNombre.display, 'N3 · LL')
+    const sinNombre = sicoeEtiquetaNivValidacion({
+      nivel1_estado: 'Aprobado',
+      nivel2_estado: 'Pendiente',
+    }, [1, 2, 3])
+    assert.equal(sinNombre.display, 'N2 · P')
+    const vacio = sicoeEtiquetaNivValidacion({}, [1, 2, 3])
+    assert.equal(vacio.display, '—')
   })
 
   it('chipValidacionNivel: N3 verde (aprobado) o N4 amarillo (pendiente)', () => {

@@ -33,6 +33,58 @@ export function nivelMaximoAprobado(reg, nivelesActivos = [1, 2, 3]) {
   return max
 }
 
+/** Iniciales de persona (nombre completo) o ''. */
+export function sicoeInicialesPersona(nombre) {
+  const parts = String(nombre || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (!parts.length) return ''
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  const a = parts[0][0] || ''
+  const b = parts[parts.length - 1][0] || ''
+  return `${a}${b}`.toUpperCase()
+}
+
+/** Letra corta del estado de validación (A / P / R / NOC). */
+export function sicoeInicialEstadoValidacion(estado) {
+  const e = String(estado || '').trim()
+  if (e === 'Aprobado') return 'A'
+  if (e === 'Pendiente') return 'P'
+  if (e === 'Rechazado') return 'R'
+  if (e === 'No Objeto de Cobro') return 'NOC'
+  return ''
+}
+
+/**
+ * Etiqueta Niv. para subtabla consolidada: `N3 · LL` (persona o estado) + tooltip.
+ * @returns {{ label: string, display: string, iniciales: string, estado: string, tooltip: string, nivel: number|null }}
+ */
+export function sicoeEtiquetaNivValidacion(reg, nivelesActivos = [1, 2, 3]) {
+  const chip = chipValidacionNivel(reg, nivelesActivos)
+  if (chip.nivel == null) {
+    return {
+      ...chip,
+      iniciales: '',
+      display: '—',
+    }
+  }
+  const nombre =
+    reg?.[`nivel${chip.nivel}_usuario_nombre`] ||
+    reg?.[`nivel${chip.nivel}_por`] ||
+    ''
+  const iniciales =
+    sicoeInicialesPersona(nombre) || sicoeInicialEstadoValidacion(chip.estado)
+  const display = iniciales ? `${chip.label} · ${iniciales}` : chip.label
+  const tipExtra = nombre ? ` · ${String(nombre).trim()}` : ''
+  return {
+    ...chip,
+    iniciales,
+    display,
+    tooltip: `${chip.tooltip}${tipExtra}`,
+  }
+}
+
 /**
  * Chip corto de validación para la grilla.
  * - Pendiente/Rechazado en un nivel → `N4` con color de ese estado (amarillo/rojo).
