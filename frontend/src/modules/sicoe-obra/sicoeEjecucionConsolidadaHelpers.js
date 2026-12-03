@@ -8,30 +8,12 @@
  */
 import { costoDirectoDesdeListado, vuEfectivoFila } from './sicoeCantidadesPorItemHelpers.js'
 import { chipValidacionNivel } from './sicoeCantidadesGrillaHelpers.js'
-import { fmtAbscisaK } from './sicoeAuditoriaTraslapos.js'
+import {
+  sicoeFmtAbscisasRegistro,
+  sicoeFmtCostadoRegistro,
+} from './sicoeLocalizacionHelpers.js'
 
-/** Formato plataforma K#+# (vacío si no hay dato). */
-function _fmtAbscisaCelda(v) {
-  if (v == null || String(v).trim() === '') return ''
-  const s = fmtAbscisaK(v)
-  return !s || s === '—' ? '' : s
-}
-
-/**
- * Abscisas compactas para subtabla / Excel: `K1+265 – K1+300` o una sola.
- * Sin dato → cadena vacía.
- */
-export function sicoeFmtAbscisasRegistro(reg) {
-  const si = _fmtAbscisaCelda(reg?.abs_inicio ?? reg?.absInicio)
-  const sf = _fmtAbscisaCelda(reg?.abs_final ?? reg?.absFinal)
-  if (si && sf && si !== sf) return `${si} – ${sf}`
-  return si || sf || ''
-}
-
-/** Costado/margen/calzada del registro; vacío si no hay. */
-export function sicoeFmtCostadoRegistro(reg) {
-  return String(reg?.margen || reg?.calzada || reg?.costado || '').trim()
-}
+export { sicoeFmtAbscisasRegistro, sicoeFmtCostadoRegistro }
 
 /** Catálogo de modos — agregar aquí nuevas agrupaciones futuras. */
 export const SICOE_EJEC_MODO_TRAMO_CAP_ITEM = 'tramo_capitulo_item'
