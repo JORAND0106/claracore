@@ -84,6 +84,19 @@ function IconBtn({ title, onClick, disabled, t, children }) {
 /**
  * Vista consolidada tipo informe mensual de ejecución (Tramo → Capítulo → Ítem → registros).
  */
+function inicialEstadoValidacion(estado) {
+  const e = String(estado || '').trim()
+  if (e === 'Aprobado') return 'A'
+  if (e === 'Pendiente') return 'P'
+  if (e === 'Rechazado') return 'R'
+  if (e === 'No Objeto de Cobro') return 'NOC'
+  return '—'
+}
+
+function textoObservacionRegistro(reg) {
+  return String(reg?.observacion || reg?.observaciones || '').trim()
+}
+
 export default function SicoeEjecucionConsolidadaVista({
   t,
   contratoId,
@@ -95,7 +108,14 @@ export default function SicoeEjecucionConsolidadaVista({
   buildFiltrosParams,
   onAbrirRegistro,
   onValidarRapido,
+  onValidarMasivo,
+  puedeMasivaNivel = false,
   ejecutandoValidacion = false,
+  ejecutandoMasivo = false,
+  nivelMasivoLabel = '',
+  nivelesMasivoOpciones = null,
+  nivelMasivo = null,
+  onNivelMasivoChange = null,
   refreshNonce = 0,
   filtrosVersion = 0,
   exportMeta = {},
@@ -115,6 +135,10 @@ export default function SicoeEjecucionConsolidadaVista({
   const [confirmReg, setConfirmReg] = useState(null)
   const [exportando, setExportando] = useState(false)
   const [validandoId, setValidandoId] = useState(null)
+  const [validandoMasivoLocal, setValidandoMasivoLocal] = useState(false)
+  const [comentarioMasivo, setComentarioMasivo] = useState(null) // { estado, ids }
+  const [comentarioTexto, setComentarioTexto] = useState('')
+  const [limpiarSeleccionNonce, setLimpiarSeleccionNonce] = useState(0)
   const expandInitRef = useRef(false)
   const scrollRef = useRef(null)
 
@@ -155,7 +179,8 @@ export default function SicoeEjecucionConsolidadaVista({
     return `No se pudo completar la consulta de Ejecución consolidada. ${detalle}`
   }
 
-  const cargar = useCallback(async () => {
+  const cargar = useCallback(async (opts = {}) => {
+    const silencioso = !!opts?.silencioso
     if (!contratoId || !token || !busquedaActiva) {
       loadGenRef.current += 1
       setPayload(null)
@@ -169,7 +194,7 @@ export default function SicoeEjecucionConsolidadaVista({
     const ac = new AbortController()
     const myGen = ++loadGenRef.current
     abortRef.current = ac
-    setCargando(true)
+    if (!silencioso) setCargando(true)
     setError(null)
     const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()
     try {
@@ -270,7 +295,7 @@ export default function SicoeEjecucionConsolidadaVista({
 
   const th = {
     padding: vistaCompacta ? '4px 5px' : '6px 7px',
-    fontSize: 10,
+    fontSize: 'var(--cc-caption)',
     fontWeight: 800,
     color: t.textMuted,
     textTransform: 'uppercase',
@@ -423,12 +448,127 @@ export default function SicoeEjecucionConsolidadaVista({
     }
   }
 
+  const informarResultadoMasivo = (result, ids) => {
+    if (!result) return
+    const parts = []
+    const nOk = Number(result.actualizados) || 0
+    parts.push(`${nOk} actualizado(s)`)
+    if (result.omitidos_precondicion) {
+      parts.push(`${result.omitidos_precondicion} omitido(s) (nivel previo / reglas)`)
+    }
+    if (result.omitidos_topografia) {
+      parts.push(`${result.omitidos_topografia} sin topografía (N2)`)
+    }
+    if (result.omitidos_item_no_aprobado) {
+      parts.push(`${result.omitidos_item_no_aprobado} ítem no aprobado (último nivel)`)
+    }
+    if (result.excluidos_objeto_pago_sub) {
+      parts.push(`${result.excluidos_objeto_pago_sub} objeto pago sub`)
+    }
+    if (result.truncado_mas_de_500 || result.alerta_tope) {
+      parts.push(result.alerta_tope || 'tope 500 por clic')
+    }
+    const detalleItem = Array.isArray(result.omitidos_item_detalle)
+      ? result.omitidos_item_detalle
+      : []
+    if (detalleItem.length) {
+      const lineas = detalleItem.slice(0, 8).map((d) => {
+        const rid = d?.registro_id ?? d?.id ?? '?'
+        const item = d?.item_numero ? ` ítem ${d.item_numero}` : ''
+        const por = d?.estado_precio || d?.motivo || d?.razon || 'ítem no aprobado'
+        return `Reg. ${rid}${item}: ${por}`
+      })
+      parts.push(`Detalle:\n${lineas.join('\n')}${detalleItem.length > 8 ? '\n…' : ''}`)
+    }
+    const omitTotal =
+      (Number(result.omitidos_precondicion) || 0) +
+      (Number(result.omitidos_topografia) || 0) +
+      (Number(result.omitidos_item_no_aprobado) || 0) +
+      (Number(result.excluidos_objeto_pago_sub) || 0)
+    if (omitTotal > 0 || result.alerta_item_no_aprobado || result.alerta_topografia || result.alerta_tope) {
+      window.alert(`Validación masiva: ${parts.join('. ')}`)
+    }
+    void ids
+  }
+
+  const aplicarPatchMasivoLocal = (ids, estado, nivelUsado, omitidosDetalle) => {
+    const omitSet = new Set(
+      (omitidosDetalle || [])
+        .map((d) => {
+          const v = d?.registro_id ?? d?.id
+          return v != null ? String(v) : null
+        })
+        .filter(Boolean),
+    )
+    const nv = Number(nivelUsado)
+    if (!(nv >= 1 && nv <= 6)) return
+    const campo = `nivel${nv}_estado`
+    ;(ids || []).forEach((id) => {
+      if (omitSet.has(String(id))) return
+      patchRegistroLocal(id, { [campo]: estado })
+    })
+  }
+
+  const ejecutarValidacionMasiva = async (ids, estado, comentarioData = null) => {
+    if (!onValidarMasivo || !Array.isArray(ids) || ids.length === 0) return
+    setValidandoMasivoLocal(true)
+    try {
+      const result = await onValidarMasivo(estado, ids, comentarioData)
+      if (!result || result.ok === false) {
+        if (result?.error) window.alert(`Validación masiva: ${result.error}`)
+        return
+      }
+      informarResultadoMasivo(result, ids)
+      const omitTotal =
+        (Number(result.omitidos_precondicion) || 0) +
+        (Number(result.omitidos_topografia) || 0) +
+        (Number(result.omitidos_item_no_aprobado) || 0) +
+        (Number(result.excluidos_objeto_pago_sub) || 0)
+      if ((Number(result.actualizados) || 0) > 0 && omitTotal === 0) {
+        aplicarPatchMasivoLocal(ids, estado, result.nivel, [])
+      } else if ((Number(result.actualizados) || 0) > 0 || omitTotal > 0) {
+        // Recarga silenciosa: mantiene lo desplegado y alinea chips/subtotales con el servidor.
+        void cargar({ silencioso: true })
+      }
+      if ((Number(result.actualizados) || 0) > 0) {
+        setLimpiarSeleccionNonce((n) => n + 1)
+      }
+    } finally {
+      setValidandoMasivoLocal(false)
+    }
+  }
+
+  const pedirValidacionMasiva = (ids, estado) => {
+    const clean = (ids || []).map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0)
+    if (!clean.length) return
+    if (estado === 'Aprobado') {
+      void ejecutarValidacionMasiva(clean, estado, null)
+      return
+    }
+    setComentarioTexto('')
+    setComentarioMasivo({ estado, ids: clean })
+  }
+
+  const confirmarComentarioMasivo = () => {
+    if (!comentarioMasivo) return
+    const msg = String(comentarioTexto || '').trim()
+    if (!msg) {
+      window.alert('Escriba un comentario para Pendiente o Rechazado.')
+      return
+    }
+    const { estado, ids } = comentarioMasivo
+    setComentarioMasivo(null)
+    void ejecutarValidacionMasiva(ids, estado, { mensaje: msg })
+  }
+
   const puedeValidarFila = (reg) =>
     !!nivelInfo?.puedeValidar &&
     nvUsuario >= 1 &&
     nvUsuario <= 6 &&
     !reg?.bloqueado &&
     !!String(reg?.item_numero || '').trim()
+
+  const masivoBusy = ejecutandoMasivo || validandoMasivoLocal || ejecutandoValidacion || validandoId != null
 
   const chipValidacionUi = (chip) => {
     const pastel = pastelDeEstadoValidacion(chip.estado)
@@ -442,7 +582,7 @@ export default function SicoeEjecucionConsolidadaVista({
           gap: 3,
           padding: '1px 6px',
           borderRadius: 10,
-          fontSize: 10,
+          fontSize: 'var(--cc-caption)',
           fontWeight: 800,
           background: pastel.bg,
           color: pastel.color || t.text,
@@ -644,7 +784,7 @@ export default function SicoeEjecucionConsolidadaVista({
         </div>
       )}
       {!cargando && ultimaCargaMs != null && (
-        <div style={{ padding: '0 4px 4px', color: t.textMuted, fontSize: 11 }} aria-hidden>
+        <div style={{ padding: '0 4px 4px', color: t.textMuted, fontSize: 'var(--cc-sm)' }} aria-hidden>
           {ultimaCargaMs} ms
         </div>
       )}
@@ -736,6 +876,14 @@ export default function SicoeEjecucionConsolidadaVista({
                       onClickRegistro={(reg) => setConfirmReg(reg)}
                       vistaCompacta={vistaCompacta}
                       mostrarTramoEnSubtabla
+                      puedeMasivaNivel={puedeMasivaNivel}
+                      ejecutandoMasivo={masivoBusy}
+                      onValidarMasivo={pedirValidacionMasiva}
+                      nivelMasivoLabel={nivelMasivoLabel}
+                      nivelesMasivoOpciones={nivelesMasivoOpciones}
+                      nivelMasivo={nivelMasivo}
+                      onNivelMasivoChange={onNivelMasivoChange}
+                      limpiarSeleccionNonce={limpiarSeleccionNonce}
                     />
                   )
                 })
@@ -767,6 +915,14 @@ export default function SicoeEjecucionConsolidadaVista({
                     onValidar={validarDesdeSubtabla}
                     onClickRegistro={(reg) => setConfirmReg(reg)}
                     vistaCompacta={vistaCompacta}
+                    puedeMasivaNivel={puedeMasivaNivel}
+                    ejecutandoMasivo={masivoBusy}
+                    onValidarMasivo={pedirValidacionMasiva}
+                    nivelMasivoLabel={nivelMasivoLabel}
+                    nivelesMasivoOpciones={nivelesMasivoOpciones}
+                    nivelMasivo={nivelMasivo}
+                    onNivelMasivoChange={onNivelMasivoChange}
+                    limpiarSeleccionNonce={limpiarSeleccionNonce}
                   />
                 )
               })}
@@ -828,7 +984,7 @@ export default function SicoeEjecucionConsolidadaVista({
           >
             <CcModalBrandHeader theme={t} />
             <div style={{ padding: '16px 20px 8px' }}>
-              <div id="sicoe-ejec-abrir-title" style={{ fontSize: 'var(--cc-h3)', fontWeight: 700, marginBottom: 8 }}>
+              <div id="sicoe-ejec-abrir-title" style={{ fontSize: 'var(--cc-title)', fontWeight: 700, marginBottom: 8 }}>
                 Abrir
               </div>
               <p style={{ margin: 0, fontSize: 'var(--cc-sm)', color: t.textMuted, lineHeight: 1.45 }}>
@@ -912,6 +1068,109 @@ export default function SicoeEjecucionConsolidadaVista({
           </div>
         </div>
       )}
+
+      {comentarioMasivo && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 10820,
+            background: t.overlay || 'rgba(15, 23, 42, 0.48)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={() => setComentarioMasivo(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sicoe-ejec-masivo-com-title"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: 440,
+              background: t.bgCard || t.bg || '#fff',
+              border: `1px solid ${t.border || SHEET_CELL_BORDER}`,
+              borderRadius: 14,
+              boxShadow: '0 24px 64px rgba(0,0,0,0.28)',
+              overflow: 'hidden',
+              color: t.text,
+            }}
+          >
+            <CcModalBrandHeader theme={t} />
+            <div style={{ padding: '16px 20px 8px' }}>
+              <div id="sicoe-ejec-masivo-com-title" style={{ fontSize: 'var(--cc-title)', fontWeight: 700, marginBottom: 8 }}>
+                Comentario · {comentarioMasivo.estado}
+              </div>
+              <p style={{ margin: '0 0 10px', fontSize: 'var(--cc-sm)', color: t.textMuted, lineHeight: 1.45 }}>
+                {comentarioMasivo.ids.length} registro(s) seleccionado(s)
+                {nivelMasivoLabel ? ` · ${nivelMasivoLabel}` : ''}
+              </p>
+              <textarea
+                value={comentarioTexto}
+                onChange={(e) => setComentarioTexto(e.target.value)}
+                rows={4}
+                placeholder="Motivo de la validación…"
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  borderRadius: 8,
+                  border: `1px solid ${t.border}`,
+                  padding: 10,
+                  fontSize: 'var(--cc-body)',
+                  color: t.text,
+                  background: t.bg || t.bgCard,
+                  resize: 'vertical',
+                }}
+              />
+            </div>
+            <div
+              style={{
+                padding: '12px 20px 16px',
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setComentarioMasivo(null)}
+                style={{
+                  background: 'transparent',
+                  border: `1px solid ${t.border}`,
+                  borderRadius: 8,
+                  padding: '8px 14px',
+                  cursor: 'pointer',
+                  color: t.textMuted,
+                  fontWeight: 700,
+                  fontSize: 'var(--cc-sm)',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={confirmarComentarioMasivo}
+                style={{
+                  background: comentarioMasivo.estado === 'Rechazado' ? '#dc2626' : '#d97706',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '8px 14px',
+                  cursor: 'pointer',
+                  fontWeight: 800,
+                  fontSize: 'var(--cc-sm)',
+                }}
+              >
+                Confirmar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -940,6 +1199,14 @@ function FragmentTramo({
   onValidar,
   onClickRegistro,
   vistaCompacta,
+  puedeMasivaNivel = false,
+  ejecutandoMasivo = false,
+  onValidarMasivo = null,
+  nivelMasivoLabel = '',
+  nivelesMasivoOpciones = null,
+  nivelMasivo = null,
+  onNivelMasivoChange = null,
+  limpiarSeleccionNonce = 0,
 }) {
   return (
     <>
@@ -951,7 +1218,7 @@ function FragmentTramo({
       >
         <td style={{ ...td, fontWeight: 900 }} colSpan={4}>
           {tr.tramo}
-          <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 600, color: t.textMuted }}>
+          <span style={{ marginLeft: 8, fontSize: 'var(--cc-caption)', fontWeight: 600, color: t.textMuted }}>
             {trOpen ? 'desplegado' : 'clic para desplegar'}
           </span>
         </td>
@@ -991,6 +1258,14 @@ function FragmentTramo({
               onClickRegistro={onClickRegistro}
               vistaCompacta={vistaCompacta}
               mostrarTramoEnSubtabla={false}
+              puedeMasivaNivel={puedeMasivaNivel}
+              ejecutandoMasivo={ejecutandoMasivo}
+              onValidarMasivo={onValidarMasivo}
+              nivelMasivoLabel={nivelMasivoLabel}
+              nivelesMasivoOpciones={nivelesMasivoOpciones}
+              nivelMasivo={nivelMasivo}
+              onNivelMasivoChange={onNivelMasivoChange}
+              limpiarSeleccionNonce={limpiarSeleccionNonce}
             />
           )
         })}
@@ -1022,6 +1297,14 @@ function FragmentCapitulo({
   onClickRegistro,
   vistaCompacta,
   mostrarTramoEnSubtabla = false,
+  puedeMasivaNivel = false,
+  ejecutandoMasivo = false,
+  onValidarMasivo = null,
+  nivelMasivoLabel = '',
+  nivelesMasivoOpciones = null,
+  nivelMasivo = null,
+  onNivelMasivoChange = null,
+  limpiarSeleccionNonce = 0,
 }) {
   const sinTramoPadre = !tr
   return (
@@ -1035,16 +1318,16 @@ function FragmentCapitulo({
         {sinTramoPadre ? (
           <td style={{ ...td, fontWeight: 900 }} colSpan={4}>
             {cap.capitulo}
-            <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 600, color: t.textMuted }}>
+            <span style={{ marginLeft: 8, fontSize: 'var(--cc-caption)', fontWeight: 600, color: t.textMuted }}>
               {capOpen ? 'desplegado' : 'clic para desplegar'}
             </span>
           </td>
         ) : (
           <>
-            <td style={{ ...td, color: t.textMuted, fontSize: 11 }}>{tr.tramo}</td>
+            <td style={{ ...td, color: t.textMuted, fontSize: 'var(--cc-sm)' }}>{tr.tramo}</td>
             <td style={{ ...td, fontWeight: 800 }} colSpan={3}>
               {cap.capitulo}
-              <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 600, color: t.textMuted }}>
+              <span style={{ marginLeft: 8, fontSize: 'var(--cc-caption)', fontWeight: 600, color: t.textMuted }}>
                 {capOpen ? 'desplegado' : 'clic para desplegar'}
               </span>
             </td>
@@ -1085,6 +1368,14 @@ function FragmentCapitulo({
               onClickRegistro={onClickRegistro}
               vistaCompacta={vistaCompacta}
               mostrarTramoEnSubtabla={mostrarTramoEnSubtabla}
+              puedeMasivaNivel={puedeMasivaNivel}
+              ejecutandoMasivo={ejecutandoMasivo}
+              onValidarMasivo={onValidarMasivo}
+              nivelMasivoLabel={nivelMasivoLabel}
+              nivelesMasivoOpciones={nivelesMasivoOpciones}
+              nivelMasivo={nivelMasivo}
+              onNivelMasivoChange={onNivelMasivoChange}
+              limpiarSeleccionNonce={limpiarSeleccionNonce}
             />
           )
         })}
@@ -1115,6 +1406,14 @@ function FragmentItem({
   onClickRegistro,
   vistaCompacta,
   mostrarTramoEnSubtabla = false,
+  puedeMasivaNivel = false,
+  ejecutandoMasivo = false,
+  onValidarMasivo = null,
+  nivelMasivoLabel = '',
+  nivelesMasivoOpciones = null,
+  nivelMasivo = null,
+  onNivelMasivoChange = null,
+  limpiarSeleccionNonce = 0,
 }) {
   return (
     <>
@@ -1124,14 +1423,14 @@ function FragmentItem({
         title={itOpen ? 'Ocultar registros' : 'Ver registros del ítem'}
         aria-expanded={itOpen}
       >
-        <td style={{ ...td, color: t.textMuted, fontSize: 11 }}>{tr?.tramo || '—'}</td>
-        <td style={{ ...td, color: t.textMuted, fontSize: 11 }}>{cap.capitulo}</td>
+        <td style={{ ...td, color: t.textMuted, fontSize: 'var(--cc-sm)' }}>{tr?.tramo || '—'}</td>
+        <td style={{ ...td, color: t.textMuted, fontSize: 'var(--cc-sm)' }}>{cap.capitulo}</td>
         <td style={{ ...td, fontWeight: 800 }}>{it.item_numero}</td>
         <td style={{ ...td, paddingTop: 4, paddingBottom: 4 }}>
           <div
             title={it.descripcion || undefined}
             style={{
-              fontSize: 11,
+              fontSize: 'var(--cc-sm)',
               lineHeight: 1.3,
               whiteSpace: 'normal',
               wordBreak: 'break-word',
@@ -1143,7 +1442,7 @@ function FragmentItem({
           {it.sin_precio_listado && (
             <div
               title="Sin precio en Listado de Precios para este capítulo e ítem"
-              style={{ marginTop: 3, fontSize: 10, fontWeight: 800, color: '#b45309' }}
+              style={{ marginTop: 3, fontSize: 'var(--cc-caption)', fontWeight: 800, color: '#b45309' }}
             >
               ⚠ Sin precio en Listado
             </div>
@@ -1166,7 +1465,7 @@ function FragmentItem({
                   gap: 4,
                   color: '#b45309',
                   fontWeight: 800,
-                  fontSize: 11,
+                  fontSize: 'var(--cc-sm)',
                 }}
               >
                 <span aria-hidden>⚠</span> Sin precio
@@ -1212,6 +1511,14 @@ function FragmentItem({
               onClickRegistro={onClickRegistro}
               vistaCompacta={vistaCompacta}
               mostrarTramo={mostrarTramoEnSubtabla}
+              puedeMasivaNivel={puedeMasivaNivel}
+              ejecutandoMasivo={ejecutandoMasivo}
+              onValidarMasivo={onValidarMasivo}
+              nivelMasivoLabel={nivelMasivoLabel}
+              nivelesMasivoOpciones={nivelesMasivoOpciones}
+              nivelMasivo={nivelMasivo}
+              onNivelMasivoChange={onNivelMasivoChange}
+              limpiarSeleccionNonce={limpiarSeleccionNonce}
             />
           </td>
         </tr>
@@ -1235,40 +1542,195 @@ function SubtablaRegistros({
   onClickRegistro,
   vistaCompacta,
   mostrarTramo = false,
+  puedeMasivaNivel = false,
+  ejecutandoMasivo = false,
+  onValidarMasivo = null,
+  nivelMasivoLabel = '',
+  nivelesMasivoOpciones = null,
+  nivelMasivo = null,
+  onNivelMasivoChange = null,
+  limpiarSeleccionNonce = 0,
 }) {
+  const [seleccion, setSeleccion] = useState(() => new Set())
+  const ids = useMemo(
+    () => (registros || []).map((r) => r.id).filter((id) => id != null),
+    [registros],
+  )
+
+  useEffect(() => {
+    setSeleccion((prev) => {
+      const next = new Set()
+      const idSet = new Set(ids.map((x) => String(x)))
+      prev.forEach((id) => {
+        if (idSet.has(String(id))) next.add(id)
+      })
+      return next
+    })
+  }, [ids])
+
+  useEffect(() => {
+    if (limpiarSeleccionNonce > 0) setSeleccion(new Set())
+  }, [limpiarSeleccionNonce])
+
+  const todosSeleccionados = ids.length > 0 && ids.every((id) => seleccion.has(id) || seleccion.has(String(id)))
+  const algunoSeleccionado = seleccion.size > 0
+  const idsSeleccionados = useMemo(
+    () => ids.filter((id) => seleccion.has(id) || seleccion.has(String(id))),
+    [ids, seleccion],
+  )
+
+  const toggleUno = (id, e) => {
+    e?.stopPropagation?.()
+    setSeleccion((prev) => {
+      const next = new Set(prev)
+      if (next.has(id) || next.has(String(id))) {
+        next.delete(id)
+        next.delete(String(id))
+      } else {
+        next.add(id)
+      }
+      return next
+    })
+  }
+
+  const toggleTodos = (e) => {
+    e?.stopPropagation?.()
+    if (todosSeleccionados) setSeleccion(new Set())
+    else setSeleccion(new Set(ids))
+  }
+
   const tdS = {
     padding: vistaCompacta ? '3px 5px' : '4px 6px',
-    fontSize: 11,
+    fontSize: 'var(--cc-sm)',
     color: t.text,
     border: `1px solid ${sheetGrid}`,
     verticalAlign: 'middle',
     lineHeight: 1.2,
   }
   const num = { ...tdS, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }
+  const thNarrow = {
+    ...th,
+    width: 52,
+    maxWidth: 64,
+    textAlign: 'center',
+    padding: vistaCompacta ? '3px 2px' : '4px 3px',
+  }
+  const tdNarrow = {
+    ...tdS,
+    width: 52,
+    maxWidth: 64,
+    textAlign: 'center',
+    padding: vistaCompacta ? '3px 2px' : '4px 3px',
+  }
 
   return (
     <div style={{ padding: '6px 8px 10px', overflowX: 'auto' }}>
+      {algunoSeleccionado && puedeMasivaNivel && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+            marginBottom: 8,
+            padding: '8px 10px',
+            background: t.bgCard || t.bg,
+            border: `1px solid ${t.border}`,
+            borderRadius: 8,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <span style={{ fontSize: 'var(--cc-sm)', fontWeight: 800, color: t.text }}>
+            {idsSeleccionados.length} seleccionado(s)
+            {nivelMasivoLabel ? ` · ${nivelMasivoLabel}` : ''}
+          </span>
+          {Array.isArray(nivelesMasivoOpciones) && nivelesMasivoOpciones.length > 1 && onNivelMasivoChange && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--cc-caption)', fontWeight: 700, color: t.textMuted }}>
+              Nivel
+              <select
+                value={nivelMasivo ?? ''}
+                onChange={(e) => onNivelMasivoChange(parseInt(e.target.value, 10))}
+                disabled={ejecutandoMasivo}
+                style={{
+                  padding: '4px 8px',
+                  borderRadius: 6,
+                  border: `1px solid ${t.border}`,
+                  fontSize: 'var(--cc-caption)',
+                  fontWeight: 700,
+                  color: t.text,
+                  background: t.bg || t.bgCard,
+                }}
+              >
+                {nivelesMasivoOpciones.map((nn) => (
+                  <option key={nn} value={nn}>N{nn}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            type="button"
+            disabled={ejecutandoMasivo}
+            onClick={() => onValidarMasivo?.(idsSeleccionados, 'Aprobado')}
+            style={{ ...btnVal('#16a34a', ejecutandoMasivo), width: 'auto', padding: '6px 10px', height: 'auto' }}
+            title="Aprobar seleccionados"
+          >
+            ✓ Aprobado
+          </button>
+          <button
+            type="button"
+            disabled={ejecutandoMasivo}
+            onClick={() => onValidarMasivo?.(idsSeleccionados, 'Pendiente')}
+            style={{ ...btnVal('#d97706', ejecutandoMasivo), width: 'auto', padding: '6px 10px', height: 'auto' }}
+            title="Pendiente seleccionados"
+          >
+            ⏸ Pendiente
+          </button>
+          <button
+            type="button"
+            disabled={ejecutandoMasivo}
+            onClick={() => onValidarMasivo?.(idsSeleccionados, 'Rechazado')}
+            style={{ ...btnVal('#dc2626', ejecutandoMasivo), width: 'auto', padding: '6px 10px', height: 'auto' }}
+            title="Rechazar seleccionados"
+          >
+            ✕ Rechazado
+          </button>
+        </div>
+      )}
       <table
         style={{
           width: '100%',
           borderCollapse: 'collapse',
-          minWidth: verEco ? (mostrarTramo ? 860 : 780) : (mostrarTramo ? 760 : 680),
+          minWidth: verEco ? (mostrarTramo ? 920 : 840) : (mostrarTramo ? 820 : 740),
           tableLayout: 'auto',
         }}
       >
         <thead>
           <tr>
+            <th style={{ ...th, width: 32, textAlign: 'center', padding: '4px 2px' }}>
+              <input
+                type="checkbox"
+                checked={todosSeleccionados}
+                ref={(el) => {
+                  if (el) el.indeterminate = algunoSeleccionado && !todosSeleccionados
+                }}
+                onChange={toggleTodos}
+                onClick={(e) => e.stopPropagation()}
+                aria-label="Seleccionar o quitar todos los registros del ítem"
+                style={{ width: 15, height: 15, accentColor: t.primary, cursor: 'pointer' }}
+              />
+            </th>
             {mostrarTramo && <th style={{ ...th, textAlign: 'left' }}>Tramo</th>}
             <th style={{ ...th, textAlign: 'left' }}>Reporte</th>
             <th style={{ ...th, textAlign: 'left' }}>Registro</th>
-            <th style={{ ...th, textAlign: 'right' }}>Longitud</th>
-            <th style={{ ...th, textAlign: 'right' }} title="Ancho o Diámetro Ø (varilla)">Ancho/Ø</th>
-            <th style={{ ...th, textAlign: 'right' }} title="Espesor o Peso kg/m (varilla)">Esp./kg/m</th>
+            <th style={{ ...th, textAlign: 'right' }}>Long</th>
+            <th style={{ ...th, textAlign: 'right' }} title="Ancho o Diámetro Ø (varilla)">Ancho</th>
+            <th style={{ ...th, textAlign: 'right' }} title="Espesor o Peso kg/m (varilla)">Espesor</th>
             <th style={{ ...th, textAlign: 'right' }}>Cantidad</th>
-            <th style={{ ...th, textAlign: 'right' }}>Cant. Total</th>
-            {verEco && <th style={{ ...th, textAlign: 'right' }}>Costo directo</th>}
-            <th style={{ ...th, textAlign: 'left' }}>Validación</th>
-            <th style={{ ...th, textAlign: 'left' }}>Último nivel aprobado</th>
+            <th style={{ ...th, textAlign: 'right' }}>Cant Total</th>
+            {verEco && <th style={{ ...th, textAlign: 'right' }}>Costo Directo</th>}
+            <th style={{ ...th, textAlign: 'left', minWidth: 96, maxWidth: 180 }}>Observación</th>
+            <th style={thNarrow} title="Validación">Val.</th>
+            <th style={thNarrow} title="Último nivel validado">Niv.</th>
           </tr>
         </thead>
         <tbody>
@@ -1279,7 +1741,10 @@ function SubtablaRegistros({
             const maxApr = nivelMaximoAprobado(reg, nivelesActivos)
             const estMi = nvUsuario ? estadoNivelRegistro(reg, nvUsuario) : 'No Revisado'
             const puede = puedeValidarFila(reg)
-            const busy = ejecutandoValidacion || String(validandoId) === String(reg.id)
+            const busy = ejecutandoValidacion || ejecutandoMasivo || String(validandoId) === String(reg.id)
+            const sel = seleccion.has(reg.id) || seleccion.has(String(reg.id))
+            const obs = textoObservacionRegistro(reg)
+            const ini = inicialEstadoValidacion(chip.estado)
             return (
               <tr
                 key={reg.id}
@@ -1287,6 +1752,19 @@ function SubtablaRegistros({
                 style={{ cursor: 'pointer' }}
                 title="Abrir registro"
               >
+                <td
+                  style={{ ...tdS, width: 32, textAlign: 'center', padding: '4px 2px' }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="checkbox"
+                    checked={sel}
+                    onChange={(e) => toggleUno(reg.id, e)}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label={`Seleccionar registro ${reg.numero_registro ?? reg.id}`}
+                    style={{ width: 15, height: 15, accentColor: t.primary, cursor: 'pointer' }}
+                  />
+                </td>
                 {mostrarTramo && (
                   <td style={{ ...tdS, fontWeight: 700 }}>{sicoeTramoLabel(reg.tramo)}</td>
                 )}
@@ -1308,14 +1786,27 @@ function SubtablaRegistros({
                     {fmtPesos(reg._costo_efectivo)}
                   </td>
                 )}
-                <td style={tdS} onClick={(e) => e.stopPropagation()}>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                <td
+                  style={{
+                    ...tdS,
+                    maxWidth: 160,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    color: obs ? t.text : t.textMuted,
+                  }}
+                  title={obs || undefined}
+                >
+                  {obs || '—'}
+                </td>
+                <td style={tdNarrow} onClick={(e) => e.stopPropagation()}>
+                  <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 3 }}>
                     <span
                       title={chip.tooltip}
                       style={{
-                        fontSize: 10,
+                        fontSize: 'var(--cc-caption)',
                         fontWeight: 800,
-                        padding: '1px 6px',
+                        padding: '1px 5px',
                         borderRadius: 5,
                         background: pastel.bg !== 'transparent' ? pastel.bg : `${t.textMuted}18`,
                         border: pastel.border !== 'transparent'
@@ -1323,12 +1814,13 @@ function SubtablaRegistros({
                           : `1px solid ${t.border}`,
                         color: pastel.color || t.textMuted,
                         whiteSpace: 'nowrap',
+                        lineHeight: 1.2,
                       }}
                     >
-                      {chip.label}
+                      {chip.label}{ini !== '—' ? `·${ini}` : ''}
                     </span>
                     {puede && (
-                      <>
+                      <div style={{ display: 'inline-flex', gap: 2 }}>
                         <button
                           type="button"
                           disabled={busy || estMi === 'Aprobado'}
@@ -1356,15 +1848,18 @@ function SubtablaRegistros({
                         >
                           ✕
                         </button>
-                      </>
+                      </div>
                     )}
                   </div>
                 </td>
-                <td style={{ ...tdS, whiteSpace: 'nowrap' }}>
+                <td
+                  style={tdNarrow}
+                  title={maxApr != null ? `Último nivel validado: N${maxApr}` : 'Sin nivel validado'}
+                >
                   {maxApr != null ? (
-                    <span style={{ fontWeight: 800, color: '#166534' }}>N{maxApr}</span>
+                    <span style={{ fontWeight: 800, color: '#166534', fontSize: 'var(--cc-caption)' }}>N{maxApr}</span>
                   ) : (
-                    <span style={{ color: t.textMuted }}>Sin aprobación</span>
+                    <span style={{ color: t.textMuted, fontSize: 'var(--cc-caption)' }}>—</span>
                   )}
                 </td>
               </tr>
@@ -1385,7 +1880,7 @@ function btnVal(bg, disabled) {
     width: 24,
     height: 22,
     padding: 0,
-    fontSize: 11,
+    fontSize: 'var(--cc-sm)',
     fontWeight: 800,
     lineHeight: 1,
     cursor: disabled ? 'not-allowed' : 'pointer',
