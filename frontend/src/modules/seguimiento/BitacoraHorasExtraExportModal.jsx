@@ -1,10 +1,10 @@
 /**
- * Popup institucional: informe de horas extras con grilla previa y descarga PDF/Word.
+ * Popup institucional: informe de horas extras con grilla previa y descarga PDF/Excel.
  * Abierto desde la barra principal de Seguimiento (no desde cada día).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Download, X } from 'lucide-react'
+import { FileSpreadsheet, FileText, X } from 'lucide-react'
 import CcConfirmModal from '../../components/CcConfirmModal'
 import CcModalBrandHeader from '../../components/CcModalBrandHeader'
 
@@ -65,7 +65,6 @@ export default function BitacoraHorasExtraExportModal({
   const [responsableId, setResponsableId] = useState('')
   const [elaboradorId, setElaboradorId] = useState('')
   const [aprobadorId, setAprobadorId] = useState('')
-  const [formato, setFormato] = useState('pdf')
   const [empresas, setEmpresas] = useState([])
   const [usuarios, setUsuarios] = useState([])
   const [filas, setFilas] = useState([])
@@ -152,8 +151,9 @@ export default function BitacoraHorasExtraExportModal({
   const puedeDescargar = tieneDetalle && !!empresaKey && !loading && !busy
   const ncolsHe = HEADERS_HE.length
 
-  const exportar = useCallback(async () => {
+  const exportar = useCallback(async (formato) => {
     if (!puedeDescargar || !api?.exportBitacoraHorasExtraBlob) return
+    const fmt = formato === 'xlsx' ? 'xlsx' : 'pdf'
     const d0 = String(fechaDesde || '').slice(0, 10)
     const d1 = String(fechaHasta || '').slice(0, 10)
     setBusy(true)
@@ -164,14 +164,14 @@ export default function BitacoraHorasExtraExportModal({
         fechaDesde: d0,
         fechaHasta: d1,
         empresa: empresaKey,
-        formato,
+        formato: fmt,
         responsableId: responsableId || undefined,
         elaboradorId: elaboradorId || undefined,
         aprobadorId: aprobadorId || undefined,
       })
       triggerDownload(blob, filename)
       const ms = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)
-      console.info('[Bitácora] Informe horas extras OK', ms, 'ms', 'filas', filas.length)
+      console.info('[Bitácora] Informe horas extras OK', fmt, ms, 'ms', 'filas', filas.length)
       onClose?.()
     } catch (e) {
       const msg = e?.message || 'No se pudo generar el informe.'
@@ -183,7 +183,7 @@ export default function BitacoraHorasExtraExportModal({
       setBusy(false)
     }
   }, [
-    puedeDescargar, api, fechaDesde, fechaHasta, empresaKey, formato,
+    puedeDescargar, api, fechaDesde, fechaHasta, empresaKey,
     responsableId, elaboradorId, aprobadorId, onClose, filas.length,
   ])
 
@@ -308,7 +308,7 @@ export default function BitacoraHorasExtraExportModal({
             </label>
           </div>
 
-          {/* Firmantes + formato en una línea compacta */}
+          {/* Firmantes */}
           <div
             style={{
               display: 'flex',
@@ -363,19 +363,6 @@ export default function BitacoraHorasExtraExportModal({
                     {u.nombre}{u.cargo ? ` · ${u.cargo}` : ''}
                   </option>
                 ))}
-              </select>
-            </label>
-            <label style={{ ...label, flex: '0 1 110px' }}>
-              Formato
-              <select
-                value={formato}
-                onChange={(e) => setFormato(e.target.value)}
-                style={field}
-                disabled={busy}
-                aria-label="Formato de descarga"
-              >
-                <option value="pdf">PDF</option>
-                <option value="docx">Word</option>
               </select>
             </label>
           </div>
@@ -513,14 +500,29 @@ export default function BitacoraHorasExtraExportModal({
         >
           <button
             type="button"
-            onClick={() => void exportar()}
+            onClick={() => void exportar('pdf')}
             disabled={!puedeDescargar}
             style={iconBtn(puedeDescargar)}
-            title={puedeDescargar ? (busy ? 'Generando…' : `Descargar ${formato === 'docx' ? 'Word' : 'PDF'}`) : 'Sin filas para descargar'}
-            aria-label={puedeDescargar ? 'Descargar informe' : 'Descarga inactiva'}
-            data-testid="bitacora-horas-extra-download"
+            title={puedeDescargar ? (busy ? 'Generando…' : 'Descargar PDF') : 'Sin filas para descargar'}
+            data-cc-tooltip="Descargar PDF"
+            data-cc-tooltip-variant="short"
+            aria-label={puedeDescargar ? 'Descargar PDF' : 'Descarga PDF inactiva'}
+            data-testid="bitacora-horas-extra-download-pdf"
           >
-            <Download size={18} strokeWidth={2.3} aria-hidden />
+            <FileText size={18} strokeWidth={2.3} aria-hidden />
+          </button>
+          <button
+            type="button"
+            onClick={() => void exportar('xlsx')}
+            disabled={!puedeDescargar}
+            style={iconBtn(puedeDescargar)}
+            title={puedeDescargar ? (busy ? 'Generando…' : 'Descargar Excel') : 'Sin filas para descargar'}
+            data-cc-tooltip="Descargar Excel"
+            data-cc-tooltip-variant="short"
+            aria-label={puedeDescargar ? 'Descargar Excel' : 'Descarga Excel inactiva'}
+            data-testid="bitacora-horas-extra-download-xlsx"
+          >
+            <FileSpreadsheet size={18} strokeWidth={2.3} aria-hidden />
           </button>
           <button
             type="button"

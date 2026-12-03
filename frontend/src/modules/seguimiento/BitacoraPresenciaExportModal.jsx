@@ -1,10 +1,10 @@
 /**
  * Popup: informe consolidado de asistencia de personal o presencia de maquinaria.
- * Misma barra de Seguimiento / permiso exportar que horas extras.
+ * Descarga PDF / Excel. Misma barra de Seguimiento / permiso exportar que horas extras.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Download, X } from 'lucide-react'
+import { FileSpreadsheet, FileText, X } from 'lucide-react'
 import CcConfirmModal from '../../components/CcConfirmModal'
 import CcModalBrandHeader from '../../components/CcModalBrandHeader'
 
@@ -52,7 +52,6 @@ export default function BitacoraPresenciaExportModal({
   const [fechaDesde, setFechaDesde] = useState(() => String(initialDesde || defaults.desde).slice(0, 10))
   const [fechaHasta, setFechaHasta] = useState(() => String(initialHasta || defaults.hasta).slice(0, 10))
   const [empresaKey, setEmpresaKey] = useState('')
-  const [formato, setFormato] = useState('pdf')
   const [empresas, setEmpresas] = useState([])
   const [dias, setDias] = useState([])
   const [filas, setFilas] = useState([])
@@ -128,8 +127,9 @@ export default function BitacoraPresenciaExportModal({
   const puedeDescargar = tieneDetalle && !!empresaKey && !loading && !busy
   const ncolsFijas = 4
 
-  const exportar = useCallback(async () => {
+  const exportar = useCallback(async (formato) => {
     if (!puedeDescargar || !api?.exportBitacoraPresenciaBlob) return
+    const fmt = formato === 'xlsx' ? 'xlsx' : 'pdf'
     const d0 = String(fechaDesde || '').slice(0, 10)
     const d1 = String(fechaHasta || '').slice(0, 10)
     setBusy(true)
@@ -141,11 +141,11 @@ export default function BitacoraPresenciaExportModal({
         fechaDesde: d0,
         fechaHasta: d1,
         empresa: empresaKey,
-        formato,
+        formato: fmt,
       })
       triggerDownload(blob, filename)
       const ms = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)
-      console.info('[Bitácora] Informe presencia OK', tipoL, ms, 'ms', 'filas', filas.length)
+      console.info('[Bitácora] Informe presencia OK', tipoL, fmt, ms, 'ms', 'filas', filas.length)
       onClose?.()
     } catch (e) {
       setAviso({
@@ -155,7 +155,7 @@ export default function BitacoraPresenciaExportModal({
     } finally {
       setBusy(false)
     }
-  }, [puedeDescargar, api, fechaDesde, fechaHasta, empresaKey, formato, tipoL, filas.length, onClose])
+  }, [puedeDescargar, api, fechaDesde, fechaHasta, empresaKey, tipoL, filas.length, onClose])
 
   if (!open) return null
 
@@ -263,18 +263,6 @@ export default function BitacoraPresenciaExportModal({
                 style={field}
                 aria-label="Fecha fin"
               />
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: muted }}>
-              Formato
-              <select
-                value={formato}
-                onChange={(e) => setFormato(e.target.value)}
-                style={field}
-                aria-label="Formato descarga"
-              >
-                <option value="pdf">PDF</option>
-                <option value="docx">Word</option>
-              </select>
             </label>
           </div>
         </div>
@@ -449,14 +437,29 @@ export default function BitacoraPresenciaExportModal({
         }}>
           <button
             type="button"
-            onClick={() => void exportar()}
+            onClick={() => void exportar('pdf')}
             disabled={!puedeDescargar}
             style={iconBtn(puedeDescargar)}
-            title={puedeDescargar ? (busy ? 'Generando…' : `Descargar ${formato === 'docx' ? 'Word' : 'PDF'}`) : 'Sin filas para descargar'}
-            aria-label={puedeDescargar ? 'Descargar informe' : 'Descarga inactiva'}
-            data-testid="bitacora-presencia-download"
+            title={puedeDescargar ? (busy ? 'Generando…' : 'Descargar PDF') : 'Sin filas para descargar'}
+            data-cc-tooltip="Descargar PDF"
+            data-cc-tooltip-variant="short"
+            aria-label={puedeDescargar ? 'Descargar PDF' : 'Descarga PDF inactiva'}
+            data-testid="bitacora-presencia-download-pdf"
           >
-            <Download size={18} strokeWidth={2.3} aria-hidden />
+            <FileText size={18} strokeWidth={2.3} aria-hidden />
+          </button>
+          <button
+            type="button"
+            onClick={() => void exportar('xlsx')}
+            disabled={!puedeDescargar}
+            style={iconBtn(puedeDescargar)}
+            title={puedeDescargar ? (busy ? 'Generando…' : 'Descargar Excel') : 'Sin filas para descargar'}
+            data-cc-tooltip="Descargar Excel"
+            data-cc-tooltip-variant="short"
+            aria-label={puedeDescargar ? 'Descargar Excel' : 'Descarga Excel inactiva'}
+            data-testid="bitacora-presencia-download-xlsx"
+          >
+            <FileSpreadsheet size={18} strokeWidth={2.3} aria-hidden />
           </button>
           <button
             type="button"

@@ -539,7 +539,7 @@ export function createSeguimientoApi(contratoId, token) {
     },
 
     /**
-     * Informe consolidado asistencia personal / presencia maquinaria (PDF / Word).
+     * Informe consolidado asistencia personal / presencia maquinaria (PDF / Excel).
      * @returns {{ blob: Blob, filename: string }}
      */
     exportBitacoraPresenciaBlob: async ({
@@ -558,15 +558,16 @@ export function createSeguimientoApi(contratoId, token) {
       if (!emp) throw new Error('Seleccione la empresa.')
       const tip = String(tipo || 'personal').toLowerCase() === 'maquinaria' ? 'maquinaria' : 'personal'
       const fmt = String(formato || 'pdf').toLowerCase()
-      if (!['pdf', 'docx'].includes(fmt)) {
-        throw new Error('Formato inválido (use PDF o Word)')
+      if (!['pdf', 'xlsx', 'excel'].includes(fmt)) {
+        throw new Error('Formato inválido (use PDF o Excel)')
       }
+      const fmtOut = fmt === 'excel' ? 'xlsx' : fmt
       const q = new URLSearchParams({
         tipo: tip,
         fecha_desde: d0,
         fecha_hasta: d1,
         empresa: emp,
-        formato: fmt,
+        formato: fmtOut,
       })
       const sig = apiFetchSignal(120000)
       try {
@@ -585,10 +586,10 @@ export function createSeguimientoApi(contratoId, token) {
         const cd = res.headers.get('Content-Disposition') || ''
         const m = /filename="?([^";]+)"?/i.exec(cd)
         const slug = tip === 'maquinaria' ? 'maquinaria' : 'asistencia'
-        const filename = (m && m[1]) || `${slug}_${d0}_${d1}.${fmt}`
+        const filename = (m && m[1]) || `${slug}_${d0}_${d1}.${fmtOut}`
         const mime = res.headers.get('Content-Type')
-          || (fmt === 'docx'
-            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          || (fmtOut === 'xlsx'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
             : 'application/pdf')
         return { blob: new Blob([buf], { type: mime }), filename }
       } catch (e) {
@@ -597,7 +598,7 @@ export function createSeguimientoApi(contratoId, token) {
     },
 
     /**
-     * Informe de horas extras del personal (PDF / Word).
+     * Informe de horas extras del personal (PDF / Excel).
      * @returns {{ blob: Blob, filename: string }}
      */
     exportBitacoraHorasExtraBlob: async ({
@@ -617,14 +618,15 @@ export function createSeguimientoApi(contratoId, token) {
       const emp = String(empresa || '').trim()
       if (!emp) throw new Error('Seleccione la empresa a la cual se genera el tiempo extra.')
       const fmt = String(formato || 'pdf').toLowerCase()
-      if (!['pdf', 'docx'].includes(fmt)) {
-        throw new Error('Formato inválido (use PDF o Word)')
+      if (!['pdf', 'xlsx', 'excel'].includes(fmt)) {
+        throw new Error('Formato inválido (use PDF o Excel)')
       }
+      const fmtOut = fmt === 'excel' ? 'xlsx' : fmt
       const q = new URLSearchParams({
         fecha_desde: d0,
         fecha_hasta: d1,
         empresa: emp,
-        formato: fmt,
+        formato: fmtOut,
       })
       if (responsableId != null && String(responsableId) !== '') q.set('responsable_id', String(responsableId))
       if (elaboradorId != null && String(elaboradorId) !== '') q.set('elaborador_id', String(elaboradorId))
@@ -645,10 +647,10 @@ export function createSeguimientoApi(contratoId, token) {
         if (!buf || buf.byteLength < 20) throw new Error('El archivo generado está vacío')
         const cd = res.headers.get('Content-Disposition') || ''
         const m = /filename="?([^";]+)"?/i.exec(cd)
-        const filename = (m && m[1]) || `horas_extra_${d0}_${d1}.${fmt}`
+        const filename = (m && m[1]) || `horas_extra_${d0}_${d1}.${fmtOut}`
         const mime = res.headers.get('Content-Type')
-          || (fmt === 'docx'
-            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          || (fmtOut === 'xlsx'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
             : 'application/pdf')
         return { blob: new Blob([buf], { type: mime }), filename }
       } catch (e) {
