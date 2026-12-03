@@ -950,6 +950,14 @@ class PerfilUpdate(BaseModel):
     fecha_nacimiento: Optional[str] = None
 
 
+class SicoeObraVistaDefaultBody(BaseModel):
+    """Vista predeterminada de SicoeObra (Por reporte | Ejecución consolidada)."""
+    # null = sin preferencia (abre Por reporte); omitir no cambia.
+    vista: Optional[str] = None
+    # true al elegir o cerrar el prompt; false no se usa normalmente.
+    prompt_done: bool = True
+
+
 class InicioNovedadCreate(BaseModel):
     titulo: str
     resumen: str = ""
@@ -8335,6 +8343,12 @@ def login(request: Request, body: LoginRequest):
             "politicas_fecha": usuario.get("politicas_fecha"),
             "politicas_version": usuario.get("politicas_version"),
             "politicas_ip": usuario.get("politicas_ip"),
+            "sicoe_obra_vista_default": (
+                usuario.get("sicoe_obra_vista_default")
+                if usuario.get("sicoe_obra_vista_default") in ("reportes", "ejecucion_consolidada")
+                else None
+            ),
+            "sicoe_obra_vista_prompt_done": usuario.get("sicoe_obra_vista_prompt_done") is True,
         }
     }
 
@@ -9008,6 +9022,9 @@ def get_mi_usuario(
             p for p in (permisos or [])
             if (p.get("funcion_nombre") or "").strip().lower() == "contabilidad"
         ]
+    vista_def = u.get("sicoe_obra_vista_default")
+    if vista_def not in (None, "reportes", "ejecucion_consolidada"):
+        vista_def = None
     return {
         "id": u["id"], "nombre": u["nombre"], "apellidos": u.get("apellidos"),
         "email": u["email"], "cargo_id": u.get("cargo_id"), "cargo_nombre": cargo_nombre,
@@ -9023,7 +9040,45 @@ def get_mi_usuario(
         "politicas_fecha": u.get("politicas_fecha"),
         "politicas_version": u.get("politicas_version"),
         "politicas_ip": u.get("politicas_ip"),
+        "sicoe_obra_vista_default": vista_def,
+        "sicoe_obra_vista_prompt_done": u.get("sicoe_obra_vista_prompt_done") is True,
     }
+
+@app.put("/usuarios/me/sicoe-obra-vista")
+def put_sicoe_obra_vista_default(
+    body: SicoeObraVistaDefaultBody,
+    current_user=Depends(get_current_user),
+):
+    """Guarda la vista predeterminada de SicoeObra (cross-device). Auditoría no es válida."""
+    uid = int(current_user["sub"])
+    vista = (body.vista or "").strip() or None
+    if vista is not None and vista not in ("reportes", "ejecucion_consolidada"):
+        raise HTTPException(
+            status_code=422,
+            detail="Vista no permitida. Use reportes o ejecucion_consolidada.",
+        )
+    data = {
+        "sicoe_obra_vista_default": vista,
+        "sicoe_obra_vista_prompt_done": bool(body.prompt_done),
+    }
+    try:
+        sb = get_supabase()
+        sb.table("usuarios").update(data).eq("id", uid).execute()
+    except Exception as e:
+        _log_api.warning("PUT /usuarios/me/sicoe-obra-vista: %s", e)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "No se pudo guardar la vista predeterminada. "
+                "Ejecute backend/migrations/20261203190000_usuarios_sicoe_obra_vista_default.sql en Supabase."
+            ),
+        )
+    return {
+        "ok": True,
+        "sicoe_obra_vista_default": vista,
+        "sicoe_obra_vista_prompt_done": bool(body.prompt_done),
+    }
+
 
 @app.post("/usuarios/me/politicas-aceptar")
 def aceptar_politicas_confidencialidad(request: Request, current_user=Depends(get_current_user)):

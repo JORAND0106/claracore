@@ -59,6 +59,14 @@ import { limpiarTodasFiltroSesionPresupuesto } from './modules/presupuesto/pptoF
 import SicoeFiltroObraVista from './modules/sicoe-obra/SicoeFiltroObraVista'
 import SicoeCantidadesPorItemVista from './modules/sicoe-obra/SicoeCantidadesPorItemVista'
 import SicoeEjecucionConsolidadaVista from './modules/sicoe-obra/SicoeEjecucionConsolidadaVista'
+import SicoeVistaDefaultPrompt from './modules/sicoe-obra/SicoeVistaDefaultPrompt'
+import {
+  SICOE_VISTA_REPORTES,
+  sicoeLabelVistaDefault,
+  sicoeNormalizarVistaDefault,
+  sicoeResolverVistaInicial,
+  sicoeVistaEsDefaultPermitida,
+} from './modules/sicoe-obra/sicoeVistaDefaultHelpers'
 import SicoeAmbienteAuditoria from './modules/sicoe-obra/SicoeAmbienteAuditoria'
 import { usuarioVeAuditoriaTraslapos } from './modules/sicoe-obra/sicoeAuditoriaTraslapos'
 import SicoeMapaHuellas from './modules/sicoe-obra/SicoeMapaHuellas'
@@ -10999,6 +11007,12 @@ function ModuloSicoeObra({
   const [sicoeModuloVista, setSicoeModuloVista] = useState('reportes')
   const sicoeModuloVistaRef = useRef('reportes')
   useEffect(() => { sicoeModuloVistaRef.current = sicoeModuloVista }, [sicoeModuloVista])
+  /** Preferencia de vista inicial (cross-device). */
+  const [sicoeVistaPromptOpen, setSicoeVistaPromptOpen] = useState(false)
+  const [sicoeVistaPrefBusy, setSicoeVistaPrefBusy] = useState(false)
+  const [sicoeVistaDefaultGuardada, setSicoeVistaDefaultGuardada] = useState(null)
+  const [sicoeVistaPrefFlash, setSicoeVistaPrefFlash] = useState('')
+  const sicoeVistaPrefAppliedRef = useRef(false)
   const [cpiRefreshNonce, setCpiRefreshNonce] = useState(0)
   /** Soft refresh consolidada: actualiza datos sin spinner ni reset de expand/scroll. */
   const [cpiSoftRefreshNonce, setCpiSoftRefreshNonce] = useState(0)
@@ -12010,6 +12024,114 @@ function ModuloSicoeObra({
       void buscarReportesSicoeRef.current?.(f, 0, capas, capasOp)
     }
   }, [filtros])
+
+  const patchUsuarioSicoeVistaLocal = useCallback((vista, promptDone) => {
+    try {
+      const storage = localStorage.getItem('cc_token') ? localStorage : sessionStorage
+      const raw = storage.getItem('cc_usuario')
+      if (!raw) return
+      const u = JSON.parse(raw)
+      u.sicoe_obra_vista_default = vista
+      u.sicoe_obra_vista_prompt_done = promptDone
+      storage.setItem('cc_usuario', JSON.stringify(u))
+    } catch { /* ignore */ }
+  }, [])
+
+  const guardarSicoeVistaDefault = useCallback(async (vistaRaw, { aplicarVista = true } = {}) => {
+    const vista = sicoeNormalizarVistaDefault(vistaRaw)
+    setSicoeVistaPrefBusy(true)
+    let remotoOk = false
+    try {
+      const res = await fetch(`${API_URL}/usuarios/me/sicoe-obra-vista`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${getToken()}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ vista, prompt_done: true }),
+      })
+      if (!res.ok) {
+        const detail = await res.json().catch(() => ({}))
+        throw new Error(detail?.detail || `HTTP ${res.status}`)
+      }
+      remotoOk = true
+    } catch (e) {
+      console.warn('[SicoeObra] No se pudo guardar vista predeterminada en servidor:', e)
+      setSicoeVistaPrefFlash('Guardado en este dispositivo (servidor no disponible)')
+      window.setTimeout(() => setSicoeVistaPrefFlash(''), 3200)
+    }
+    setSicoeVistaDefaultGuardada(vista)
+    patchUsuarioSicoeVistaLocal(vista, true)
+    if (aplicarVista) cambiarVistaSicoe(vista || SICOE_VISTA_REPORTES)
+    setSicoeVistaPrefBusy(false)
+    return remotoOk
+  }, [API_URL, cambiarVistaSicoe, patchUsuarioSicoeVistaLocal])
+
+  const fijarVistaActualComoDefault = useCallback(async () => {
+    const actual = sicoeModuloVistaRef.current
+    if (!sicoeVistaEsDefaultPermitida(actual)) {
+      setSicoeVistaPrefFlash('Auditoría no se puede fijar como predeterminada')
+      window.setTimeout(() => setSicoeVistaPrefFlash(''), 2800)
+      return
+    }
+    await guardarSicoeVistaDefault(actual, { aplicarVista: false })
+    setSicoeVistaPrefFlash(`Vista predeterminada: ${sicoeLabelVistaDefault(actual)}`)
+    window.setTimeout(() => setSicoeVistaPrefFlash(''), 2800)
+  }, [guardarSicoeVistaDefault])
+
+  useEffect(() => {
+    sicoeVistaPrefAppliedRef.current = false
+  }, [usuario?.id])
+
+  useEffect(() => {
+    if (!usuario?.id) return
+    if (sicoeVistaPrefAppliedRef.current) return
+    let cancelled = false
+    const aplicarDesdeMe = (me) => {
+      if (cancelled || sicoeVistaPrefAppliedRef.current) return
+      sicoeVistaPrefAppliedRef.current = true
+      const promptDone = me?.sicoe_obra_vista_prompt_done === true
+      const vistaDefault = sicoeNormalizarVistaDefault(me?.sicoe_obra_vista_default)
+      setSicoeVistaDefaultGuardada(vistaDefault)
+      const resolved = sicoeResolverVistaInicial({ promptDone, vistaDefault })
+      if (resolved == null) {
+        setSicoeVistaPromptOpen(true)
+        return
+      }
+      if (resolved !== sicoeModuloVistaRef.current) {
+        cambiarVistaSicoe(resolved)
+      }
+    }
+    // Preferencia ya en sesión (tras /usuarios/me) o en storage local.
+    if (
+      typeof usuario.sicoe_obra_vista_prompt_done === 'boolean' ||
+      usuario.sicoe_obra_vista_default != null
+    ) {
+      aplicarDesdeMe(usuario)
+      return () => { cancelled = true }
+    }
+    const cid = usuario?.contrato_id
+    const meUrl = cid
+      ? `${API_URL}/usuarios/me?contrato_id=${cid}`
+      : `${API_URL}/usuarios/me`
+    fetch(meUrl, { headers: { Authorization: `Bearer ${getToken()}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((me) => {
+        if (!me) {
+          sicoeVistaPrefAppliedRef.current = true
+          return
+        }
+        aplicarDesdeMe(me)
+        patchUsuarioSicoeVistaLocal(
+          sicoeNormalizarVistaDefault(me.sicoe_obra_vista_default),
+          me.sicoe_obra_vista_prompt_done === true,
+        )
+      })
+      .catch(() => {
+        sicoeVistaPrefAppliedRef.current = true
+      })
+    return () => { cancelled = true }
+  }, [usuario?.id, usuario?.contrato_id, usuario?.sicoe_obra_vista_prompt_done, usuario?.sicoe_obra_vista_default, API_URL, cambiarVistaSicoe, patchUsuarioSicoeVistaLocal])
 
   const aplicarSicoeFiltroBundle = useCallback((snap, ejecutarBusqueda = true) => {
     const bundle = sicoeFiltroFromSnapshot(snap)
@@ -14202,6 +14324,20 @@ function ModuloSicoeObra({
         </CcConfirmModal>
       )}
 
+      <SicoeVistaDefaultPrompt
+        t={t}
+        open={sicoeVistaPromptOpen}
+        busy={sicoeVistaPrefBusy}
+        onElegir={async (vista) => {
+          await guardarSicoeVistaDefault(vista, { aplicarVista: true })
+          setSicoeVistaPromptOpen(false)
+        }}
+        onCerrar={async () => {
+          await guardarSicoeVistaDefault(null, { aplicarVista: true })
+          setSicoeVistaPromptOpen(false)
+        }}
+      />
+
       {sicoeSyncOfferOpen && (
         <div
           style={{
@@ -14398,6 +14534,60 @@ function ModuloSicoeObra({
                 <path d="M1.5 5.5h13M1.5 9h13M6 5.5V14M10.5 5.5V14" stroke="currentColor" strokeWidth="1.35" />
               </svg>
             </button>
+            <button
+              type="button"
+              onClick={() => void fijarVistaActualComoDefault()}
+              disabled={sicoeVistaPrefBusy}
+              title={
+                sicoeVistaEsDefaultPermitida(sicoeModuloVista)
+                  ? (
+                    sicoeVistaDefaultGuardada === sicoeModuloVista
+                      ? `Vista predeterminada actual: ${sicoeLabelVistaDefault(sicoeModuloVista)}`
+                      : `Fijar «${sicoeLabelVistaDefault(sicoeModuloVista)}» como vista predeterminada`
+                  )
+                  : 'Auditoría no se puede fijar como predeterminada'
+              }
+              aria-label="Fijar vista actual como predeterminada"
+              style={{
+                background: sicoeVistaDefaultGuardada === sicoeModuloVista && sicoeVistaEsDefaultPermitida(sicoeModuloVista)
+                  ? `${t.primary}22`
+                  : 'transparent',
+                color: sicoeVistaEsDefaultPermitida(sicoeModuloVista) ? t.text : t.textMuted,
+                border: `1px solid ${
+                  sicoeVistaDefaultGuardada === sicoeModuloVista && sicoeVistaEsDefaultPermitida(sicoeModuloVista)
+                    ? t.primary
+                    : t.border
+                }`,
+                borderRadius: 8,
+                padding: '6px 10px',
+                minWidth: 36,
+                minHeight: 32,
+                fontWeight: 800,
+                fontSize: 'var(--cc-md)',
+                cursor: sicoeVistaEsDefaultPermitida(sicoeModuloVista) && !sicoeVistaPrefBusy ? 'pointer' : 'not-allowed',
+                opacity: sicoeVistaEsDefaultPermitida(sicoeModuloVista) ? (sicoeVistaPrefBusy ? 0.55 : 1) : 0.45,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                lineHeight: 1,
+              }}
+            >
+              <span aria-hidden="true">📌</span>
+            </button>
+            {sicoeVistaPrefFlash ? (
+              <span
+                style={{
+                  fontSize: 'var(--cc-caption)',
+                  fontWeight: 700,
+                  color: t.textMuted,
+                  alignSelf: 'center',
+                  maxWidth: 220,
+                  lineHeight: 1.25,
+                }}
+              >
+                {sicoeVistaPrefFlash}
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="cc-sicoe-header-actions" style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap' }}>
