@@ -1,9 +1,13 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  SICOE_EJEC_MODO_CAP_ITEM,
+  SICOE_EJEC_MODO_TRAMO_CAP_ITEM,
+  SICOE_EJEC_MODOS_AGRUPACION,
   sicoeClaveItemEjecucion,
   sicoeConstruirArbolEjecucion,
   sicoeContarValidacionItem,
+  sicoeEjecModoAgrupacion,
   sicoeFilasExcelEjecucion,
   sicoeRegistroCostoEfectivo,
 } from './sicoeEjecucionConsolidadaHelpers.js'
@@ -185,5 +189,113 @@ describe('sicoeEjecucionConsolidadaHelpers', () => {
     assert.equal(rows[0][0], 'Tramo')
     assert.equal(rows[rows.length - 1][0], 'TOTAL')
     assert.ok(rows.some((r) => r[0] === 'Registro'))
+  })
+
+  it('modos de agrupación son extensibles y el default es tramo›capítulo›ítem', () => {
+    assert.ok(SICOE_EJEC_MODOS_AGRUPACION.length >= 2)
+    assert.equal(sicoeEjecModoAgrupacion().id, SICOE_EJEC_MODO_TRAMO_CAP_ITEM)
+    assert.equal(sicoeEjecModoAgrupacion('desconocido').id, SICOE_EJEC_MODO_TRAMO_CAP_ITEM)
+    assert.equal(sicoeEjecModoAgrupacion(SICOE_EJEC_MODO_CAP_ITEM).niveles.length, 3)
+    assert.equal(sicoeEjecModoAgrupacion(SICOE_EJEC_MODO_TRAMO_CAP_ITEM).niveles.length, 4)
+  })
+
+  it('modo Capítulo › Ítem fusiona tramos y mantiene ítem separado por capítulo', () => {
+    const regs = [
+      {
+        id: 1, tramo: 'Norte', capitulo: 'A', item_numero: '1.01',
+        cantidad_total: 10, vlr_unitario_listado: 1000, unidad: 'm3',
+        numero_reporte: 1, numero_registro: 1,
+      },
+      {
+        id: 2, tramo: 'Sur', capitulo: 'A', item_numero: '1.01',
+        cantidad_total: 5, vlr_unitario_listado: 1000, unidad: 'm3',
+        numero_reporte: 2, numero_registro: 1,
+      },
+      {
+        id: 3, tramo: 'Norte', capitulo: 'B', item_numero: '1.01',
+        cantidad_total: 2, vlr_unitario_listado: 2000, unidad: 'm3',
+        numero_reporte: 3, numero_registro: 1,
+      },
+    ]
+    const porCap = sicoeConstruirArbolEjecucion(regs, { modoAgrupacion: SICOE_EJEC_MODO_CAP_ITEM })
+    assert.equal(porCap.modo, SICOE_EJEC_MODO_CAP_ITEM)
+    assert.equal(porCap.capitulos.length, 2)
+    const capA = porCap.capitulos.find((c) => c.capitulo === 'A')
+    const capB = porCap.capitulos.find((c) => c.capitulo === 'B')
+    assert.equal(capA.items.length, 1)
+    assert.equal(capA.items[0].registros.length, 2)
+    assert.equal(capA.items[0].cantidad, 15)
+    assert.equal(capA.items[0].costo, 15000)
+    assert.equal(capA.items[0].vlr_unitario, 1000)
+    assert.equal(capB.items[0].vlr_unitario, 2000)
+    assert.equal(capB.items[0].costo, 4000)
+    assert.equal(porCap.totalCosto, 19000)
+    assert.equal(porCap.totalCantidad, 17)
+  })
+
+  it('mismo total general en Tramo›Capítulo›Ítem y Capítulo›Ítem', () => {
+    const regs = [
+      {
+        id: 1, tramo: 'T1', capitulo: 'C1', item_numero: '2.1',
+        cantidad_total: 2.5, vlr_unitario_listado: 400,
+      },
+      {
+        id: 2, tramo: 'T2', capitulo: 'C1', item_numero: '2.1',
+        cantidad_total: 1.5, vlr_unitario_listado: 400,
+      },
+      {
+        id: 3, tramo: 'T1', capitulo: 'C2', item_numero: '3.1',
+        cantidad_total: 10, vlr_unitario_listado: 100,
+      },
+      {
+        id: 4, tramo: 'T2', capitulo: 'C2', item_numero: '3.1',
+        cantidad_total: 0.004, vlr_unitario_listado: 100,
+      },
+    ]
+    const a = sicoeConstruirArbolEjecucion(regs, { modoAgrupacion: SICOE_EJEC_MODO_TRAMO_CAP_ITEM })
+    const b = sicoeConstruirArbolEjecucion(regs, { modoAgrupacion: SICOE_EJEC_MODO_CAP_ITEM })
+    assert.equal(a.totalCantidad, b.totalCantidad)
+    assert.equal(a.totalCosto, b.totalCosto)
+    assert.equal(a.totalRegistros, b.totalRegistros)
+  })
+
+  it('excel en modo Capítulo › Ítem empieza por Capítulo y registra tramo en filas de registro', () => {
+    const arbol = sicoeConstruirArbolEjecucion(
+      [
+        {
+          id: 1, tramo: 'Este', capitulo: 'Cap X', item_numero: '9',
+          cantidad_total: 1, vlr_unitario_listado: 50,
+          numero_reporte: 4, numero_registro: 2,
+        },
+        {
+          id: 2, tramo: 'Oeste', capitulo: 'Cap X', item_numero: '9',
+          cantidad_total: 2, vlr_unitario_listado: 50,
+          numero_reporte: 5, numero_registro: 1,
+        },
+      ],
+      { modoAgrupacion: SICOE_EJEC_MODO_CAP_ITEM },
+    )
+    const { rows } = sicoeFilasExcelEjecucion(arbol, { verEco: true, incluirRegistros: true })
+    assert.equal(rows[0][0], 'Capítulo')
+    assert.ok(!rows.some((r) => r[0] === 'Tramo'))
+    const regs = rows.filter((r) => r[0] === 'Registro')
+    assert.equal(regs.length, 2)
+    assert.ok(regs.some((r) => r[1] === 'Este'))
+    assert.ok(regs.some((r) => r[1] === 'Oeste'))
+    assert.equal(rows[rows.length - 1][0], 'TOTAL')
+    assert.equal(rows[rows.length - 1][7], arbol.totalCantidad)
+  })
+
+  it('clave ítem en modo capítulo no incluye tramo', () => {
+    assert.equal(
+      sicoeClaveItemEjecucion(
+        { tramo: 'A', capitulo: '1', item_numero: '2.1' },
+        SICOE_EJEC_MODO_CAP_ITEM,
+      ),
+      sicoeClaveItemEjecucion(
+        { tramo: 'B', capitulo: '1', item_numero: '2.1' },
+        SICOE_EJEC_MODO_CAP_ITEM,
+      ),
+    )
   })
 })
