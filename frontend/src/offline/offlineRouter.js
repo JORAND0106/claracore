@@ -182,7 +182,14 @@ export function filtrarRegistrosOfflinePorBusqueda(registros, filtros = {}, capa
   const capasEff = consultaDirectaIdentificador ? [] : (capas || [])
   const capasOpEff = consultaDirectaIdentificador ? 'and' : capasOp
 
-  if (filtros.capitulo) regs = regs.filter((r) => r.capitulo === filtros.capitulo)
+  // Capítulo por efectivo del ítem (AND con ítem y el resto); evita homónimos.
+  if (filtros.capitulo) {
+    const want = String(filtros.capitulo).trim().toLowerCase()
+    regs = regs.filter((r) => {
+      const ce = String(r.capitulo_efectivo || r.capitulo || '').trim().toLowerCase()
+      return ce === want
+    })
+  }
   const { list: itemsLBus, op: itemsOpBus } = itemsListaYOpDesdeFiltros(filtros)
   if (itemsLBus.length) {
     regs = regs.filter((r) => filtroRegistroPorItemsLista(r, itemsLBus, itemsOpBus))
@@ -285,7 +292,10 @@ export async function calcularAnalisisOffline(contratoId, filtros = {}, capas = 
   // Aplicar filtros de registros (capas de validación + campos)
   regs = aplicarCapasFiltro(regs, capasEff, capasOpEff)
   console.log('[calcularAnalisisOffline] registros tras capas:', regs.length)
-  if (filtros.capitulo) regs = regs.filter(r => r.capitulo === filtros.capitulo)
+  if (filtros.capitulo) {
+    const want = String(filtros.capitulo).trim().toLowerCase()
+    regs = regs.filter((r) => String(r.capitulo_efectivo || r.capitulo || '').trim().toLowerCase() === want)
+  }
   const { list: itemsLOff, op: itemsOpOff } = itemsListaYOpDesdeFiltros(filtros)
   if (itemsLOff.length) regs = regs.filter((r) => filtroRegistroPorItemsLista(r, itemsLOff, itemsOpOff))
 
@@ -449,7 +459,10 @@ export async function buscarReportesOffline(contratoId, filtros = {}, offset = 0
   if (necesitaRegistros) {
     let regs = todosRegistros
 
-    if (filtros.capitulo) regs = regs.filter(r => r.capitulo === filtros.capitulo)
+    if (filtros.capitulo) {
+    const want = String(filtros.capitulo).trim().toLowerCase()
+    regs = regs.filter((r) => String(r.capitulo_efectivo || r.capitulo || '').trim().toLowerCase() === want)
+  }
     const { list: itemsLBus, op: itemsOpBus } = itemsListaYOpDesdeFiltros(filtros)
     if (itemsLBus.length) {
       regs = regs.filter((r) => filtroRegistroPorItemsLista(r, itemsLBus, itemsOpBus))
