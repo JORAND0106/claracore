@@ -107,7 +107,7 @@ export default function SicoeEjecucionConsolidadaVista({
   busquedaActiva = false,
   buildFiltrosParams,
   onAbrirRegistro,
-  onValidarRapido,
+  onValidar,
   onValidarMasivo,
   puedeMasivaNivel = false,
   ejecutandoValidacion = false,
@@ -117,6 +117,7 @@ export default function SicoeEjecucionConsolidadaVista({
   nivelMasivo = null,
   onNivelMasivoChange = null,
   refreshNonce = 0,
+  softRefreshNonce = 0,
   filtrosVersion = 0,
   exportMeta = {},
 }) {
@@ -135,17 +136,27 @@ export default function SicoeEjecucionConsolidadaVista({
   const [confirmReg, setConfirmReg] = useState(null)
   const [exportando, setExportando] = useState(false)
   const [validandoId, setValidandoId] = useState(null)
-  const [validandoMasivoLocal, setValidandoMasivoLocal] = useState(false)
-  const [comentarioMasivo, setComentarioMasivo] = useState(null) // { estado, ids }
-  const [comentarioTexto, setComentarioTexto] = useState('')
   const [limpiarSeleccionNonce, setLimpiarSeleccionNonce] = useState(0)
+  /** null = todos los tramos. */
+  const [tramoFiltro, setTramoFiltro] = useState(null)
   const expandInitRef = useRef(false)
   const scrollRef = useRef(null)
+  const scrollPosRef = useRef(0)
 
   const nivelesActivos = Array.isArray(nivelesContrato?.niveles_activos)
     ? nivelesContrato.niveles_activos
     : [1, 2, 3]
   const nvUsuario = Number(nivelInfo?.nivelValidacion) || null
+  const accesoTotalValidacion = !!(
+    nivelInfo?.elevacionValidacionContratistaN1aN3 ||
+    nivelInfo?.adminValidarEnContrato ||
+    nvUsuario === 0
+  )
+  const nvValidacionEfectivo = (
+    Number.isFinite(Number(nivelMasivo)) && Number(nivelMasivo) >= 1
+      ? Number(nivelMasivo)
+      : nvUsuario
+  )
   const metaModo = useMemo(() => sicoeEjecModoAgrupacion(modoAgrupacion), [modoAgrupacion])
   const esModoCapItem = modoAgrupacion === SICOE_EJEC_MODO_CAP_ITEM
 
@@ -179,8 +190,22 @@ export default function SicoeEjecucionConsolidadaVista({
     return `No se pudo completar la consulta de Ejecución consolidada. ${detalle}`
   }
 
+  const capturarScroll = () => {
+    const el = scrollRef.current
+    if (el && typeof el.scrollTop === 'number') scrollPosRef.current = el.scrollTop
+  }
+
+  const restaurarScroll = () => {
+    const top = scrollPosRef.current
+    requestAnimationFrame(() => {
+      const el = scrollRef.current
+      if (el && Number.isFinite(top)) el.scrollTop = top
+    })
+  }
+
   const cargar = useCallback(async (opts = {}) => {
     const silencioso = !!opts?.silencioso
+    if (silencioso) capturarScroll()
     if (!contratoId || !token || !busquedaActiva) {
       loadGenRef.current += 1
       setPayload(null)
@@ -247,6 +272,7 @@ export default function SicoeEjecucionConsolidadaVista({
         aplicarExpandDefault(data?.registros || [])
         expandInitRef.current = true
       }
+      if (silencioso) restaurarScroll()
     } catch (e) {
       if (myGen !== loadGenRef.current) return
       if (e?.name === 'AbortError') {
@@ -279,14 +305,33 @@ export default function SicoeEjecucionConsolidadaVista({
     }
   }, [cargar, refreshNonce, filtrosVersion])
 
+  useEffect(() => {
+    if (!softRefreshNonce) return
+    void cargar({ silencioso: true })
+  }, [softRefreshNonce, cargar])
+
+  const tramosDisponibles = useMemo(() => {
+    const set = new Set()
+    for (const r of payload?.registros || []) {
+      set.add(sicoeTramoLabel(r?.tramo))
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, 'es', { numeric: true, sensitivity: 'base' }))
+  }, [payload])
+
+  const registrosVista = useMemo(() => {
+    const regs = payload?.registros || []
+    if (!tramoFiltro) return regs
+    return regs.filter((r) => sicoeTramoLabel(r?.tramo) === tramoFiltro)
+  }, [payload, tramoFiltro])
+
   const arbol = useMemo(
     () =>
-      sicoeConstruirArbolEjecucion(payload?.registros || [], {
+      sicoeConstruirArbolEjecucion(registrosVista, {
         nivelesActivos,
         payloadVu: payload?.vlr_unitario_listado,
         modoAgrupacion,
       }),
-    [payload, nivelesActivos, modoAgrupacion],
+    [registrosVista, payload?.vlr_unitario_listado, nivelesActivos, modoAgrupacion],
   )
   const tieneDatos = sicoeEjecTieneDatos(arbol)
 
@@ -388,6 +433,7 @@ export default function SicoeEjecucionConsolidadaVista({
     aplicarNivelAgrupacion(1)
   }
   const restablecerVista = () => {
+    setTramoFiltro(null)
     setModoAgrupacion(SICOE_EJEC_MODO_TRAMO_CAP_ITEM)
     aplicarExpandDefault(payload?.registros || [], SICOE_EJEC_MODO_TRAMO_CAP_ITEM)
   }
@@ -414,7 +460,7 @@ export default function SicoeEjecucionConsolidadaVista({
         meta: exportMeta || {},
         headers,
         bodyRows: rows,
-        filename: `sicoe_ejecucion_consolidada_${contratoId || ''}.xlsx`,
+        filename: `sicoe_ejecucion_consolidada_${contratoId || ''}${tramoFiltro ? `_${String(tramoFiltro).replace(/\s+/g, '_')}` : ''}.xlsx`,
       })
     } catch (e) {
       window.alert(e?.message || String(e))
@@ -423,152 +469,33 @@ export default function SicoeEjecucionConsolidadaVista({
     }
   }
 
-  const patchRegistroLocal = useCallback((regId, patch) => {
-    setPayload((prev) => {
-      if (!prev) return prev
-      return {
-        ...prev,
-        registros: (prev.registros || []).map((r) =>
-          String(r.id) === String(regId) ? { ...r, ...patch } : r,
-        ),
-      }
-    })
-  }, [])
-
-  const validarDesdeSubtabla = async (reg, estado) => {
-    if (!reg?.id || !onValidarRapido) return
-    setValidandoId(reg.id)
-    try {
-      const ok = await onValidarRapido(reg, estado, { sinRefreshVista: true })
-      if (ok && nvUsuario >= 1 && nvUsuario <= 6) {
-        patchRegistroLocal(reg.id, { [`nivel${nvUsuario}_estado`]: estado })
-      }
-    } finally {
-      setValidandoId(null)
-    }
+  const validarDesdeSubtabla = (reg, estado) => {
+    if (!reg?.id || !onValidar) return
+    onValidar(reg, estado)
   }
 
-  const informarResultadoMasivo = (result, ids) => {
-    if (!result) return
-    const parts = []
-    const nOk = Number(result.actualizados) || 0
-    parts.push(`${nOk} actualizado(s)`)
-    if (result.omitidos_precondicion) {
-      parts.push(`${result.omitidos_precondicion} omitido(s) (nivel previo / reglas)`)
-    }
-    if (result.omitidos_topografia) {
-      parts.push(`${result.omitidos_topografia} sin topografía (N2)`)
-    }
-    if (result.omitidos_item_no_aprobado) {
-      parts.push(`${result.omitidos_item_no_aprobado} ítem no aprobado (último nivel)`)
-    }
-    if (result.excluidos_objeto_pago_sub) {
-      parts.push(`${result.excluidos_objeto_pago_sub} objeto pago sub`)
-    }
-    if (result.truncado_mas_de_500 || result.alerta_tope) {
-      parts.push(result.alerta_tope || 'tope 500 por clic')
-    }
-    const detalleItem = Array.isArray(result.omitidos_item_detalle)
-      ? result.omitidos_item_detalle
-      : []
-    if (detalleItem.length) {
-      const lineas = detalleItem.slice(0, 8).map((d) => {
-        const rid = d?.registro_id ?? d?.id ?? '?'
-        const item = d?.item_numero ? ` ítem ${d.item_numero}` : ''
-        const por = d?.estado_precio || d?.motivo || d?.razon || 'ítem no aprobado'
-        return `Reg. ${rid}${item}: ${por}`
-      })
-      parts.push(`Detalle:\n${lineas.join('\n')}${detalleItem.length > 8 ? '\n…' : ''}`)
-    }
-    const omitTotal =
-      (Number(result.omitidos_precondicion) || 0) +
-      (Number(result.omitidos_topografia) || 0) +
-      (Number(result.omitidos_item_no_aprobado) || 0) +
-      (Number(result.excluidos_objeto_pago_sub) || 0)
-    if (omitTotal > 0 || result.alerta_item_no_aprobado || result.alerta_topografia || result.alerta_tope) {
-      window.alert(`Validación masiva: ${parts.join('. ')}`)
-    }
-    void ids
-  }
-
-  const aplicarPatchMasivoLocal = (ids, estado, nivelUsado, omitidosDetalle) => {
-    const omitSet = new Set(
-      (omitidosDetalle || [])
-        .map((d) => {
-          const v = d?.registro_id ?? d?.id
-          return v != null ? String(v) : null
-        })
-        .filter(Boolean),
-    )
-    const nv = Number(nivelUsado)
-    if (!(nv >= 1 && nv <= 6)) return
-    const campo = `nivel${nv}_estado`
-    ;(ids || []).forEach((id) => {
-      if (omitSet.has(String(id))) return
-      patchRegistroLocal(id, { [campo]: estado })
-    })
-  }
-
-  const ejecutarValidacionMasiva = async (ids, estado, comentarioData = null) => {
-    if (!onValidarMasivo || !Array.isArray(ids) || ids.length === 0) return
-    setValidandoMasivoLocal(true)
-    try {
-      const result = await onValidarMasivo(estado, ids, comentarioData)
-      if (!result || result.ok === false) {
-        if (result?.error) window.alert(`Validación masiva: ${result.error}`)
-        return
-      }
-      informarResultadoMasivo(result, ids)
-      const omitTotal =
-        (Number(result.omitidos_precondicion) || 0) +
-        (Number(result.omitidos_topografia) || 0) +
-        (Number(result.omitidos_item_no_aprobado) || 0) +
-        (Number(result.excluidos_objeto_pago_sub) || 0)
-      if ((Number(result.actualizados) || 0) > 0 && omitTotal === 0) {
-        aplicarPatchMasivoLocal(ids, estado, result.nivel, [])
-      } else if ((Number(result.actualizados) || 0) > 0 || omitTotal > 0) {
-        // Recarga silenciosa: mantiene lo desplegado y alinea chips/subtotales con el servidor.
-        void cargar({ silencioso: true })
-      }
-      if ((Number(result.actualizados) || 0) > 0) {
-        setLimpiarSeleccionNonce((n) => n + 1)
-      }
-    } finally {
-      setValidandoMasivoLocal(false)
-    }
-  }
-
-  const pedirValidacionMasiva = (ids, estado) => {
-    const clean = (ids || []).map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0)
-    if (!clean.length) return
-    if (estado === 'Aprobado') {
-      void ejecutarValidacionMasiva(clean, estado, null)
-      return
-    }
-    setComentarioTexto('')
-    setComentarioMasivo({ estado, ids: clean })
-  }
-
-  const confirmarComentarioMasivo = () => {
-    if (!comentarioMasivo) return
-    const msg = String(comentarioTexto || '').trim()
-    if (!msg) {
-      window.alert('Escriba un comentario para Pendiente o Rechazado.')
-      return
-    }
-    const { estado, ids } = comentarioMasivo
-    setComentarioMasivo(null)
-    void ejecutarValidacionMasiva(ids, estado, { mensaje: msg })
+  const pedirValidacionMasiva = (regsOrIds, estado) => {
+    if (!onValidarMasivo) return
+    const list = Array.isArray(regsOrIds) ? regsOrIds : []
+    const regs = list.map((x) => {
+      if (x && typeof x === 'object' && x.id != null) return x
+      const id = Number(x)
+      return (registrosVista || []).find((r) => Number(r.id) === id) || { id }
+    }).filter((r) => r?.id != null)
+    if (!regs.length) return
+    onValidarMasivo(estado, regs)
   }
 
   const puedeValidarFila = (reg) =>
     !!nivelInfo?.puedeValidar &&
-    nvUsuario >= 1 &&
-    nvUsuario <= 6 &&
     !reg?.bloqueado &&
-    !!String(reg?.item_numero || '').trim()
+    !!String(reg?.item_numero || '').trim() &&
+    (
+      (nvValidacionEfectivo >= 1 && nvValidacionEfectivo <= 6) ||
+      accesoTotalValidacion
+    )
 
-  const masivoBusy = ejecutandoMasivo || validandoMasivoLocal || ejecutandoValidacion || validandoId != null
+  const masivoBusy = ejecutandoMasivo || ejecutandoValidacion || validandoId != null
 
   const chipValidacionUi = (chip) => {
     const pastel = pastelDeEstadoValidacion(chip.estado)
@@ -637,6 +564,7 @@ export default function SicoeEjecucionConsolidadaVista({
           </div>
           <div style={{ marginTop: 4, fontSize: 'var(--cc-sm)', color: t.textMuted }}>
             Clic en la fila para desplegar · {metaModo.label} · capítulo efectivo del ítem.
+            {tramoFiltro ? <> · Tramo: <strong style={{ color: t.text }}>{tramoFiltro}</strong></> : null}
             {arbol.totalItems > 0 && (
               <> · {arbol.totalItems} ítem(s) · {arbol.totalRegistros} registro(s)</>
             )}
@@ -682,6 +610,75 @@ export default function SicoeEjecucionConsolidadaVista({
               ))}
             </select>
           </label>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 'var(--cc-caption)',
+              color: t.textMuted,
+              fontWeight: 700,
+            }}
+          >
+            Tramo
+            <select
+              value={tramoFiltro ?? ''}
+              onChange={(e) => setTramoFiltro(e.target.value || null)}
+              disabled={!payload}
+              aria-label="Filtrar por tramo"
+              title="Mostrar un tramo o todos"
+              style={{
+                background: t.inputBg || t.bg || t.bgCard,
+                color: t.text,
+                border: `1px solid ${t.border}`,
+                borderRadius: 8,
+                padding: vistaCompacta ? '8px 10px' : '6px 8px',
+                fontSize: 'var(--cc-sm)',
+                fontWeight: 700,
+                minHeight: 36,
+                maxWidth: vistaCompacta ? 160 : 200,
+              }}
+            >
+              <option value="">Todos los tramos</option>
+              {tramosDisponibles.map((tr) => (
+                <option key={tr} value={tr}>{tr}</option>
+              ))}
+            </select>
+          </label>
+          {Array.isArray(nivelesMasivoOpciones) && nivelesMasivoOpciones.length > 0 && onNivelMasivoChange && (
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 'var(--cc-caption)',
+                color: t.textMuted,
+                fontWeight: 700,
+              }}
+            >
+              Nivel
+              <select
+                value={nivelMasivo ?? ''}
+                onChange={(e) => onNivelMasivoChange(parseInt(e.target.value, 10))}
+                aria-label="Nivel de validación"
+                title="Nivel usado al validar desde esta vista"
+                style={{
+                  background: t.inputBg || t.bg || t.bgCard,
+                  color: t.text,
+                  border: `1px solid ${t.border}`,
+                  borderRadius: 8,
+                  padding: vistaCompacta ? '8px 10px' : '6px 8px',
+                  fontSize: 'var(--cc-sm)',
+                  fontWeight: 700,
+                  minHeight: 36,
+                }}
+              >
+                {nivelesMasivoOpciones.map((nn) => (
+                  <option key={nn} value={nn}>N{nn}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <div
             role="group"
             aria-label="Niveles de agrupación"
@@ -759,7 +756,9 @@ export default function SicoeEjecucionConsolidadaVista({
             type="button"
             disabled={exportando || !tieneDatos}
             onClick={() => void descargarExcel()}
-            title="Descargar Excel de la vista consolidada (filtros activos)"
+            title={tramoFiltro
+              ? `Descargar Excel · tramo ${tramoFiltro} (filtros activos)`
+              : 'Descargar Excel de la vista consolidada (filtros activos)'}
             style={{
               background: t.primary,
               color: '#fff',
@@ -869,7 +868,7 @@ export default function SicoeEjecucionConsolidadaVista({
                       nivelesActivos={nivelesActivos}
                       rowOpenStyle={rowOpenStyle}
                       puedeValidarFila={puedeValidarFila}
-                      nvUsuario={nvUsuario}
+                      nvUsuario={nvValidacionEfectivo}
                       validandoId={validandoId}
                       ejecutandoValidacion={ejecutandoValidacion || validandoId != null}
                       onValidar={validarDesdeSubtabla}
@@ -909,7 +908,7 @@ export default function SicoeEjecucionConsolidadaVista({
                     nivelesActivos={nivelesActivos}
                     rowOpenStyle={rowOpenStyle}
                     puedeValidarFila={puedeValidarFila}
-                    nvUsuario={nvUsuario}
+                    nvUsuario={nvValidacionEfectivo}
                     validandoId={validandoId}
                     ejecutandoValidacion={ejecutandoValidacion || validandoId != null}
                     onValidar={validarDesdeSubtabla}
@@ -1069,108 +1068,6 @@ export default function SicoeEjecucionConsolidadaVista({
         </div>
       )}
 
-      {comentarioMasivo && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 10820,
-            background: t.overlay || 'rgba(15, 23, 42, 0.48)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 16,
-          }}
-          onClick={() => setComentarioMasivo(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="sicoe-ejec-masivo-com-title"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: '100%',
-              maxWidth: 440,
-              background: t.bgCard || t.bg || '#fff',
-              border: `1px solid ${t.border || SHEET_CELL_BORDER}`,
-              borderRadius: 14,
-              boxShadow: '0 24px 64px rgba(0,0,0,0.28)',
-              overflow: 'hidden',
-              color: t.text,
-            }}
-          >
-            <CcModalBrandHeader theme={t} />
-            <div style={{ padding: '16px 20px 8px' }}>
-              <div id="sicoe-ejec-masivo-com-title" style={{ fontSize: 'var(--cc-title)', fontWeight: 700, marginBottom: 8 }}>
-                Comentario · {comentarioMasivo.estado}
-              </div>
-              <p style={{ margin: '0 0 10px', fontSize: 'var(--cc-sm)', color: t.textMuted, lineHeight: 1.45 }}>
-                {comentarioMasivo.ids.length} registro(s) seleccionado(s)
-                {nivelMasivoLabel ? ` · ${nivelMasivoLabel}` : ''}
-              </p>
-              <textarea
-                value={comentarioTexto}
-                onChange={(e) => setComentarioTexto(e.target.value)}
-                rows={4}
-                placeholder="Motivo de la validación…"
-                style={{
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  borderRadius: 8,
-                  border: `1px solid ${t.border}`,
-                  padding: 10,
-                  fontSize: 'var(--cc-body)',
-                  color: t.text,
-                  background: t.bg || t.bgCard,
-                  resize: 'vertical',
-                }}
-              />
-            </div>
-            <div
-              style={{
-                padding: '12px 20px 16px',
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: 8,
-                flexWrap: 'wrap',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setComentarioMasivo(null)}
-                style={{
-                  background: 'transparent',
-                  border: `1px solid ${t.border}`,
-                  borderRadius: 8,
-                  padding: '8px 14px',
-                  cursor: 'pointer',
-                  color: t.textMuted,
-                  fontWeight: 700,
-                  fontSize: 'var(--cc-sm)',
-                }}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={confirmarComentarioMasivo}
-                style={{
-                  background: comentarioMasivo.estado === 'Rechazado' ? '#dc2626' : '#d97706',
-                  color: '#fff',
-                  border: 'none',
-                  borderRadius: 8,
-                  padding: '8px 14px',
-                  cursor: 'pointer',
-                  fontWeight: 800,
-                  fontSize: 'var(--cc-sm)',
-                }}
-              >
-                Confirmar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
@@ -1578,6 +1475,10 @@ function SubtablaRegistros({
     () => ids.filter((id) => seleccion.has(id) || seleccion.has(String(id))),
     [ids, seleccion],
   )
+  const regsSeleccionados = useMemo(
+    () => (registros || []).filter((r) => seleccion.has(r.id) || seleccion.has(String(r.id))),
+    [registros, seleccion],
+  )
 
   const toggleUno = (id, e) => {
     e?.stopPropagation?.()
@@ -1670,7 +1571,7 @@ function SubtablaRegistros({
           <button
             type="button"
             disabled={ejecutandoMasivo}
-            onClick={() => onValidarMasivo?.(idsSeleccionados, 'Aprobado')}
+            onClick={() => onValidarMasivo?.(regsSeleccionados, 'Aprobado')}
             style={{ ...btnVal('#16a34a', ejecutandoMasivo), width: 'auto', padding: '6px 10px', height: 'auto' }}
             title="Aprobar seleccionados"
           >
@@ -1679,7 +1580,7 @@ function SubtablaRegistros({
           <button
             type="button"
             disabled={ejecutandoMasivo}
-            onClick={() => onValidarMasivo?.(idsSeleccionados, 'Pendiente')}
+            onClick={() => onValidarMasivo?.(regsSeleccionados, 'Pendiente')}
             style={{ ...btnVal('#d97706', ejecutandoMasivo), width: 'auto', padding: '6px 10px', height: 'auto' }}
             title="Pendiente seleccionados"
           >
@@ -1688,7 +1589,7 @@ function SubtablaRegistros({
           <button
             type="button"
             disabled={ejecutandoMasivo}
-            onClick={() => onValidarMasivo?.(idsSeleccionados, 'Rechazado')}
+            onClick={() => onValidarMasivo?.(regsSeleccionados, 'Rechazado')}
             style={{ ...btnVal('#dc2626', ejecutandoMasivo), width: 'auto', padding: '6px 10px', height: 'auto' }}
             title="Rechazar seleccionados"
           >

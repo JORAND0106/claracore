@@ -10912,7 +10912,13 @@ function ModuloSicoeObra({
   const sicoeModuloVistaRef = useRef('reportes')
   useEffect(() => { sicoeModuloVistaRef.current = sicoeModuloVista }, [sicoeModuloVista])
   const [cpiRefreshNonce, setCpiRefreshNonce] = useState(0)
+  /** Soft refresh consolidada: actualiza datos sin spinner ni reset de expand/scroll. */
+  const [cpiSoftRefreshNonce, setCpiSoftRefreshNonce] = useState(0)
   const [cpiFiltrosVersion, setCpiFiltrosVersion] = useState(0)
+  /** Validación individual desde Ejecución consolidada → PopupComentarioValidacion. */
+  const [popupValidacionConsolidada, setPopupValidacionConsolidada] = useState(null)
+  /** Nivel masivo propio de consolidada (Desarrollador puede N1–N6 sin alterar el panel de reportes). */
+  const [nivelMasivoConsolidada, setNivelMasivoConsolidada] = useState(null)
   /** Datos de CPI/consolidada desactualizados tras filtrar en otra vista. */
   const cpiStaleRef = useRef(true)
   /** Grilla Por reporte desactualizada tras filtrar en consolidada/auditoría. */
@@ -12492,17 +12498,27 @@ function ModuloSicoeObra({
   }
 
   const ejecutarMasivoFiltroApi = async (marcar_estado, comentarioData, registroIds = null, opts = {}) => {
-    const { keepConfirmModalOpen = false, sinRefreshVista = false, silenciarAlertas = false } = opts
+    const {
+      keepConfirmModalOpen = false,
+      sinRefreshVista = false,
+      silenciarAlertas = false,
+      accesoTotalNiveles = false,
+      softRefreshConsolidada = false,
+      nivelOverride = null,
+    } = opts
     setPopupMasivoFiltro(null)
 
-    const nvBody = elevCapPanel ? nivelMasivoPanelContratista : nivelInfo.nivelValidacion
+    const nvBody = Number.isFinite(Number(nivelOverride)) && Number(nivelOverride) > 0
+      ? Number(nivelOverride)
+      : (elevCapPanel ? nivelMasivoPanelContratista : nivelInfo.nivelValidacion)
+    const limitarN3 = elevCapLimiteN3Panel && !accesoTotalNiveles
     if (
       !contrato_id ||
       nvBody == null ||
       nvBody === 0 ||
-      (elevCapLimiteN3Panel && (nvBody < 1 || nvBody > 3)) ||
-      (elevCapPanel && !elevCapLimiteN3Panel && (nvBody < 1 || nvBody > 6)) ||
-      (!elevCapPanel && (nvBody < 2 || nvBody > 6))
+      (limitarN3 && (nvBody < 1 || nvBody > 3)) ||
+      ((elevCapPanel || accesoTotalNiveles) && !limitarN3 && (nvBody < 1 || nvBody > 6)) ||
+      (!elevCapPanel && !accesoTotalNiveles && (nvBody < 2 || nvBody > 6))
     ) {
       return { ok: false, motivo: 'nivel_o_permiso' }
     }
@@ -12584,6 +12600,8 @@ function ModuloSicoeObra({
       invalidateSicoeVistaCache(contrato_id)
       if (!sinRefreshVista) {
         await ejecutarBusquedaSicoeCompleta(filtros, capasValidacion)
+      } else if (softRefreshConsolidada || sicoeModuloVistaRef.current === 'ejecucion_consolidada') {
+        setCpiSoftRefreshNonce((n) => n + 1)
       }
       return { ok: true, nivel: nvBody, ...data }
     } catch (e) {
@@ -12600,15 +12618,99 @@ function ModuloSicoeObra({
     }
   }
 
-  const validarMasivoDesdeConsolidada = async (estado, registroIds, comentarioData = null) => {
-    const ids = (Array.isArray(registroIds) ? registroIds : [])
-      .map((x) => Number(x))
-      .filter((n) => Number.isFinite(n) && n > 0)
-    if (!ids.length) return { ok: false, motivo: 'sin_ids' }
-    return ejecutarMasivoFiltroApi(estado, comentarioData, ids, {
-      sinRefreshVista: true,
-      silenciarAlertas: true,
+  /** Abre el mismo modal de confirmación institucional que la validación masiva por filtro. */
+  const solicitarMasivoDesdeConsolidada = (estado, registrosSeleccionados = []) => {
+    const regs = Array.isArray(registrosSeleccionados) ? registrosSeleccionados : []
+    const filas = regs
+      .map((r) => {
+        const id = Number(r?.id)
+        if (!Number.isFinite(id) || id <= 0) return null
+        return {
+          id,
+          numero_registro: r.numero_registro ?? id,
+          item: String(r.item_numero || '').trim(),
+          item_descripcion: String(r.item_descripcion || r.descripcion || '').trim(),
+          cantidad_total: Number(r._cant_efectiva ?? r.cantidad_total) || 0,
+          costo_directo: r._costo_efectivo != null ? Number(r._costo_efectivo) : (r.costo_directo != null ? Number(r.costo_directo) : null),
+        }
+      })
+      .filter(Boolean)
+      .slice(0, SICOE_MASIVO_MAX_UI)
+    if (!filas.length) {
+      window.alert('No hay registros elegibles para validar.')
+      return
+    }
+    const nvBody = nvMasivoConsolidadaEfectivo
+    if (nvBody == null || nvBody === 0) {
+      window.alert('Seleccione un nivel de validación.')
+      return
+    }
+    setModalMasivoFiltroConfirm({
+      marcar_estado: estado,
+      cargando: false,
+      error: '',
+      filas,
+      selectedIds: filas.map((f) => f.id),
+      truncado: regs.length > SICOE_MASIVO_MAX_UI,
+      excluidosObjetoPagoSub: 0,
+      fromConsolidada: true,
+      nivelOverride: nvBody,
     })
+  }
+
+  /** Validación individual consolidada: mismas ventanas que desde el reporte. */
+  const solicitarValidacionDesdeConsolidada = (reg, estado) => {
+    if (!reg?.id) return
+    if (!String(reg.item_numero || '').trim()) {
+      window.alert('No puedes validar un registro sin ítem asignado.')
+      return
+    }
+    const nv = nvMasivoConsolidadaEfectivo
+    if (nv == null || nv === 0 || nv < 1 || nv > 6) {
+      window.alert('Seleccione un nivel de validación.')
+      return
+    }
+    setPopupValidacionConsolidada({ reg, estado, nivel: nv })
+  }
+
+  const confirmarValidacionDesdeConsolidada = async (comentarioData) => {
+    const ctx = popupValidacionConsolidada
+    if (!ctx?.reg?.id) {
+      setPopupValidacionConsolidada(null)
+      return
+    }
+    const nv = Number(ctx.nivel) || nvMasivoConsolidadaEfectivo
+    const estado = ctx.estado
+    setEjecutandoCpiValidacion(true)
+    try {
+      const body = { estado }
+      if (comentarioData) {
+        body.comentario_data = { ...comentarioData, rol_origen: nivelInfo.rolOrigen }
+      }
+      const res = await fetch(
+        `${API_URL}/sicoe-obra/${contrato_id}/registros/${ctx.reg.id}/validar-nivel${nv}`,
+        { method: 'PUT', headers: hdrsJSON, body: JSON.stringify(body) },
+      )
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const d = data?.detail
+        throw new Error(typeof d === 'string' ? d : `Error ${res.status}`)
+      }
+      setPopupValidacionConsolidada(null)
+      invalidateSicoeVistaCache(contrato_id)
+      invalidateDashboardVistaCache(contrato_id)
+      setCpiSoftRefreshNonce((n) => n + 1)
+    } catch (e) {
+      const msg = e?.message || String(e)
+      setPopupValidacionConsolidada(null)
+      if (/último nivel|ultimo nivel|Listado de Precios/i.test(msg)) {
+        setAvisoItemNoAprobadoSicoe(msg)
+      } else {
+        window.alert(msg)
+      }
+    } finally {
+      setEjecutandoCpiValidacion(false)
+    }
   }
 
   const iniciarReversionCantidadesMasiva = () => {
@@ -12818,6 +12920,28 @@ function ModuloSicoeObra({
   }
 
   const nvMasivoPanelGrilla = elevCapPanel ? nivelMasivoPanelContratista : nivelInfo.nivelValidacion
+  const nivelesOpcMasivoConsolidada = useMemo(() => {
+    if (nivelInfo.elevacionValidacionContratistaN1aN3 || nivelInfo.adminValidarEnContrato) {
+      return nivelesActivosPanelSicoe
+    }
+    if (elevCapPanel) return nivelesOpcMasivoSelectorPanel
+    return []
+  }, [
+    nivelInfo.elevacionValidacionContratistaN1aN3,
+    nivelInfo.adminValidarEnContrato,
+    nivelesActivosPanelSicoe,
+    elevCapPanel,
+    nivelesOpcMasivoSelectorPanel,
+  ])
+  const nvMasivoConsolidadaEfectivo = useMemo(() => {
+    if (nivelMasivoConsolidada != null && nivelesOpcMasivoConsolidada.includes(nivelMasivoConsolidada)) {
+      return nivelMasivoConsolidada
+    }
+    if (nvMasivoPanelGrilla != null && nivelesOpcMasivoConsolidada.includes(nvMasivoPanelGrilla)) {
+      return nvMasivoPanelGrilla
+    }
+    return nivelesOpcMasivoConsolidada[0] ?? nvMasivoPanelGrilla
+  }, [nivelMasivoConsolidada, nivelesOpcMasivoConsolidada, nvMasivoPanelGrilla])
   const mostrarValidacionMasivaGrilla =
     nivelInfo.puedeValidar &&
     nvMasivoPanelGrilla != null &&
@@ -14900,20 +15024,37 @@ function ModuloSicoeObra({
           busquedaActiva={!!sicoeVistaResultadosActiva}
           buildFiltrosParams={buildCantidadesItemParams}
           onAbrirRegistro={abrirRegistroDesdeCantidadesItem}
-          onValidarRapido={validarRapidoCantidadesItem}
-          onValidarMasivo={validarMasivoDesdeConsolidada}
-          puedeMasivaNivel={!!mostrarPanelValidacionMasiva}
+          onValidar={solicitarValidacionDesdeConsolidada}
+          onValidarMasivo={solicitarMasivoDesdeConsolidada}
+          puedeMasivaNivel={
+            !!sicoeVistaResultadosActiva &&
+            !!nivelInfo.puedeValidar &&
+            (
+              !!mostrarPanelValidacionMasiva ||
+              !!nivelInfo.elevacionValidacionContratistaN1aN3 ||
+              !!nivelInfo.adminValidarEnContrato ||
+              !!nivelInfo.puedeValidacionMasiva
+            )
+          }
           ejecutandoValidacion={ejecutandoCpiValidacion}
           ejecutandoMasivo={ejecutandoMasivoFiltro}
-          nivelMasivoLabel={nvMasivoPanelGrilla ? `N${nvMasivoPanelGrilla}` : ''}
+          nivelMasivoLabel={nvMasivoConsolidadaEfectivo ? `N${nvMasivoConsolidadaEfectivo}` : ''}
           nivelesMasivoOpciones={
-            elevCapPanel && nivelesOpcMasivoSelectorPanel.length > 1
-              ? nivelesOpcMasivoSelectorPanel
+            nivelesOpcMasivoConsolidada.length > 0 ? nivelesOpcMasivoConsolidada : null
+          }
+          nivelMasivo={nvMasivoConsolidadaEfectivo}
+          onNivelMasivoChange={
+            nivelesOpcMasivoConsolidada.length > 0
+              ? (nn) => {
+                  setNivelMasivoConsolidada(nn)
+                  if (nivelesOpcMasivoSelectorPanel.includes(nn)) {
+                    setNivelMasivoPanelContratista(nn)
+                  }
+                }
               : null
           }
-          nivelMasivo={nvMasivoPanelGrilla}
-          onNivelMasivoChange={elevCapPanel ? setNivelMasivoPanelContratista : null}
           refreshNonce={cpiRefreshNonce}
+          softRefreshNonce={cpiSoftRefreshNonce}
           filtrosVersion={cpiFiltrosVersion}
           exportMeta={exportMetaContrato || {}}
         />
@@ -15708,8 +15849,11 @@ function ModuloSicoeObra({
           onClose={() => {
             setModalCarpeta(false)
             setReporteSeleccionado(null)
-            if (sicoeModuloVista === 'cantidades_item' || sicoeModuloVista === 'ejecucion_consolidada') {
+            if (sicoeModuloVista === 'cantidades_item') {
               setCpiRefreshNonce((n) => n + 1)
+            } else if (sicoeModuloVista === 'ejecucion_consolidada') {
+              // Conserva expand/scroll/selección/tramo: solo refresca datos en silencio.
+              setCpiSoftRefreshNonce((n) => n + 1)
             }
           }}
           onActualizar={() => {
@@ -15717,22 +15861,26 @@ function ModuloSicoeObra({
             setReporteSeleccionado(null)
             invalidateSicoeVistaCache(contrato_id)
             invalidateDashboardVistaCache(contrato_id)
-            if (sicoeModuloVista === 'cantidades_item' || sicoeModuloVista === 'ejecucion_consolidada') {
+            if (sicoeModuloVista === 'cantidades_item') {
               setCpiRefreshNonce((n) => n + 1)
+            } else if (sicoeModuloVista === 'ejecucion_consolidada') {
+              setCpiSoftRefreshNonce((n) => n + 1)
             }
-            if (busquedaRealizada) {
+            if (busquedaRealizada && sicoeModuloVista !== 'ejecucion_consolidada') {
               try { sicoeEjecutarBusquedaAhora() } catch { /* noop */ }
-            } else {
+            } else if (sicoeModuloVista !== 'ejecucion_consolidada') {
               void buscarReportes(filtros, 0, capasValidacion)
             }
           }}
           onRefrescarListadoSicoe={() => {
             invalidateSicoeVistaCache(contrato_id)
             invalidateDashboardVistaCache(contrato_id)
-            if (sicoeModuloVista === 'cantidades_item' || sicoeModuloVista === 'ejecucion_consolidada') {
+            if (sicoeModuloVista === 'cantidades_item') {
               setCpiRefreshNonce((n) => n + 1)
+            } else if (sicoeModuloVista === 'ejecucion_consolidada') {
+              setCpiSoftRefreshNonce((n) => n + 1)
             }
-            if (busquedaRealizada) {
+            if (busquedaRealizada && sicoeModuloVista !== 'ejecucion_consolidada') {
               try { sicoeEjecutarBusquedaAhora() } catch { /* noop */ }
             }
           }}
@@ -16159,7 +16307,7 @@ function ModuloSicoeObra({
       )}
 
       {modalMasivoFiltroConfirm &&
-        mostrarValidacionMasivaGrilla &&
+        (mostrarValidacionMasivaGrilla || modalMasivoFiltroConfirm.fromConsolidada) &&
         (() => {
           const m = modalMasivoFiltroConfirm
           const filas = m.filas || []
@@ -16202,14 +16350,31 @@ function ModuloSicoeObra({
               window.alert('Seleccione al menos un registro para validar.')
               return
             }
+            const fromConsolidada = !!m.fromConsolidada
+            const masivoOpts = {
+              keepConfirmModalOpen: m.marcar_estado === 'Aprobado',
+              sinRefreshVista: fromConsolidada,
+              softRefreshConsolidada: fromConsolidada,
+              accesoTotalNiveles: fromConsolidada && (
+                !!nivelInfo.elevacionValidacionContratistaN1aN3 || !!nivelInfo.adminValidarEnContrato
+              ),
+              nivelOverride: fromConsolidada ? (m.nivelOverride ?? nvMasivoConsolidadaEfectivo) : null,
+            }
             if (m.marcar_estado === 'Aprobado') {
-              void ejecutarMasivoFiltroApi('Aprobado', null, chosen, { keepConfirmModalOpen: true })
+              void ejecutarMasivoFiltroApi('Aprobado', null, chosen, masivoOpts)
             } else {
               setModalMasivoFiltroConfirm(null)
-              setPopupMasivoFiltro({ marcar_estado: m.marcar_estado, registro_ids: chosen })
+              setPopupMasivoFiltro({
+                marcar_estado: m.marcar_estado,
+                registro_ids: chosen,
+                fromConsolidada,
+                nivelOverride: fromConsolidada ? (m.nivelOverride ?? nvMasivoConsolidadaEfectivo) : null,
+              })
             }
           }
-          const nv = nvMasivoPanelGrilla
+          const nv = m.fromConsolidada
+            ? (m.nivelOverride ?? nvMasivoConsolidadaEfectivo)
+            : nvMasivoPanelGrilla
           const colEst = COLOR_ESTADO[m.marcar_estado] || t.primary
           const itemDesc = (row) => {
             const it = String(row.item || '').trim()
@@ -16742,7 +16907,7 @@ function ModuloSicoeObra({
       )}
 
       {popupMasivoFiltro &&
-        mostrarValidacionMasivaGrilla && (
+        (mostrarValidacionMasivaGrilla || popupMasivoFiltro.fromConsolidada) && (
         <PopupComentarioValidacion
           t={t}
           usuario={usuario}
@@ -16766,10 +16931,39 @@ function ModuloSicoeObra({
             ejecutarMasivoFiltroApi(
               popupMasivoFiltro.marcar_estado,
               comentarioData,
-              popupMasivoFiltro.registro_ids
+              popupMasivoFiltro.registro_ids,
+              {
+                sinRefreshVista: !!popupMasivoFiltro.fromConsolidada,
+                softRefreshConsolidada: !!popupMasivoFiltro.fromConsolidada,
+                accesoTotalNiveles: !!popupMasivoFiltro.fromConsolidada && (
+                  !!nivelInfo.elevacionValidacionContratistaN1aN3 || !!nivelInfo.adminValidarEnContrato
+                ),
+                nivelOverride: popupMasivoFiltro.fromConsolidada
+                  ? (popupMasivoFiltro.nivelOverride ?? nvMasivoConsolidadaEfectivo)
+                  : null,
+              },
             )
           }
           onCancelar={() => setPopupMasivoFiltro(null)}
+        />
+      )}
+
+      {popupValidacionConsolidada && (
+        <PopupComentarioValidacion
+          t={t}
+          usuario={usuario}
+          registro={popupValidacionConsolidada.reg}
+          contrato_id={contrato_id}
+          API_URL={API_URL}
+          hdrs={hdrsJSON}
+          estadoValidando={popupValidacionConsolidada.estado}
+          nivelValidacion={popupValidacionConsolidada.nivel ?? nvMasivoConsolidadaEfectivo}
+          obligatorio={popupValidacionConsolidada.estado !== 'Aprobado'}
+          cerrarAlClicOverlay={false}
+          zIndexOverlay={10600}
+          tituloModal="Comentario · validación"
+          onConfirmar={(comentarioData) => void confirmarValidacionDesdeConsolidada(comentarioData)}
+          onCancelar={() => setPopupValidacionConsolidada(null)}
         />
       )}
     </div>
