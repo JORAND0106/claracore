@@ -13,8 +13,14 @@ import {
 import { sicoeMedicionCeldasDisplay } from './sicoeVarilla.js'
 import { formatearCantidadTotal, formatearDimension } from './sicoeCantidadRedondeo.js'
 import {
+  SICOE_EJEC_MODOS_AGRUPACION,
+  SICOE_EJEC_MODO_CAP_ITEM,
+  SICOE_EJEC_MODO_TRAMO_CAP_ITEM,
   sicoeConstruirArbolEjecucion,
+  sicoeEjecModoAgrupacion,
+  sicoeEjecTieneDatos,
   sicoeFilasExcelEjecucion,
+  sicoeTramoLabel,
 } from './sicoeEjecucionConsolidadaHelpers.js'
 
 const SHEET_CELL_BORDER = '#94a3b8'
@@ -102,8 +108,10 @@ export default function SicoeEjecucionConsolidadaVista({
   const [expandTramos, setExpandTramos] = useState(() => new Set())
   const [expandCaps, setExpandCaps] = useState(() => new Set())
   const [expandItems, setExpandItems] = useState(() => new Set())
-  /** Nivel de agrupación tipo Excel: 1 Tramos · 2 +Capítulos · 3 +Ítems · 4 +Registros. null = mezcla manual. */
+  /** Nivel de agrupación tipo Excel. null = mezcla manual. */
   const [nivelAgrupacion, setNivelAgrupacion] = useState(3)
+  /** Modo de agrupación (extensible vía SICOE_EJEC_MODOS_AGRUPACION). */
+  const [modoAgrupacion, setModoAgrupacion] = useState(SICOE_EJEC_MODO_TRAMO_CAP_ITEM)
   const [confirmReg, setConfirmReg] = useState(null)
   const [exportando, setExportando] = useState(false)
   const [validandoId, setValidandoId] = useState(null)
@@ -114,14 +122,26 @@ export default function SicoeEjecucionConsolidadaVista({
     ? nivelesContrato.niveles_activos
     : [1, 2, 3]
   const nvUsuario = Number(nivelInfo?.nivelValidacion) || null
+  const metaModo = useMemo(() => sicoeEjecModoAgrupacion(modoAgrupacion), [modoAgrupacion])
+  const esModoCapItem = modoAgrupacion === SICOE_EJEC_MODO_CAP_ITEM
 
-  const aplicarExpandDefault = useCallback((regs) => {
-    const arbolTmp = sicoeConstruirArbolEjecucion(regs || [])
-    setExpandTramos(new Set(arbolTmp.tramos.map((x) => x.key)))
-    setExpandCaps(new Set(arbolTmp.tramos.flatMap((tr) => tr.capitulos.map((c) => c.key))))
-    setExpandItems(new Set())
-    setNivelAgrupacion(3)
-  }, [])
+  const aplicarExpandDefault = useCallback((regs, modo = modoAgrupacion) => {
+    const arbolTmp = sicoeConstruirArbolEjecucion(regs || [], { modoAgrupacion: modo })
+    const meta = sicoeEjecModoAgrupacion(modo)
+    if (modo === SICOE_EJEC_MODO_CAP_ITEM) {
+      // Default: capítulos abiertos, ítems cerrados (nivel 2).
+      setExpandTramos(new Set())
+      setExpandCaps(new Set((arbolTmp.capitulos || []).map((c) => c.key)))
+      setExpandItems(new Set())
+    } else {
+      setExpandTramos(new Set((arbolTmp.tramos || []).map((x) => x.key)))
+      setExpandCaps(new Set(
+        (arbolTmp.tramos || []).flatMap((tr) => (tr.capitulos || []).map((c) => c.key)),
+      ))
+      setExpandItems(new Set())
+    }
+    setNivelAgrupacion(meta.defaultNivel)
+  }, [modoAgrupacion])
 
   const abortRef = useRef(null)
   const loadGenRef = useRef(0)
@@ -239,9 +259,11 @@ export default function SicoeEjecucionConsolidadaVista({
       sicoeConstruirArbolEjecucion(payload?.registros || [], {
         nivelesActivos,
         payloadVu: payload?.vlr_unitario_listado,
+        modoAgrupacion,
       }),
-    [payload, nivelesActivos],
+    [payload, nivelesActivos, modoAgrupacion],
   )
+  const tieneDatos = sicoeEjecTieneDatos(arbol)
 
   const verEco = !!nivelInfo?.verValoresEconomicos && !payload?.ocultar_costo_directo
   const sheetGrid = t.sheetGridBorder || SHEET_CELL_BORDER
@@ -280,17 +302,39 @@ export default function SicoeEjecucionConsolidadaVista({
   }
 
   const keysArbol = useMemo(() => {
-    const tramos = arbol.tramos.map((x) => x.key)
-    const caps = arbol.tramos.flatMap((tr) => tr.capitulos.map((c) => c.key))
-    const items = arbol.tramos.flatMap((tr) =>
-      tr.capitulos.flatMap((c) => c.items.map((it) => it.key)),
+    if (esModoCapItem) {
+      const caps = (arbol.capitulos || []).map((c) => c.key)
+      const items = (arbol.capitulos || []).flatMap((c) => (c.items || []).map((it) => it.key))
+      return { tramos: [], caps, items }
+    }
+    const tramos = (arbol.tramos || []).map((x) => x.key)
+    const caps = (arbol.tramos || []).flatMap((tr) => (tr.capitulos || []).map((c) => c.key))
+    const items = (arbol.tramos || []).flatMap((tr) =>
+      (tr.capitulos || []).flatMap((c) => (c.items || []).map((it) => it.key)),
     )
     return { tramos, caps, items }
-  }, [arbol])
+  }, [arbol, esModoCapItem])
 
   const aplicarNivelAgrupacion = useCallback((nivel) => {
     const n = Number(nivel)
-    if (n === 1) {
+    const maxN = metaModo.niveles.length
+    if (!(n >= 1 && n <= maxN)) return
+    if (esModoCapItem) {
+      // 1=caps cerrados · 2=caps abiertos · 3=caps+ítems(+registros)
+      if (n === 1) {
+        setExpandTramos(new Set())
+        setExpandCaps(new Set())
+        setExpandItems(new Set())
+      } else if (n === 2) {
+        setExpandTramos(new Set())
+        setExpandCaps(new Set(keysArbol.caps))
+        setExpandItems(new Set())
+      } else if (n === 3) {
+        setExpandTramos(new Set())
+        setExpandCaps(new Set(keysArbol.caps))
+        setExpandItems(new Set(keysArbol.items))
+      }
+    } else if (n === 1) {
       setExpandTramos(new Set())
       setExpandCaps(new Set())
       setExpandItems(new Set())
@@ -310,29 +354,31 @@ export default function SicoeEjecucionConsolidadaVista({
       return
     }
     setNivelAgrupacion(n)
-  }, [keysArbol])
+  }, [keysArbol, esModoCapItem, metaModo.niveles.length])
 
   const expandirTodo = () => {
-    aplicarNivelAgrupacion(4)
+    aplicarNivelAgrupacion(metaModo.niveles.length)
   }
   const contraerTodo = () => {
     aplicarNivelAgrupacion(1)
   }
   const restablecerVista = () => {
-    aplicarExpandDefault(payload?.registros || [])
+    setModoAgrupacion(SICOE_EJEC_MODO_TRAMO_CAP_ITEM)
+    aplicarExpandDefault(payload?.registros || [], SICOE_EJEC_MODO_TRAMO_CAP_ITEM)
+  }
+
+  const cambiarModoAgrupacion = (nuevoModo) => {
+    const id = sicoeEjecModoAgrupacion(nuevoModo).id
+    setModoAgrupacion(id)
+    aplicarExpandDefault(payload?.registros || [], id)
   }
 
   const colSpanMain = 6 + (verEco ? 2 : 0)
 
-  const NIVELES_AGRUPACION = [
-    { n: 1, title: 'Nivel 1 — Solo tramos (con subtotales)' },
-    { n: 2, title: 'Nivel 2 — Tramos y capítulos' },
-    { n: 3, title: 'Nivel 3 — Tramos, capítulos e ítems' },
-    { n: 4, title: 'Nivel 4 — Todo, incluidos los registros' },
-  ]
+  const NIVELES_AGRUPACION = metaModo.niveles
 
   const descargarExcel = async () => {
-    if (!arbol.tramos.length) return
+    if (!tieneDatos) return
     setExportando(true)
     try {
       const { headers, rows } = sicoeFilasExcelEjecucion(arbol, {
@@ -450,7 +496,7 @@ export default function SicoeEjecucionConsolidadaVista({
             Ejecución consolidada
           </div>
           <div style={{ marginTop: 4, fontSize: 'var(--cc-sm)', color: t.textMuted }}>
-            Clic en la fila para desplegar · agrupación por capítulo efectivo del ítem.
+            Clic en la fila para desplegar · {metaModo.label} · capítulo efectivo del ítem.
             {arbol.totalItems > 0 && (
               <> · {arbol.totalItems} ítem(s) · {arbol.totalRegistros} registro(s)</>
             )}
@@ -462,6 +508,40 @@ export default function SicoeEjecucionConsolidadaVista({
           </div>
         </div>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 'var(--cc-caption)',
+              color: t.textMuted,
+              fontWeight: 700,
+            }}
+          >
+            Agrupar por
+            <select
+              value={modoAgrupacion}
+              onChange={(e) => cambiarModoAgrupacion(e.target.value)}
+              disabled={!tieneDatos && !payload}
+              aria-label="Agrupar por"
+              title="Agrupación de la vista consolidada"
+              style={{
+                background: t.inputBg || t.bg || t.bgCard,
+                color: t.text,
+                border: `1px solid ${t.border}`,
+                borderRadius: 8,
+                padding: vistaCompacta ? '8px 10px' : '6px 8px',
+                fontSize: 'var(--cc-sm)',
+                fontWeight: 700,
+                minHeight: 36,
+                maxWidth: vistaCompacta ? 180 : 220,
+              }}
+            >
+              {SICOE_EJEC_MODOS_AGRUPACION.map((m) => (
+                <option key={m.id} value={m.id}>{m.label}</option>
+              ))}
+            </select>
+          </label>
           <div
             role="group"
             aria-label="Niveles de agrupación"
@@ -474,8 +554,9 @@ export default function SicoeEjecucionConsolidadaVista({
               background: t.bg || t.bgCard,
             }}
           >
-            {NIVELES_AGRUPACION.map(({ n, title }) => {
+            {NIVELES_AGRUPACION.map(({ n, title }, idx) => {
               const activo = nivelAgrupacion === n
+              const last = idx === NIVELES_AGRUPACION.length - 1
               return (
                 <button
                   key={n}
@@ -483,7 +564,7 @@ export default function SicoeEjecucionConsolidadaVista({
                   title={title}
                   aria-label={title}
                   aria-pressed={activo}
-                  disabled={!arbol.tramos.length}
+                  disabled={!tieneDatos}
                   onClick={() => aplicarNivelAgrupacion(n)}
                   style={{
                     width: vistaCompacta ? 36 : 32,
@@ -491,13 +572,13 @@ export default function SicoeEjecucionConsolidadaVista({
                     margin: 0,
                     padding: 0,
                     border: 'none',
-                    borderRight: n < 4 ? `1px solid ${t.border}` : 'none',
+                    borderRight: last ? 'none' : `1px solid ${t.border}`,
                     background: activo ? (t.primary || '#0077B6') : 'transparent',
                     color: activo ? '#fff' : t.text,
                     fontWeight: 800,
                     fontSize: 'var(--cc-sm)',
-                    cursor: !arbol.tramos.length ? 'not-allowed' : 'pointer',
-                    opacity: !arbol.tramos.length ? 0.45 : 1,
+                    cursor: !tieneDatos ? 'not-allowed' : 'pointer',
+                    opacity: !tieneDatos ? 0.45 : 1,
                     lineHeight: 1,
                   }}
                 >
@@ -506,13 +587,13 @@ export default function SicoeEjecucionConsolidadaVista({
               )
             })}
           </div>
-          <IconBtn t={t} title="Desplegar todos los niveles" onClick={expandirTodo} disabled={!arbol.tramos.length}>
+          <IconBtn t={t} title="Desplegar todos los niveles" onClick={expandirTodo} disabled={!tieneDatos}>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
               <path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
               <path d="M12 6.5L14 8l-2 1.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </IconBtn>
-          <IconBtn t={t} title="Contraer todos los niveles" onClick={contraerTodo} disabled={!arbol.tramos.length}>
+          <IconBtn t={t} title="Contraer todos los niveles" onClick={contraerTodo} disabled={!tieneDatos}>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
               <path d="M2 4h12M2 8h8M2 12h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
               <path d="M14 6.5L12 8l2 1.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -520,9 +601,9 @@ export default function SicoeEjecucionConsolidadaVista({
           </IconBtn>
           <IconBtn
             t={t}
-            title="Restablecer vista (como al abrir)"
+            title="Restablecer vista (agrupación y niveles por defecto)"
             onClick={restablecerVista}
-            disabled={!arbol.tramos.length}
+            disabled={!tieneDatos}
           >
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
               <path
@@ -536,7 +617,7 @@ export default function SicoeEjecucionConsolidadaVista({
           </IconBtn>
           <button
             type="button"
-            disabled={exportando || !arbol.tramos.length}
+            disabled={exportando || !tieneDatos}
             onClick={() => void descargarExcel()}
             title="Descargar Excel de la vista consolidada (filtros activos)"
             style={{
@@ -547,8 +628,8 @@ export default function SicoeEjecucionConsolidadaVista({
               padding: vistaCompacta ? '8px 12px' : '7px 12px',
               fontWeight: 800,
               fontSize: 'var(--cc-sm)',
-              cursor: exportando || !arbol.tramos.length ? 'not-allowed' : 'pointer',
-              opacity: exportando || !arbol.tramos.length ? 0.55 : 1,
+              cursor: exportando || !tieneDatos ? 'not-allowed' : 'pointer',
+              opacity: exportando || !tieneDatos ? 0.55 : 1,
               minHeight: 36,
             }}
           >
@@ -585,13 +666,13 @@ export default function SicoeEjecucionConsolidadaVista({
         </div>
       )}
 
-      {!cargando && !error && arbol.tramos.length === 0 && (
+      {!cargando && !error && !tieneDatos && (
         <div style={{ background: t.bgCard, border: `1px solid ${t.border}`, borderRadius: 12, padding: 20, color: t.textMuted }}>
           No hay registros para los filtros activos.
         </div>
       )}
 
-      {!cargando && arbol.tramos.length > 0 && (
+      {!cargando && tieneDatos && (
         <div
           style={{
             background: t.bgCard,
@@ -626,7 +707,39 @@ export default function SicoeEjecucionConsolidadaVista({
               </tr>
             </thead>
             <tbody>
-              {arbol.tramos.map((tr) => {
+              {esModoCapItem
+                ? (arbol.capitulos || []).map((cap) => {
+                  const capOpen = expandCaps.has(cap.key)
+                  return (
+                    <FragmentCapitulo
+                      key={cap.key}
+                      tr={null}
+                      cap={cap}
+                      capOpen={capOpen}
+                      expandItems={expandItems}
+                      toggleCap={() => toggleSet(setExpandCaps, cap.key)}
+                      toggleItem={(k) => toggleSet(setExpandItems, k)}
+                      verEco={verEco}
+                      td={td}
+                      th={th}
+                      sheetGrid={sheetGrid}
+                      t={t}
+                      colSpanMain={colSpanMain}
+                      chipValidacionUi={chipValidacionUi}
+                      nivelesActivos={nivelesActivos}
+                      rowOpenStyle={rowOpenStyle}
+                      puedeValidarFila={puedeValidarFila}
+                      nvUsuario={nvUsuario}
+                      validandoId={validandoId}
+                      ejecutandoValidacion={ejecutandoValidacion || validandoId != null}
+                      onValidar={validarDesdeSubtabla}
+                      onClickRegistro={(reg) => setConfirmReg(reg)}
+                      vistaCompacta={vistaCompacta}
+                      mostrarTramoEnSubtabla
+                    />
+                  )
+                })
+                : arbol.tramos.map((tr) => {
                 const trOpen = expandTramos.has(tr.key)
                 return (
                   <FragmentTramo
@@ -877,6 +990,7 @@ function FragmentTramo({
               onValidar={onValidar}
               onClickRegistro={onClickRegistro}
               vistaCompacta={vistaCompacta}
+              mostrarTramoEnSubtabla={false}
             />
           )
         })}
@@ -907,7 +1021,9 @@ function FragmentCapitulo({
   onValidar,
   onClickRegistro,
   vistaCompacta,
+  mostrarTramoEnSubtabla = false,
 }) {
+  const sinTramoPadre = !tr
   return (
     <>
       <tr
@@ -916,18 +1032,29 @@ function FragmentCapitulo({
         title={capOpen ? 'Contraer capítulo' : 'Desplegar capítulo'}
         aria-expanded={capOpen}
       >
-        <td style={{ ...td, color: t.textMuted, fontSize: 11 }}>{tr.tramo}</td>
-        <td style={{ ...td, fontWeight: 800 }} colSpan={3}>
-          {cap.capitulo}
-          <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 600, color: t.textMuted }}>
-            {capOpen ? 'desplegado' : 'clic para desplegar'}
-          </span>
-        </td>
+        {sinTramoPadre ? (
+          <td style={{ ...td, fontWeight: 900 }} colSpan={4}>
+            {cap.capitulo}
+            <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 600, color: t.textMuted }}>
+              {capOpen ? 'desplegado' : 'clic para desplegar'}
+            </span>
+          </td>
+        ) : (
+          <>
+            <td style={{ ...td, color: t.textMuted, fontSize: 11 }}>{tr.tramo}</td>
+            <td style={{ ...td, fontWeight: 800 }} colSpan={3}>
+              {cap.capitulo}
+              <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 600, color: t.textMuted }}>
+                {capOpen ? 'desplegado' : 'clic para desplegar'}
+              </span>
+            </td>
+          </>
+        )}
         <td style={{ ...td, textAlign: 'center', color: t.textMuted }}>—</td>
         {verEco && <td style={{ ...td, textAlign: 'right', color: t.textMuted }}>—</td>}
-        <td style={{ ...td, textAlign: 'right', fontWeight: 700 }}>{fmtCant(cap.cantidad)}</td>
+        <td style={{ ...td, textAlign: 'right', fontWeight: sinTramoPadre ? 800 : 700 }}>{fmtCant(cap.cantidad)}</td>
         {verEco && (
-          <td style={{ ...td, textAlign: 'right', fontWeight: 700 }}>{fmtPesos(cap.costo)}</td>
+          <td style={{ ...td, textAlign: 'right', fontWeight: sinTramoPadre ? 800 : 700 }}>{fmtPesos(cap.costo)}</td>
         )}
       </tr>
       {capOpen &&
@@ -957,6 +1084,7 @@ function FragmentCapitulo({
               onValidar={onValidar}
               onClickRegistro={onClickRegistro}
               vistaCompacta={vistaCompacta}
+              mostrarTramoEnSubtabla={mostrarTramoEnSubtabla}
             />
           )
         })}
@@ -986,6 +1114,7 @@ function FragmentItem({
   onValidar,
   onClickRegistro,
   vistaCompacta,
+  mostrarTramoEnSubtabla = false,
 }) {
   return (
     <>
@@ -995,7 +1124,7 @@ function FragmentItem({
         title={itOpen ? 'Ocultar registros' : 'Ver registros del ítem'}
         aria-expanded={itOpen}
       >
-        <td style={{ ...td, color: t.textMuted, fontSize: 11 }}>{tr.tramo}</td>
+        <td style={{ ...td, color: t.textMuted, fontSize: 11 }}>{tr?.tramo || '—'}</td>
         <td style={{ ...td, color: t.textMuted, fontSize: 11 }}>{cap.capitulo}</td>
         <td style={{ ...td, fontWeight: 800 }}>{it.item_numero}</td>
         <td style={{ ...td, paddingTop: 4, paddingBottom: 4 }}>
@@ -1082,6 +1211,7 @@ function FragmentItem({
               onValidar={onValidar}
               onClickRegistro={onClickRegistro}
               vistaCompacta={vistaCompacta}
+              mostrarTramo={mostrarTramoEnSubtabla}
             />
           </td>
         </tr>
@@ -1104,6 +1234,7 @@ function SubtablaRegistros({
   onValidar,
   onClickRegistro,
   vistaCompacta,
+  mostrarTramo = false,
 }) {
   const tdS = {
     padding: vistaCompacta ? '3px 5px' : '4px 6px',
@@ -1121,12 +1252,13 @@ function SubtablaRegistros({
         style={{
           width: '100%',
           borderCollapse: 'collapse',
-          minWidth: verEco ? 780 : 680,
+          minWidth: verEco ? (mostrarTramo ? 860 : 780) : (mostrarTramo ? 760 : 680),
           tableLayout: 'auto',
         }}
       >
         <thead>
           <tr>
+            {mostrarTramo && <th style={{ ...th, textAlign: 'left' }}>Tramo</th>}
             <th style={{ ...th, textAlign: 'left' }}>Reporte</th>
             <th style={{ ...th, textAlign: 'left' }}>Registro</th>
             <th style={{ ...th, textAlign: 'right' }}>Longitud</th>
@@ -1155,6 +1287,9 @@ function SubtablaRegistros({
                 style={{ cursor: 'pointer' }}
                 title="Abrir registro"
               >
+                {mostrarTramo && (
+                  <td style={{ ...tdS, fontWeight: 700 }}>{sicoeTramoLabel(reg.tramo)}</td>
+                )}
                 <td style={{ ...tdS, fontWeight: 700 }}>#{reg.numero_reporte ?? '—'}</td>
                 <td style={{ ...tdS, fontWeight: 700 }}>#{reg.numero_registro ?? reg.id}</td>
                 <td style={num}>{fmtDim(reg.longitud)}</td>
