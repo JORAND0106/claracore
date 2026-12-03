@@ -9,6 +9,8 @@ import {
   sicoeContarValidacionItem,
   sicoeEjecModoAgrupacion,
   sicoeFilasExcelEjecucion,
+  sicoeFmtAbscisasRegistro,
+  sicoeFmtCostadoRegistro,
   sicoeRegistroCostoEfectivo,
 } from './sicoeEjecucionConsolidadaHelpers.js'
 
@@ -297,5 +299,49 @@ describe('sicoeEjecucionConsolidadaHelpers', () => {
         SICOE_EJEC_MODO_CAP_ITEM,
       ),
     )
+  })
+
+  it('formatea abscisas compactas y costado; vacío sin dato', () => {
+    assert.equal(
+      sicoeFmtAbscisasRegistro({ abs_inicio: 1265, abs_final: 1300 }),
+      'K1+265 – K1+300',
+    )
+    assert.equal(sicoeFmtAbscisasRegistro({ abs_inicio: 1265 }), 'K1+265')
+    assert.equal(sicoeFmtAbscisasRegistro({ abs_inicio: 1265, abs_final: 1265 }), 'K1+265')
+    assert.equal(sicoeFmtAbscisasRegistro({}), '')
+    assert.equal(sicoeFmtCostadoRegistro({ margen: 'Derecho' }), 'Derecho')
+    assert.equal(sicoeFmtCostadoRegistro({ calzada: 'Izquierdo' }), 'Izquierdo')
+    assert.equal(sicoeFmtCostadoRegistro({}), '')
+  })
+
+  it('excel incluye Abscisas y Costado después de N° Registro', () => {
+    const arbol = sicoeConstruirArbolEjecucion(
+      [
+        {
+          id: 1,
+          tramo: 'T1',
+          capitulo: 'C1',
+          item_numero: '1.1',
+          cantidad_total: 1,
+          vlr_unitario_listado: 10,
+          numero_reporte: 7,
+          numero_registro: 3,
+          abs_inicio: 1000,
+          abs_final: 1050,
+          margen: 'Central',
+        },
+      ],
+      { modoAgrupacion: SICOE_EJEC_MODO_TRAMO_CAP_ITEM },
+    )
+    const { headers, rows } = sicoeFilasExcelEjecucion(arbol, { verEco: true, incluirRegistros: true })
+    const iAbs = headers.indexOf('Abscisas')
+    const iCos = headers.indexOf('Costado')
+    const iReg = headers.indexOf('N° Registro')
+    assert.ok(iAbs > iReg)
+    assert.equal(iCos, iAbs + 1)
+    const reg = rows.find((r) => r[0] === 'Registro')
+    assert.ok(reg)
+    assert.equal(reg[iAbs], 'K1+0 – K1+50')
+    assert.equal(reg[iCos], 'Central')
   })
 })
