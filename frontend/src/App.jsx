@@ -121,6 +121,8 @@ import {
   localizacionToApiFields,
   sicoeLocSpreadEnRegistro,
   fmtLocCorta,
+  sicoeFmtAbscisasRegistro,
+  sicoeFmtCostadoRegistro,
 } from './modules/sicoe-obra/sicoeLocalizacionHelpers'
 import {
   sicoePortadaEditDraftSave,
@@ -5067,6 +5069,31 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
                 {registro.item_numero}
               </span>
             )}
+            {(() => {
+              const absTxt = sicoeFmtAbscisasRegistro(registro)
+              const cosTxt = sicoeFmtCostadoRegistro(registro)
+              if (!absTxt && !cosTxt) return null
+              return (
+                <span
+                  title={[absTxt && `Abscisas ${absTxt}`, cosTxt && `Costado ${cosTxt}`].filter(Boolean).join(' · ')}
+                  style={{
+                    background: t.bg || `${t.border}33`,
+                    color: t.text,
+                    border: `1px solid ${t.border}`,
+                    borderRadius: '12px',
+                    padding: '2px 10px',
+                    fontSize: 'var(--cc-caption)',
+                    fontWeight: 700,
+                    maxWidth: excel ? 220 : 280,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {[absTxt, cosTxt].filter(Boolean).join(' · ')}
+                </span>
+              )
+            })()}
             {strRefCarpeta && (
               <span
                 title={esFotoConsecBd ? 'Número de consecutivo de foto (BD)' : 'Referencia: n.º de registro (no hay consecutivo de foto en BD; usa el mismo criterio que en tu carpeta)'}
@@ -6069,8 +6096,10 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
 
       </div>{/* /.cc-sicoe-hoja-detalle-grid */}
 
-      {/* ─ Sección: Localización (solo si el reporte es multi-localización; en única está en Portada) ─ */}
-      {esLocMultiple && (
+      {/* ─ Sección: Localización ─
+          Multi: editor / lectura completa.
+          Única: lectura compacta de abscisas + costado del registro (detalle editable vive en Portada). */}
+      {esLocMultiple ? (
       <div style={{ marginBottom: secMb }}>
         {editableCamposDimensionales ? (
           <SicoeLocalizacionFields
@@ -6096,6 +6125,58 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
             readOnly
           />
         )}
+      </div>
+      ) : (
+      <div style={{ marginBottom: secMb }}>
+        <div style={secTitleSt('#F59E0B')}>📍 Ubicación</div>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: excel ? '1fr 1fr' : 'minmax(0, 1.4fr) minmax(0, 1fr)',
+            gap: excel ? 8 : 10,
+            fontSize: 'var(--cc-sm)',
+          }}
+        >
+          <div>
+            <div style={{ color: t.textMuted, fontSize: 'var(--cc-caption)', fontWeight: 700, marginBottom: 2 }}>
+              Abscisas
+            </div>
+            <div
+              style={{
+                background: t.bg || t.bgCard,
+                border: `1px solid ${t.border}`,
+                borderRadius: 6,
+                padding: excel ? '4px 8px' : '6px 10px',
+                fontWeight: 600,
+                color: t.text,
+                minHeight: excel ? 28 : 32,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+              title={sicoeFmtAbscisasRegistro(registro) || undefined}
+            >
+              {sicoeFmtAbscisasRegistro(registro) || '\u00a0'}
+            </div>
+          </div>
+          <div>
+            <div style={{ color: t.textMuted, fontSize: 'var(--cc-caption)', fontWeight: 700, marginBottom: 2 }}>
+              Costado
+            </div>
+            <div
+              style={{
+                background: t.bg || t.bgCard,
+                border: `1px solid ${t.border}`,
+                borderRadius: 6,
+                padding: excel ? '4px 8px' : '6px 10px',
+                fontWeight: 600,
+                color: t.text,
+                minHeight: excel ? 28 : 32,
+              }}
+              title={sicoeFmtCostadoRegistro(registro) || undefined}
+            >
+              {sicoeFmtCostadoRegistro(registro) || '\u00a0'}
+            </div>
+          </div>
+        </div>
       </div>
       )}
 
@@ -9482,7 +9563,14 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
 
                     {/* Costado | Infraestructura */}
                     <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'8px' }}>
-                      <CampoInfo label="Costado"        valor={modoEdicion ? (editCalzadaLocal || reporte.calzada) : reporte.calzada} />
+                      <CampoInfo
+                        label="Costado"
+                        valor={
+                          modoEdicion
+                            ? (editCalzadaLocal || sicoeFmtCostadoRegistro(reporte))
+                            : sicoeFmtCostadoRegistro(reporte)
+                        }
+                      />
                       <CampoInfo label="Infraestructura" valor={modoEdicion ? (editInfraLocal || reporte.infraestructura) : reporte.infraestructura} />
                     </div>
 

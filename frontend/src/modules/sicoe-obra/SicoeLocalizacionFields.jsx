@@ -88,7 +88,10 @@ export default function SicoeLocalizacionFields({
           <div style={{ marginTop: 4 }}>Geometría: {geoTipo || '—'}</div>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '10px', fontSize: 'var(--cc-sm)' }}>
-          <div><span style={{ color: t.textMuted, fontSize: 'var(--cc-caption)', fontWeight: 700 }}>Costado</span><div>{value?.margen || '—'}</div></div>
+          <div>
+            <span style={{ color: t.textMuted, fontSize: 'var(--cc-caption)', fontWeight: 700 }}>Costado</span>
+            <div>{String(value?.margen || value?.calzada || value?.costado || '').trim() || '\u00a0'}</div>
+          </div>
           <div><span style={{ color: t.textMuted, fontSize: 'var(--cc-caption)', fontWeight: 700 }}>Abs. inicio</span><div>{value?.absInicio ?? '—'}</div></div>
           <div><span style={{ color: t.textMuted, fontSize: 'var(--cc-caption)', fontWeight: 700 }}>Abs. final</span><div>{value?.absFinal ?? '—'}</div></div>
           <div><span style={{ color: t.textMuted, fontSize: 'var(--cc-caption)', fontWeight: 700 }}>Nodos</span><div>{value?.nodoIni || '—'} → {value?.nodoFin || '—'}</div></div>

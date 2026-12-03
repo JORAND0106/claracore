@@ -1,4 +1,28 @@
 import { sugerirGeometriaTipo } from './sicoeHuellasEspacial.js'
+import { fmtAbscisaK } from './sicoeAuditoriaTraslapos.js'
+
+/** Formato plataforma K#+# (vacío si no hay dato). */
+function _fmtAbscisaCelda(v) {
+  if (v == null || String(v).trim() === '') return ''
+  const s = fmtAbscisaK(v)
+  return !s || s === '—' ? '' : s
+}
+
+/**
+ * Abscisas compactas: `K1+265 – K1+300` o una sola. Sin dato → ''.
+ * Acepta registro API (`abs_inicio`) o loc UI (`absInicio`).
+ */
+export function sicoeFmtAbscisasRegistro(regOrLoc) {
+  const si = _fmtAbscisaCelda(regOrLoc?.abs_inicio ?? regOrLoc?.absInicio)
+  const sf = _fmtAbscisaCelda(regOrLoc?.abs_final ?? regOrLoc?.absFinal)
+  if (si && sf && si !== sf) return `${si} – ${sf}`
+  return si || sf || ''
+}
+
+/** Costado/margen/calzada; vacío si no hay. */
+export function sicoeFmtCostadoRegistro(regOrLoc) {
+  return String(regOrLoc?.margen || regOrLoc?.calzada || regOrLoc?.costado || '').trim()
+}
 
 /** Estado de localización reutilizable (wizard + hoja de registro). */
 export function sicoeLocVacia() {
@@ -86,13 +110,12 @@ export function validarLocalizacion(loc, { requerido = true } = {}) {
   return { ok: Object.keys(errores).length === 0, errores }
 }
 
-/** Etiqueta corta para UI (PK + abscisas). */
+/** Etiqueta corta para UI (PK + abscisas + costado). */
 export function fmtLocCorta(loc) {
   const pk = loc?.pkSeleccionado?.pk_id || (loc?.pk_id_id != null ? `PK #${loc.pk_id_id}` : '')
-  const abs = loc?.absInicio != null && loc?.absInicio !== '' && loc?.absFinal != null && loc?.absFinal !== ''
-    ? `${loc.absInicio} → ${loc.absFinal}`
-    : ''
-  return [pk, abs].filter(Boolean).join(' · ') || 'Sin definir'
+  const abs = sicoeFmtAbscisasRegistro(loc)
+  const cos = sicoeFmtCostadoRegistro(loc)
+  return [pk, abs, cos].filter(Boolean).join(' · ') || 'Sin definir'
 }
 
 /** Metros lineales: número (1820) o texto de plano «1+820.00». */
