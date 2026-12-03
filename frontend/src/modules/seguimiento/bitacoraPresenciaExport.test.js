@@ -24,9 +24,12 @@ describe('bitacoraPresenciaExport', () => {
     assert.match(moduloSrc, /permisosBitacora\?\.exportar/)
   })
 
-  it('modal: empresa, fechas, grilla, descarga', () => {
+  it('modal: empresa, fechas, grilla, descarga PDF/Excel', () => {
     assert.match(modalSrc, /bitacora-presencia-grid/)
-    assert.match(modalSrc, /bitacora-presencia-download/)
+    assert.match(modalSrc, /bitacora-presencia-download-pdf/)
+    assert.match(modalSrc, /bitacora-presencia-download-xlsx/)
+    assert.match(modalSrc, /FileSpreadsheet/)
+    assert.match(modalSrc, /Descargar Excel/)
     assert.match(modalSrc, /bitacora-presencia-vacio/)
     assert.match(modalSrc, /Asistencia de personal|asistencia de personal/i)
     assert.match(modalSrc, /presencia de maquinaria/i)
@@ -34,8 +37,8 @@ describe('bitacoraPresenciaExport', () => {
     assert.match(modalSrc, /subtotal_empresa/)
     assert.match(modalSrc, /Total general/)
     assert.match(modalSrc, /tieneDetalle/)
-    assert.match(modalSrc, /option value="pdf"/)
-    assert.match(modalSrc, /option value="docx"/)
+    assert.doesNotMatch(modalSrc, /option value="docx"/)
+    assert.doesNotMatch(modalSrc, /\bWord\b/)
     assert.match(modalSrc, /exportBitacoraPresenciaBlob/)
   })
 

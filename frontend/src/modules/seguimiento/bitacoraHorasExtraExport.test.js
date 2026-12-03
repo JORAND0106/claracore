@@ -28,9 +28,14 @@ describe('bitacoraHorasExtraExport', () => {
     assert.doesNotMatch(barSrc, /bitacora-horas-extra-btn/)
   })
 
-  it('modal: grilla con subtotales, fuente compacta, descarga solo con detalle', () => {
+  it('modal: grilla con subtotales, fuente compacta, descarga PDF/Excel', () => {
     assert.match(modalSrc, /bitacora-horas-extra-grid/)
-    assert.match(modalSrc, /bitacora-horas-extra-download/)
+    assert.match(modalSrc, /bitacora-horas-extra-download-pdf/)
+    assert.match(modalSrc, /bitacora-horas-extra-download-xlsx/)
+    assert.match(modalSrc, /FileSpreadsheet/)
+    assert.match(modalSrc, /FileText/)
+    assert.match(modalSrc, /Descargar Excel/)
+    assert.match(modalSrc, /Descargar PDF/)
     assert.match(modalSrc, /No hay horas extras para la empresa/)
     assert.match(modalSrc, /Subtotal ·/)
     assert.match(modalSrc, /Subtotal empresa ·/)
@@ -45,8 +50,8 @@ describe('bitacoraHorasExtraExport', () => {
     assert.match(modalSrc, /Extra festiva nocturna/)
     assert.match(modalSrc, /Total tiempo extra/)
     assert.match(modalSrc, /extra_diurna/)
-    assert.match(modalSrc, /option value="pdf"/)
-    assert.match(modalSrc, /option value="docx"/)
+    assert.doesNotMatch(modalSrc, /option value="docx"/)
+    assert.doesNotMatch(modalSrc, /\bWord\b/)
     assert.match(modalSrc, /exportBitacoraHorasExtraBlob/)
   })
 

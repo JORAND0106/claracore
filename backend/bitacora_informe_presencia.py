@@ -1,6 +1,6 @@
 """Informes consolidados de asistencia de personal y presencia de maquinaria.
 
-Grilla día×fila con «X» / vacío + PDF/Word landscape (sin firmas).
+Grilla día×fila con «X» / vacío + PDF/Excel landscape (sin firmas).
 Reutiliza diarios del rango, paleta/logos HE y festivos CO del calendario.
 """
 from __future__ import annotations
@@ -1066,188 +1066,6 @@ def generar_pdf_presencia(payload: dict) -> bytes:
     return merge_pdf_bytes(partes_all)
 
 
-def generar_docx_presencia(payload: dict) -> bytes:
-    from docx import Document
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
-    from docx.shared import Pt, RGBColor
-
-    doc = Document()
-    section = doc.sections[0]
-    section.page_width = Pt(792)   # landscape letter
-    section.page_height = Pt(612)
-    section.left_margin = Pt(14)
-    section.right_margin = Pt(14)
-    section.top_margin = Pt(14)
-    section.bottom_margin = Pt(14)
-
-    fmt = payload.get("formato") or {}
-    contrato = payload.get("contrato") or {}
-    tipo = str(payload.get("tipo") or "personal")
-    dias = payload.get("dias") or []
-    filas = payload.get("filas") or []
-    fijas_personal = tipo == "personal"
-
-    title = doc.add_paragraph()
-    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = title.add_run(_texto_unicode(fmt.get("titulo") or ""))
-    run.bold = True
-    run.font.size = Pt(12)
-
-    meta = doc.add_paragraph()
-    meta.add_run(
-        f"Código: {fmt.get('codigo')}  ·  Versión: {fmt.get('version')}"
-    ).font.size = Pt(8)
-
-    for label, value in (
-        ("Contrato", contrato.get("numero") or "—"),
-        ("Objeto", contrato.get("objeto") or "—"),
-        ("Empresa", payload.get("empresa") or "—"),
-        (
-            "Periodo",
-            f"{_fmt_fecha_es(payload.get('fecha_desde'))} – {_fmt_fecha_es(payload.get('fecha_hasta'))}",
-        ),
-    ):
-        p = doc.add_paragraph()
-        r = p.add_run(f"{label}: ")
-        r.bold = True
-        r.font.size = Pt(8)
-        p.add_run(_texto_unicode(value)).font.size = Pt(8)
-
-    def _shade(cell, fill: str):
-        try:
-            tc_pr = cell._tc.get_or_add_tcPr()
-            shd = OxmlElement("w:shd")
-            shd.set(qn("w:fill"), fill)
-            shd.set(qn("w:val"), "clear")
-            tc_pr.append(shd)
-        except Exception:
-            pass
-
-    bloques = _bloques(dias)
-    for bi, bloque in enumerate(bloques):
-        if bi > 0:
-            doc.add_page_break()
-            p = doc.add_paragraph()
-            p.add_run(
-                f"Días {bloque[0].get('iso')} – {bloque[-1].get('iso')} "
-                f"(bloque {bi + 1}/{len(bloques)})"
-            ).font.size = Pt(8)
-
-        if fijas_personal:
-            headers = ["No", "Nombre", "Documento", "Cargo"]
-        else:
-            headers = ["No", "Equipo o máquina", "Placa o identificación", "Tipo"]
-        headers += [str(md.get("label") or "") for md in bloque]
-        headers.append("Total")
-
-        start = bi * DIAS_POR_BLOQUE
-        end = start + len(bloque)
-        table = doc.add_table(rows=1 + len(filas), cols=len(headers))
-        table.style = "Table Grid"
-        for i, h in enumerate(headers):
-            cell = table.rows[0].cells[i]
-            cell.text = h
-            fill = "FED7AA" if (i >= 4 and i < 4 + len(bloque) and bloque[i - 4].get("especial")) else "E5F4FA"
-            _shade(cell, fill)
-            for p in cell.paragraphs:
-                for run in p.runs:
-                    run.bold = True
-                    run.font.size = Pt(5)
-
-        for ri, r in enumerate(filas):
-            kind = str(r.get("tipo") or "detalle")
-            if kind not in ("empresa", "subtotal_empresa", "total", "detalle"):
-                kind = "detalle"
-            marcas = list(r.get("marcas") or [])[start:end]
-            while len(marcas) < len(bloque):
-                marcas.append("")
-            row = table.rows[ri + 1]
-
-            if kind == "empresa":
-                try:
-                    row.cells[0].merge(row.cells[len(headers) - 1])
-                except Exception:
-                    pass
-                cell = row.cells[0]
-                cell.text = _texto_unicode(r.get("nombre") or EMPRESA_SIN_NOMBRE)
-                _shade(cell, "0077B6")
-                for p in cell.paragraphs:
-                    for run in p.runs:
-                        run.bold = True
-                        run.font.size = Pt(6)
-                        run.font.color.rgb = None
-                continue
-
-            if kind == "subtotal_empresa":
-                vals = [
-                    "",
-                    f"Subtotal empresa · {r.get('nombre') or ''}",
-                    "",
-                    "",
-                    *marcas,
-                    str(r.get("total") or 0),
-                ]
-                for ci, val in enumerate(vals):
-                    cell = row.cells[ci]
-                    cell.text = _texto_unicode(val)
-                    fill = (
-                        "FED7AA"
-                        if (ci >= 4 and ci < 4 + len(bloque) and bloque[ci - 4].get("especial"))
-                        else "E5F4FA"
-                    )
-                    _shade(cell, fill)
-                    for p in cell.paragraphs:
-                        for run in p.runs:
-                            run.bold = True
-                            run.font.size = Pt(5)
-                continue
-
-            if kind == "total":
-                vals = ["", "Total general", "", "", *marcas, str(r.get("total") or 0)]
-                for ci, val in enumerate(vals):
-                    cell = row.cells[ci]
-                    cell.text = _texto_unicode(val)
-                    _shade(cell, "0077B6")
-                    for p in cell.paragraphs:
-                        for run in p.runs:
-                            run.bold = True
-                            run.font.size = Pt(5)
-                continue
-
-            if fijas_personal:
-                vals = [
-                    str(r.get("no") or ""),
-                    r.get("nombre") or "",
-                    r.get("documento") or "",
-                    r.get("cargo") or "",
-                    *marcas,
-                    str(r.get("total") or 0),
-                ]
-            else:
-                tipo_eq = r.get("tipo_equipo") if r.get("tipo_equipo") is not None else r.get("tipo")
-                vals = [
-                    str(r.get("no") or ""),
-                    r.get("nombre") or "",
-                    r.get("identificacion") or "",
-                    tipo_eq or "",
-                    *marcas,
-                    str(r.get("total") or 0),
-                ]
-            for ci, val in enumerate(vals):
-                cell = row.cells[ci]
-                cell.text = _texto_unicode(val)
-                if ci >= 4 and ci < 4 + len(bloque) and bloque[ci - 4].get("especial"):
-                    _shade(cell, "FED7AA")
-                for p in cell.paragraphs:
-                    for run in p.runs:
-                        run.font.size = Pt(5)
-
-    buf = io.BytesIO()
-    doc.save(buf)
-    return buf.getvalue()
-
 
 def exportar_informe_presencia(
     sb,
@@ -1274,10 +1092,14 @@ def exportar_informe_presencia(
     slug = "asistencia" if tipo_l == "personal" else "maquinaria"
     d0 = str(fecha_desde)[:10]
     d1 = str(fecha_hasta)[:10]
-    if fmt == "docx":
-        data = generar_docx_presencia(payload)
-        media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        fname = f"{slug}_{d0}_{d1}.docx"
+    if fmt in ("xlsx", "excel", "xls"):
+        from bitacora_informe_xlsx import generar_xlsx_presencia
+
+        data = generar_xlsx_presencia(payload)
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        fname = f"{slug}_{d0}_{d1}.xlsx"
+    elif fmt in ("docx", "word", "doc"):
+        raise ValueError("El formato Word ya no está disponible. Use PDF o Excel.")
     else:
         data = generar_pdf_presencia(payload)
         media = "application/pdf"

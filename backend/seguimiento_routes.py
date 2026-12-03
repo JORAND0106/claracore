@@ -1931,13 +1931,13 @@ def route_bitacora_export_horas_extra(
     fecha_desde: str = Query(..., min_length=8, description="YYYY-MM-DD"),
     fecha_hasta: str = Query(..., min_length=8, description="YYYY-MM-DD"),
     empresa: str = Query(..., min_length=1, description="Clave o nombre de empresa"),
-    formato: str = Query("pdf", description="pdf | docx"),
+    formato: str = Query("pdf", description="pdf | xlsx"),
     responsable_id: Optional[int] = Query(None),
     elaborador_id: Optional[int] = Query(None),
     aprobador_id: Optional[int] = Query(None),
     current_user=Depends(get_current_user),
 ):
-    """Informe de horas extras del personal (PDF / Word)."""
+    """Informe de horas extras del personal (PDF / Excel)."""
     require_permiso_bitacora(current_user, "exportar", contrato_id)
     _check_contrato(current_user, contrato_id)
     try:
@@ -2004,10 +2004,10 @@ def route_bitacora_export_presencia(
     fecha_desde: str = Query(..., min_length=8, description="YYYY-MM-DD"),
     fecha_hasta: str = Query(..., min_length=8, description="YYYY-MM-DD"),
     empresa: str = Query(..., min_length=1, description="Clave o nombre de empresa"),
-    formato: str = Query("pdf", description="pdf | docx"),
+    formato: str = Query("pdf", description="pdf | xlsx"),
     current_user=Depends(get_current_user),
 ):
-    """Informe consolidado de asistencia de personal o presencia de maquinaria."""
+    """Informe consolidado de asistencia de personal o presencia de maquinaria (PDF / Excel)."""
     require_permiso_bitacora(current_user, "exportar", contrato_id)
     _check_contrato(current_user, contrato_id)
     try:

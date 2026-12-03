@@ -1,4 +1,4 @@
-"""Informe de horas extras del personal (Bitácora) — PDF / Word.
+"""Informe de horas extras del personal (Bitácora) — PDF / Excel.
 
 Filas: una por trabajador×fecha con tiempo extra > 0.
 Reutiliza listado de diarios del rango, cálculo de horas extra y paleta/logos
@@ -1099,222 +1099,6 @@ def generar_pdf_horas_extra(payload: dict) -> bytes:
     return pdf
 
 
-def generar_docx_horas_extra(payload: dict) -> bytes:
-    from docx import Document
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.oxml.ns import qn
-    from docx.oxml import OxmlElement
-    from docx.shared import Cm, Pt, RGBColor
-
-    doc = Document()
-    section = doc.sections[0]
-    section.orientation = 1  # landscape
-    section.page_width = Cm(27.94)
-    section.page_height = Cm(21.59)
-    section.left_margin = Cm(1.2)
-    section.right_margin = Cm(1.2)
-    section.top_margin = Cm(1.2)
-    section.bottom_margin = Cm(1.2)
-
-    fmt = payload.get("formato") or {}
-    contrato = payload.get("contrato") or {}
-
-    title = doc.add_paragraph()
-    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = title.add_run(str(fmt.get("titulo") or TITULO_FORMATO_HORAS_EXTRA))
-    run.bold = True
-    run.font.size = Pt(14)
-
-    meta = doc.add_paragraph()
-    meta.add_run(
-        f"Código: {fmt.get('codigo') or CODIGO_FORMATO_HORAS_EXTRA}  ·  "
-        f"Versión: {fmt.get('version') or VERSION_FORMATO_HORAS_EXTRA}"
-    ).font.size = Pt(9)
-
-    for label, value in (
-        ("Contrato", contrato.get("numero") or "—"),
-        ("Objeto", contrato.get("objeto") or "—"),
-        ("Empresa (tiempo extra)", payload.get("empresa") or "—"),
-        (
-            "Responsable de obra",
-            _nombre_persona_informe(
-                (payload.get("responsable") or {}).get("nombre") or "—"
-            ),
-        ),
-        (
-            "Periodo",
-            f"{_fmt_fecha_es(payload.get('fecha_desde'))} – {_fmt_fecha_es(payload.get('fecha_hasta'))}",
-        ),
-    ):
-        p = doc.add_paragraph()
-        r = p.add_run(f"{label}: ")
-        r.bold = True
-        r.font.size = Pt(9)
-        p.add_run(_texto_unicode(value)).font.size = Pt(9)
-
-    headers = [
-        "No", "Nombre colaborador", "No. Documento", "Fecha",
-        "Hora de inicio de jornada", "Hora fin de jornada",
-        "Extra diurna", "Extra nocturna", "Extra festiva diurna", "Extra festiva nocturna",
-        "Total tiempo extra", "Observación",
-    ]
-    filas = payload.get("filas") or []
-    table = doc.add_table(rows=1 + len(filas), cols=len(headers))
-    table.style = "Table Grid"
-    cell_pt = Pt(5.5)
-    head_pt = Pt(5)
-    for i, h in enumerate(headers):
-        cell = table.rows[0].cells[i]
-        cell.text = h
-        for p in cell.paragraphs:
-            p.paragraph_format.space_before = Pt(0)
-            p.paragraph_format.space_after = Pt(0)
-            for run in p.runs:
-                run.bold = True
-                run.font.size = head_pt
-        try:
-            tc_pr = cell._tc.get_or_add_tcPr()
-            shd = OxmlElement("w:shd")
-            shd.set(qn("w:fill"), "E5F4FA")
-            shd.set(qn("w:val"), "clear")
-            tc_pr.append(shd)
-        except Exception:
-            pass
-
-    def _shade(cell, fill: str):
-        try:
-            tc_pr = cell._tc.get_or_add_tcPr()
-            shd = OxmlElement("w:shd")
-            shd.set(qn("w:fill"), fill)
-            shd.set(qn("w:val"), "clear")
-            tc_pr.append(shd)
-        except Exception:
-            pass
-
-    for ri, r in enumerate(filas):
-        tipo = str(r.get("tipo") or "detalle")
-        if tipo == "empresa":
-            vals = [
-                "",
-                str(r.get("nombre") or EMPRESA_SIN_NOMBRE),
-                "", "", "", "",
-                "", "", "", "", "",
-                "",
-            ]
-            fill = "0077B6"
-            bold = True
-        elif tipo == "subtotal":
-            vals = [
-                "",
-                f"Subtotal · {r.get('nombre') or ''}",
-                r.get("documento") or "",
-                "",
-                "",
-                "",
-                *[_fmt_extra(r.get(k), blank_zero=True) for k in _EXTRA_KEYS],
-                _fmt_extra(r.get("tiempo_extra"), blank_zero=True),
-                "",
-            ]
-            fill = "E5F4FA"
-            bold = True
-        elif tipo == "subtotal_empresa":
-            vals = [
-                "",
-                f"Subtotal empresa · {r.get('nombre') or ''}",
-                "",
-                "",
-                "",
-                "",
-                *[_fmt_extra(r.get(k), blank_zero=True) for k in _EXTRA_KEYS],
-                _fmt_extra(r.get("tiempo_extra"), blank_zero=True),
-                "",
-            ]
-            fill = "E5F4FA"
-            bold = True
-        elif tipo == "total":
-            vals = [
-                "",
-                "Total general",
-                "",
-                "",
-                "",
-                "",
-                *[_fmt_extra(r.get(k), blank_zero=True) for k in _EXTRA_KEYS],
-                _fmt_extra(r.get("tiempo_extra"), blank_zero=True),
-                "",
-            ]
-            fill = "0077B6"
-            bold = True
-        else:
-            vals = [
-                str(r.get("no") if r.get("no") not in (None, "") else ""),
-                r.get("nombre") or "",
-                r.get("documento") or "",
-                _fmt_fecha_es(r.get("fecha")),
-                r.get("hora_inicio") or "",
-                r.get("hora_fin") or "",
-                *[_fmt_extra(r.get(k), blank_zero=True) for k in _EXTRA_KEYS],
-                _fmt_extra(r.get("tiempo_extra"), blank_zero=True),
-                r.get("observacion") or "",
-            ]
-            fill = None
-            bold = False
-        for ci, val in enumerate(vals):
-            cell = table.rows[ri + 1].cells[ci]
-            cell.text = _texto_unicode(val)
-            if fill:
-                _shade(cell, fill)
-            for p in cell.paragraphs:
-                p.paragraph_format.space_before = Pt(0)
-                p.paragraph_format.space_after = Pt(0)
-                for run in p.runs:
-                    run.font.size = cell_pt
-                    run.bold = bold
-                    if tipo == "total":
-                        run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
-
-    # Repeat header on each page
-    try:
-        tbl = table._tbl
-        tr = tbl.tr_lst[0]
-        trPr = tr.get_or_add_trPr()
-        tblHeader = OxmlElement("w:tblHeader")
-        trPr.append(tblHeader)
-    except Exception:
-        pass
-
-    doc.add_paragraph("")
-    firmas = doc.add_table(rows=1, cols=2)
-    firmas.style = "Table Grid"
-    elaboro = payload.get("elaboro") or {}
-    aprobo = payload.get("aprobo") or {}
-    for idx, (lbl, person) in enumerate((("Elaboró", elaboro), ("Aprobó", aprobo))):
-        cell = firmas.rows[0].cells[idx]
-        cell.text = ""
-        p0 = cell.paragraphs[0]
-        r0 = p0.add_run(_texto_unicode(lbl))
-        r0.bold = True
-        r0.font.size = Pt(9)
-        # Espacio mínimo para firma a mano (una línea en blanco, no dos).
-        p_sp = cell.add_paragraph("")
-        p_sp.paragraph_format.space_before = Pt(0)
-        p_sp.paragraph_format.space_after = Pt(0)
-        p1 = cell.add_paragraph()
-        r1 = p1.add_run(_nombre_persona_informe(person.get("nombre") or "—"))
-        r1.bold = True
-        r1.font.size = Pt(9)
-        p2 = cell.add_paragraph()
-        cargo_txt = person.get("cargo") or ""
-        r2 = p2.add_run(
-            _nombre_persona_informe(cargo_txt) if cargo_txt else ""
-        )
-        r2.font.size = Pt(8)
-        r2.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
-
-    buf = io.BytesIO()
-    doc.save(buf)
-    return buf.getvalue()
-
 
 def exportar_informe_horas_extra(
     sb,
@@ -1349,10 +1133,12 @@ def exportar_informe_horas_extra(
     fmt = str(formato or "pdf").strip().lower()
     d0 = str(fecha_desde)[:10]
     d1 = str(fecha_hasta)[:10]
-    if fmt in ("docx", "word", "doc"):
-        data = generar_docx_horas_extra(payload)
+    if fmt in ("xlsx", "excel", "xls"):
+        from bitacora_informe_xlsx import generar_xlsx_horas_extra
+
+        data = generar_xlsx_horas_extra(payload)
         _log.info(
-            "horas_extra export docx contrato=%s filas=%s payload_ms=%.0f total_ms=%.0f",
+            "horas_extra export xlsx contrato=%s filas=%s payload_ms=%.0f total_ms=%.0f",
             contrato_id,
             len(payload.get("filas") or []),
             (t_payload - t0) * 1000,
@@ -1360,9 +1146,11 @@ def exportar_informe_horas_extra(
         )
         return (
             data,
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            f"{CODIGO_FORMATO_HORAS_EXTRA}_horas_extra_{d0}_{d1}.docx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            f"{CODIGO_FORMATO_HORAS_EXTRA}_horas_extra_{d0}_{d1}.xlsx",
         )
+    if fmt in ("docx", "word", "doc"):
+        raise ValueError("El formato Word ya no está disponible. Use PDF o Excel.")
     data = generar_pdf_horas_extra(payload)
     _log.info(
         "horas_extra export pdf contrato=%s filas=%s payload_ms=%.0f total_ms=%.0f",
