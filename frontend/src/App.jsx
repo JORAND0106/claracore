@@ -347,6 +347,7 @@ import ModuloSeguimiento from './modules/seguimiento/ModuloSeguimiento'
 import { accesoSeguimiento } from './modules/seguimiento/seguimientoPermisos'
 import ModuloRrhh, { accesoRrhh } from './modules/rrhh'
 import ModuloCajaMenor, { accesoCajaMenor, CajaMenorLogo } from './modules/caja-menor'
+import ModuloCuentasFacturas, { accesoCuentasFacturas, CuentasFacturasLogo } from './modules/cuentas-facturas'
 import { capturarCajaMenorDeepLink, limpiarCajaMenorDeepLink } from './modules/caja-menor/cajaMenorDeepLink'
 import { olvidarBorradoresCaja } from './modules/caja-menor/cajaMenorBorrador'
 import { olvidarTokenUi, tokenParaUi } from './auth/tokenParaUi'
@@ -24051,6 +24052,8 @@ const [navReporteId, setNavReporteId] = useState(null)
   const cajaMenorContratoId = cajaMenorDeep?.contratoId || usuario?.contrato_id
   const cajaMenorAcceso = accesoCajaMenor(usuario, cajaMenorContratoId)
   const tienePermisoCajaMenor = esDeveloper || (!esContador && (cajaMenorAcceso.puedeEntrar || !!cajaMenorDeep?.cajaId))
+  const cuentasFacturasAcceso = accesoCuentasFacturas(usuario, usuario?.contrato_id)
+  const tienePermisoCuentasFacturas = esDeveloper || (!esContador && cuentasFacturasAcceso.puedeEntrar)
   const tieneAccesoContabilidad = esDeveloper || esContador
     || (usuario?.permisos || []).some(
       (p) => (p.funcion_nombre || '').toLowerCase() === 'contabilidad' && p.ver,
@@ -24745,6 +24748,7 @@ const [navReporteId, setNavReporteId] = useState(null)
             ['seguimiento',  '📌', 'Seguimiento',    !esContador && tienePermisoSeguimiento],
             ['rrhh',         '👥', 'Recursos Humanos', !esContador && tienePermisoRrhh],
             ['caja_menor',   'CM', 'Caja Menor',     tienePermisoCajaMenor],
+            ['cuentas_facturas', 'CF', 'Cuentas y Facturas', tienePermisoCuentasFacturas],
             ['topografia',   '📐', 'Topografía',     !esContador && tienePermisoTopografia],
             ['semaforo',     '🗺️', 'ClaraGIS', !esContador],
             ['auditor_sst',  '🛡️', 'Auditor',       !esContador && tieneModuloAuditorSst],
@@ -24773,6 +24777,8 @@ const [navReporteId, setNavReporteId] = useState(null)
             }}>
               {key === 'caja_menor' ? (
                 <CajaMenorLogo size={18} />
+              ) : key === 'cuentas_facturas' ? (
+                <CuentasFacturasLogo size={18} />
               ) : alertaIcono > 0 ? (
                 <IconoModuloConAlerta icon={icon} total={alertaIcono} title={tituloAlerta} ring={t.headerBg} />
               ) : (
@@ -24821,6 +24827,7 @@ const [navReporteId, setNavReporteId] = useState(null)
               ['seguimiento', '📌', 'Seguim.', !esContador && tienePermisoSeguimiento],
               ['rrhh', '👥', 'Recursos Humanos', !esContador && tienePermisoRrhh],
               ['caja_menor', 'CM', 'Caja Menor', tienePermisoCajaMenor],
+              ['cuentas_facturas', 'CF', 'Cuentas', tienePermisoCuentasFacturas],
               ['topografia', '📐', 'Topo', !esContador && tienePermisoTopografia],
               ['semaforo', '🗺️', 'ClaraGIS', !esContador],
               ['auditor_sst', '🛡️', 'Auditor', !esContador && tieneModuloAuditorSst],
@@ -24857,6 +24864,8 @@ const [navReporteId, setNavReporteId] = useState(null)
               >
                 {key === 'caja_menor' ? (
                   <CajaMenorLogo size={16} />
+                ) : key === 'cuentas_facturas' ? (
+                  <CuentasFacturasLogo size={16} />
                 ) : alertaIcono > 0 ? (
                   <IconoModuloConAlerta icon={icon} total={alertaIcono} title={tituloAlerta} ring={t.bgCard} />
                 ) : icon}{' '}{label}
@@ -27826,6 +27835,15 @@ const [navReporteId, setNavReporteId] = useState(null)
               </div>
             </div>
           )
+        )}
+        {moduloActivo === 'cuentas_facturas' && tienePermisoCuentasFacturas && (
+          <ModuloCuentasFacturas
+            key={`cuentas-facturas-${usuario?.contrato_id ?? 'x'}`}
+            t={t}
+            usuario={usuario}
+            token={tokenParaUi()}
+            contratoId={usuario?.contrato_id}
+          />
         )}
         {moduloActivo === 'caja_menor' && tienePermisoCajaMenor && (
           <ModuloCajaMenor
