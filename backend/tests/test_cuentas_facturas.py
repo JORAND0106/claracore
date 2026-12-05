@@ -1,0 +1,415 @@
+"""Cuentas y Facturas: visibilidad, checklist, aprobación y PDF. Sin base real."""
+from __future__ import annotations
+
+import io
+from collections import defaultdict
+from datetime import date, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import fitz
+from openpyxl import load_workbook
+
+import cuentas_facturas_calc as calc
+import cuentas_facturas_permissions as perm
+import cuentas_facturas_service as svc
+import cuentas_facturas_xml as xml
+from cuentas_facturas_export import FORMATO, build_excel
+
+
+class FakeSb:
+    def __init__(self):
+        self.tables = defaultdict(list)
+
+    def alloc(self):
+        ids = [int(r["id"]) for rows in self.tables.values() for r in rows if r.get("id") is not None]
+        return (max(ids) if ids else 0) + 1
+
+    def table(self, name):
+        return FakeQuery(self, name)
+
+
+class FakeQuery:
+    def __init__(self, sb, name):
+        self.sb = sb
+        self.name = name
+        self._op = "select"
+        self._filters = []
+        self._payload = None
+
+    def select(self, *_a, **_k):
+        self._op = "select"
+        return self
+
+    def insert(self, row):
+        self._op = "insert"
+        self._payload = dict(row)
+        return self
+
+    def update(self, row):
+        self._op = "update"
+        self._payload = dict(row)
+        return self
+
+    def delete(self):
+        self._op = "delete"
+        return self
+
+    def eq(self, key, value):
+        self._filters.append(("eq", key, value))
+        return self
+
+    def in_(self, key, values):
+        self._filters.append(("in", key, list(values)))
+        return self
+
+    def limit(self, *_a, **_k):
+        return self
+
+    def execute(self):
+        rows = self.sb.tables[self.name]
+        if self._op == "insert":
+            row = dict(self._payload)
+            row.setdefault("id", self.sb.alloc())
+            self.sb.tables[self.name].append(row)
+            return SimpleNamespace(data=[dict(row)])
+        matched = [r for r in rows if self._match(r)]
+        if self._op == "select":
+            return SimpleNamespace(data=[dict(r) for r in matched])
+        if self._op == "update":
+            for row in matched:
+                row.update(self._payload)
+            return SimpleNamespace(data=[dict(r) for r in matched])
+        if self._op == "delete":
+            self.sb.tables[self.name] = [r for r in rows if r not in matched]
+            return SimpleNamespace(data=[])
+        return SimpleNamespace(data=[])
+
+    def _match(self, row):
+        for op, key, value in self._filters:
+            actual = row.get(key)
+            if op == "eq" and actual != value:
+                return False
+            if op == "in" and actual not in value:
+                return False
+        return True
+
+
+class Memoria:
+    def __init__(self):
+        self.blobs = {}
+
+    def save(self, contrato_id, radicado_id, kind, data, mime, nombre):
+        path = f"{contrato_id}/{radicado_id}/{kind}/{len(self.blobs)}"
+        self.blobs[path] = data
+        return path
+
+    def read(self, path):
+        return self.blobs[path]
+
+
+def _marca(**flags):
+    base = {a: False for a in ("ver", "crear", "editar", "validar", "eliminar", "exportar")}
+    base.update(flags)
+    base["funcion_nombre"] = "Cuentas y Facturas"
+    base["contrato_id"] = 1
+    return base
+
+
+def _user(uid, nombre, cargo, rol="Residente", **flags):
+    return {
+        "sub": str(uid),
+        "nombre": nombre,
+        "cargo_nombre": cargo,
+        "rol_nombre": rol,
+        "permisos": [_marca(**flags)] if flags else [],
+    }
+
+
+LUIS = _user(3, "Luis Pérez", "Residente", ver=True, crear=True, editar=True, eliminar=True)
+VAL = _user(5, "Nora Valida", "Residente", ver=True, validar=True)
+MARTA = _user(4, "Marta Gerencia", " Administradór ", "Contratista Gerencial", ver=True)
+SOLO_ROL = _user(12, "Rol Sin Cargo", "Residente", "Administrador", ver=True)
+DEV = _user(7, "Ana Dev", "Desarrollador", "Desarrollador")
+
+
+def _semilla():
+    sb = FakeSb()
+    sb.table("contratos").insert({
+        "id": 1, "numero": "IDU-1551", "contratista": "Obra SAS", "nit": "900111222", "logo_contratista": "",
+    }).execute()
+    sb.table("cargos").insert({"id": 10, "nombre": "Administrador"}).execute()
+    sb.table("cargos").insert({"id": 11, "nombre": "Residente"}).execute()
+    sb.table("usuarios").insert({
+        "id": 3, "nombre": "Luis Pérez", "email": "luis@obra.co", "cargo_id": 11, "contrato_id": 1,
+    }).execute()
+    sb.table("usuarios").insert({
+        "id": 4, "nombre": "Marta Gerencia", "email": "marta@obra.co", "cargo_id": 10, "contrato_id": 1,
+    }).execute()
+    sb.table("usuarios").insert({
+        "id": 5, "nombre": "Nora Valida", "email": "nora@obra.co", "cargo_id": 11, "contrato_id": 1,
+    }).execute()
+    sb.table("usuarios").insert({
+        "id": 12, "nombre": "Rol Sin Cargo", "email": "rol@obra.co", "cargo_id": 11, "contrato_id": 1,
+    }).execute()
+    return sb
+
+
+def _archivo(nombre="cuenta.pdf", mime="application/pdf", data=b"%PDF-cuenta"):
+    return (data, mime, nombre)
+
+
+def _tipo(sb):
+    return svc.guardar_tipo(sb, LUIS, 1, {
+        "nombre": "Cuenta de cobro",
+        "anexos": [
+            {"nombre": "RUT", "obligatorio": True, "vigencia_dias": 30},
+            {"nombre": "Soporte", "obligatorio": True, "vigencia_dias": None},
+            {"nombre": "Foto", "obligatorio": False, "vigencia_dias": None},
+        ],
+    })
+
+
+def _campos(**extra):
+    base = {
+        "tipo_id": 1,
+        "fecha_documento": "2026-12-01",
+        "numero_documento": "CC-10",
+        "tercero_documento": "900.555.666-7",
+        "tercero_razon_social": "Ferretería El Punto",
+        "descripcion": "Cuenta de cobro de obra",
+        "observaciones": "",
+        "valor_bruto": 100000,
+        "iva": 19000,
+        "retenciones": 0,
+        "impuesto_consumo": 0,
+        "otros_deducibles": 0,
+        "fecha_limite_pago": "2026-12-20",
+    }
+    base.update(extra)
+    return base
+
+
+def _anexos(tipo):
+    ids = {a["nombre"]: a["id"] for a in svc.listar_tipos(FakeSb(), LUIS, 1)} if False else None
+    return ids
+
+
+def test_reglas_de_visibilidad_y_alerta():
+    hoy = date(2026, 12, 5)
+    assert calc.alerta_pago("2026-12-04", "radicado", hoy) == "vencida"
+    assert calc.alerta_pago("2026-12-07", "validado", hoy) == "proxima"
+    assert calc.alerta_pago("2026-12-04", "aprobado", hoy) is None
+    assert calc.alerta_pago("2026-12-20", "radicado", hoy) is None
+    doc = {"estado": "validado", "radicado_por": 3, "destinatarios": [4], "validado_por": 5}
+    assert calc.visible(doc, uid=3, desarrollador=False, cargo_admin=False, puede_validar=False, consulta=False) is False
+    assert calc.visible(doc, uid=4, desarrollador=False, cargo_admin=True, puede_validar=False, consulta=False) is True
+    assert calc.visible(doc, uid=5, desarrollador=False, cargo_admin=False, puede_validar=True, consulta=False) is False
+    assert calc.visible(doc, uid=5, desarrollador=False, cargo_admin=False, puede_validar=True, consulta=True) is True
+    propio = {"estado": "devuelto", "radicado_por": 3, "destinatarios": []}
+    assert calc.visible(propio, uid=3, desarrollador=False, cargo_admin=False, puede_validar=False, consulta=False) is True
+    assert calc.visible(propio, uid=9, desarrollador=False, cargo_admin=False, puede_validar=False, consulta=True) is False
+    assert calc.puede_aprobar(doc, uid=4, desarrollador=False, cargo_admin=True) is True
+    assert calc.puede_aprobar(doc, uid=12, desarrollador=False, cargo_admin=False) is False
+    assert perm.tiene_permiso_cuentas_facturas(MARTA, "ver", 1) is True
+    assert perm.tiene_permiso_cuentas_facturas(MARTA, "validar", 1) is False
+    assert perm.tiene_permiso_cuentas_facturas(SOLO_ROL, "validar", 1) is False
+    assert perm.tiene_permiso_cuentas_facturas(DEV, "eliminar", 1) is True
+    assert perm.acceso_cuentas_facturas(
+        {"rol_nombre": "Administrador", "cargo_nombre": "Residente", "permisos": []}, 1,
+    )["puedeEntrar"] is False
+
+
+def test_xml_lee_datos_exactos():
+    cuerpo = """<?xml version="1.0"?>
+    <Invoice xmlns:cbc="urn:cbc" xmlns:cac="urn:cac">
+      <cbc:ID>FV-100</cbc:ID>
+      <cbc:IssueDate>2026-12-01</cbc:IssueDate>
+      <cac:AccountingSupplierParty>
+        <cac:Party>
+          <cac:PartyTaxScheme>
+            <cbc:RegistrationName>Ferretería El Punto</cbc:RegistrationName>
+            <cbc:CompanyID>9005556667</cbc:CompanyID>
+          </cac:PartyTaxScheme>
+        </cac:Party>
+      </cac:AccountingSupplierParty>
+      <cac:LegalMonetaryTotal>
+        <cbc:LineExtensionAmount>100000</cbc:LineExtensionAmount>
+        <cbc:PayableAmount>119000</cbc:PayableAmount>
+      </cac:LegalMonetaryTotal>
+      <cac:TaxTotal><cbc:TaxAmount>19000</cbc:TaxAmount></cac:TaxTotal>
+      <cac:PaymentMeans><cbc:PaymentDueDate>2026-12-20</cbc:PaymentDueDate></cac:PaymentMeans>
+      <cac:InvoiceLine><cac:Item><cbc:Description>Tornillos</cbc:Description></cac:Item></cac:InvoiceLine>
+    </Invoice>""".encode()
+    lectura = xml.leer_factura_xml(cuerpo)
+    assert lectura["ok"] is True
+    assert lectura["sugerencias"]["numero_documento"] == "FV-100"
+    assert lectura["sugerencias"]["valor_bruto"] == 100000
+    assert lectura["sugerencias"]["iva"] == 19000
+    assert lectura["sugerencias"]["total_leido"] == 119000
+    assert "Tornillos" in lectura["sugerencias"]["descripcion"]
+
+
+def _ids_anexo(sb):
+    tipo = svc.listar_tipos(sb, LUIS, 1)[0]
+    return {a["nombre"]: int(a["id"]) for a in tipo["anexos"]}, int(tipo["id"])
+
+
+def test_flujo_radicar_validar_aprobar_y_aislar():
+    sb = _semilla()
+    mem = Memoria()
+    _tipo(sb)
+    ids, tipo_id = _ids_anexo(sb)
+    try:
+        svc.crear(sb, LUIS, 1, _campos(tipo_id=tipo_id), _archivo(), {ids["Soporte"]: _archivo("s.pdf")}, storage=mem)
+        raise AssertionError("radicó sin el anexo obligatorio")
+    except ValueError as exc:
+        assert "RUT" in str(exc)
+
+    det = svc.crear(
+        sb, LUIS, 1, _campos(tipo_id=tipo_id, fecha_limite_pago=(date.today() + timedelta(days=1)).isoformat()),
+        _archivo(),
+        {ids["RUT"]: _archivo("rut.pdf"), ids["Soporte"]: _archivo("soporte.pdf")},
+        storage=mem,
+    )
+    doc = det["documento"]
+    assert doc["consecutivo"] == 1
+    assert doc["valor_neto"] == 119000
+    assert doc["estado"] == "radicado"
+    assert doc["alerta_pago"] == "proxima"
+    assert {a["nombre"] for a in doc["anexos"]} == {"RUT", "Soporte"}
+
+    otra = svc.crear(
+        sb, LUIS, 1, _campos(tipo_id=tipo_id, numero_documento="CC-10"),
+        _archivo(),
+        {ids["RUT"]: _archivo("rut.pdf"), ids["Soporte"]: _archivo("soporte.pdf")},
+        storage=mem,
+    )
+    assert otra["alerta_duplicado"]["radicado"] == 1
+    assert otra["documento"]["consecutivo"] == 2
+
+    luis = svc.listar(sb, LUIS, 1, {"consulta": False})
+    assert {r["consecutivo"] for r in luis["radicados"]} == {1, 2}
+    ajeno = svc.listar(sb, VAL, 1, {"consulta": False})
+    assert {r["consecutivo"] for r in ajeno["radicados"]} == {1, 2}
+    try:
+        svc.obtener(sb, SOLO_ROL, 1, doc["id"])
+        raise AssertionError("un rol Administrador vio el documento")
+    except ValueError:
+        pass
+
+    try:
+        svc.aprobar(sb, SOLO_ROL, 1, doc["id"], storage=mem)
+        raise AssertionError("aprobó sin el cargo")
+    except ValueError as exc:
+        assert "no encontrad" in str(exc).lower()
+
+    try:
+        svc.validar(sb, VAL, 1, doc["id"], [3])
+        raise AssertionError("envió a quien no es administrador")
+    except ValueError as exc:
+        assert "Administrador" in str(exc)
+
+    det = svc.validar(sb, VAL, 1, doc["id"], [4])
+    assert det["documento"]["estado"] == "validado"
+    avisos = sb.tables["notificaciones"]
+    assert avisos and avisos[0]["destinatario_id"] == 4
+    assert avisos[0]["modulo"] == "Cuentas y Facturas"
+    pendientes_marta = svc.listar(sb, MARTA, 1, {"consulta": False})
+    assert [r["id"] for r in pendientes_marta["radicados"]] == [doc["id"]]
+    pendientes_luis = svc.listar(sb, LUIS, 1, {"consulta": False})
+    assert doc["id"] not in {r["id"] for r in pendientes_luis["radicados"]}
+    consulta_luis = svc.listar(sb, LUIS, 1, {"consulta": True, "estado": "validado"})
+    assert {r["id"] for r in consulta_luis["radicados"]} == {doc["id"]}
+
+    det = svc.aprobar(sb, MARTA, 1, doc["id"], storage=mem)
+    assert det["documento"]["estado"] == "aprobado"
+    data, mime, _nombre = svc.autorizacion(sb, MARTA, 1, doc["id"], storage=mem)
+    assert mime == "application/pdf"
+    texto = "\n".join(pagina.get_text() for pagina in fitz.open(stream=data, filetype="pdf"))
+    assert "PAGO" in texto.upper()
+    assert "119" in texto or "119.000" in texto or "$" in texto
+    assert "PESOS" in texto
+    assert FORMATO["codigo"] in texto or "CC-CF-001" in texto
+
+    libro = load_workbook(io.BytesIO(svc.exportar(sb, _user(5, "Nora", "Residente", ver=True, validar=True, exportar=True), 1, {})))
+    hoja = libro.active
+    assert hoja.sheet_view.showGridLines is False
+    assert "AUTORIZACIÓN" in str(hoja.cell(1, 1).value).upper() or "AUTORIZACION" in str(hoja.cell(1, 1).value).upper()
+
+    dev = svc.listar(sb, DEV, 1, {"consulta": True})
+    assert len(dev["radicados"]) == 2
+    assert all(t["cantidad"] >= 0 for t in dev["tarjetas"])
+
+
+def test_devolucion_conserva_historial_y_ficha_vigente():
+    sb = _semilla()
+    mem = Memoria()
+    _tipo(sb)
+    ids, tipo_id = _ids_anexo(sb)
+    det = svc.crear(
+        sb, LUIS, 1, _campos(tipo_id=tipo_id, numero_documento="CC-20", fecha_limite_pago="2026-01-01"),
+        _archivo(),
+        {ids["RUT"]: _archivo("rut.pdf"), ids["Soporte"]: _archivo("soporte.pdf")},
+        storage=mem,
+    )
+    rid = det["documento"]["id"]
+    det = svc.devolver(sb, VAL, 1, rid, "Falta el soporte legible")
+    assert det["documento"]["estado"] == "devuelto"
+    assert det["documento"]["historial"]
+    luis = svc.listar(sb, LUIS, 1, {"consulta": False})
+    assert rid in {r["id"] for r in luis["radicados"]}
+    try:
+        svc.devolver(sb, VAL, 1, rid, "  ")
+        raise AssertionError("devolvió sin observación")
+    except ValueError as exc:
+        assert "observación" in str(exc).lower()
+
+    ficha = svc.ficha(sb, LUIS, 1, "9005556667", tipo_id)
+    estados = {a["nombre"]: a["estado"] for a in ficha["anexos"]}
+    assert estados["RUT"] == "cargado"
+    assert estados["Soporte"] == "cargado"
+    reusado = svc.crear(
+        sb, LUIS, 1, _campos(tipo_id=tipo_id, numero_documento="CC-21"),
+        _archivo(),
+        {},
+        storage=mem,
+    )
+    assert {a["nombre"] for a in reusado["documento"]["anexos"]} == {"RUT", "Soporte"}
+
+    for fila in sb.tables["cuentas_facturas_ficha"]:
+        if fila.get("nombre_norm") == "rut":
+            fila["cargado_en"] = "2020-01-01T00:00:00+00:00"
+    try:
+        svc.crear(
+            sb, LUIS, 1, _campos(tipo_id=tipo_id, numero_documento="CC-22"),
+            _archivo(),
+            {ids["Soporte"]: _archivo("soporte.pdf")},
+            storage=mem,
+        )
+        raise AssertionError("aceptó un RUT vencido")
+    except ValueError as exc:
+        assert "vencido" in str(exc).lower()
+
+
+def test_no_importa_contabilidad_y_sql_deja_ver_al_cargo():
+    raiz = Path(__file__).resolve().parents[1]
+    for nombre in (
+        "cuentas_facturas_service.py",
+        "cuentas_facturas_routes.py",
+        "cuentas_facturas_permissions.py",
+        "cuentas_facturas_export.py",
+        "cuentas_facturas_calc.py",
+        "cuentas_facturas_xml.py",
+    ):
+        texto = (raiz / nombre).read_text(encoding="utf-8").lower()
+        assert "import contabilidad" not in texto
+        assert "from contabilidad" not in texto
+    sql = (raiz / "migrations/20261205120000_cuentas_facturas.sql").read_text(encoding="utf-8")
+    assert "CTAFAC" in sql
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE" in sql
+    assert "'administrador'" in sql
+    from auditoria_datos import modulo_de_tabla
+
+    assert modulo_de_tabla("cuentas_facturas_radicado") == "Cuentas y Facturas"
+    assert modulo_de_tabla("caja_menor_gasto") == "Caja Menor"

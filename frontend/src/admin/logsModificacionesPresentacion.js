@@ -12,6 +12,7 @@ export const MODULOS_LOG = [
   'Catálogo de insumos',
   'Contabilidad',
   'Caja Menor',
+  'Cuentas y Facturas',
   'Contratos',
   'Usuarios',
   'Cargos y permisos',
@@ -41,6 +42,9 @@ const OPS = {
   ELIMINAR: 'Eliminación',
   VALIDAR: 'Validación',
   RECHAZAR: 'Rechazo',
+  APROBAR: 'Aprobación',
+  DEVOLVER: 'Devolución',
+  ENVIAR: 'Envío',
 }
 
 export function detalleDe(log) {

@@ -72,6 +72,7 @@ _SENSIBLES = frozenset({
 
 # Prefijos más largos primero.
 _PREFIJOS_MODULO: Tuple[Tuple[str, str], ...] = (
+    ("cuentas_facturas", "Cuentas y Facturas"),
     ("caja_menor", "Caja Menor"),
     ("catalogo_insumo", "Catálogo de insumos"),
     ("catalogo_", "Catálogo de insumos"),

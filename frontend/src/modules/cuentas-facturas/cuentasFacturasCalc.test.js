@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { describe, it } from 'node:test'
+import { valorNeto } from './cuentasFacturasCalc.js'
+import { accesoCuentasFacturas } from './cuentasFacturasPermisos.js'
+
+describe('cuentas y facturas', () => {
+  it('el cargo Administrador entra y la validación sigue en la matriz', () => {
+    const gerencia = accesoCuentasFacturas({
+      cargo_nombre: ' Administradór ',
+      rol_nombre: 'Contratista Gerencial',
+      permisos: [],
+    }, 4)
+    assert.equal(gerencia.puedeEntrar, true)
+    assert.equal(gerencia.validar, false)
+    assert.equal(gerencia.cargoAdministrador, true)
+    const soloRol = accesoCuentasFacturas({
+      rol_nombre: 'Administrador',
+      cargo_nombre: 'Residente',
+      permisos: [],
+    }, 4)
+    assert.equal(soloRol.puedeEntrar, false)
+    assert.equal(valorNeto(100000, 19000, 4000, 0, 1000), 114000)
+  })
+
+  it('la pantalla conserva el teclado y no usa el otro módulo', () => {
+    const texto = readFileSync(new URL('./ModuloCuentasFacturas.jsx', import.meta.url), 'utf8')
+    const app = readFileSync(new URL('../../App.jsx', import.meta.url), 'utf8')
+    assert.equal(texto.includes('contabilidad'), false)
+    assert.equal(texto.includes('manejarTeclaCajaMenor'), true)
+    assert.equal(texto.includes('role="dialog"'), true)
+    assert.equal(app.includes("['cuentas_facturas'"), true)
+  })
+})
