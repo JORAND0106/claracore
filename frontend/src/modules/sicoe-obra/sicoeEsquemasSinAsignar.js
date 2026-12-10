@@ -96,19 +96,64 @@ export function sinAsignarToListRows(rows) {
 }
 
 /**
- * Une esquemas de registros + sin asignar (sin duplicar por esquema_id/numero).
+ * Une esquemas de registros + sin asignar local + durables servidor
+ * (sin duplicar por esquema_id/numero). C-OUT-18: nada se pierde al reabrir.
+ *
+ * Precedencia al fusionar la misma clave:
+ * 1) historial (asignados en registros) — conserva registros/sellado
+ * 2) durables servidor — rellena escena/url/nombre y Sin asignar
+ * 3) IndexedDB local Sin asignar
  */
-export function mergeEsquemasLista(asignados, sinAsignarRows) {
+export function mergeEsquemasLista(asignados, sinAsignarRows, durablesRows = []) {
   const map = new Map()
+  const keyOf = (row) => String(
+    row?.esquema_id || (row?.numero != null ? `num:${row.numero}` : row?.url || ''),
+  )
+
   for (const row of asignados || []) {
-    const k = row.esquema_id || (row.numero != null ? `num:${row.numero}` : row.url)
-    map.set(String(k), { ...row, sinAsignar: false })
+    const k = keyOf(row)
+    if (!k) continue
+    map.set(k, {
+      ...row,
+      sinAsignar: !!(row.sinAsignar) || !(row.registros || []).length,
+    })
   }
+
+  for (const row of durablesRows || []) {
+    const k = keyOf(row)
+    if (!k) continue
+    const prev = map.get(k)
+    if (!prev) {
+      map.set(k, { ...row })
+      continue
+    }
+    // Conservar registros del historial; enriquecer escena/url/nombre desde durable.
+    map.set(k, {
+      ...row,
+      ...prev,
+      url: prev.url || row.url,
+      thumb: prev.thumb || row.thumb || row.url,
+      scene: prev.scene || row.scene || null,
+      nombre: (prev.nombre && !/\.png$/i.test(prev.nombre) ? prev.nombre : null)
+        || row.nombre
+        || prev.nombre,
+      numero: prev.numero ?? row.numero,
+      esquema_id: prev.esquema_id || row.esquema_id,
+      registros: (prev.registros || []).length ? prev.registros : (row.registros || []),
+      sinAsignar: (prev.registros || []).length
+        ? false
+        : !!(prev.sinAsignar || row.sinAsignar),
+      fuente: prev.fuente || row.fuente,
+      version_actual: prev.version_actual ?? row.version_actual,
+    })
+  }
+
   for (const row of sinAsignarToListRows(sinAsignarRows)) {
-    const k = row.esquema_id || (row.numero != null ? `num:${row.numero}` : row.url)
-    if (map.has(String(k))) continue // ya asignado a algún registro
-    map.set(String(k), row)
+    const k = keyOf(row)
+    if (!k || map.has(k)) continue // ya en historial o durable
+    map.set(k, row)
   }
+
   return [...map.values()].sort((a, b) => {
     const na = Number(a.numero)
     const nb = Number(b.numero)

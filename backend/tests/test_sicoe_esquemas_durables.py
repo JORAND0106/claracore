@@ -140,3 +140,25 @@ def test_restaurar_version_crea_nueva():
     assert row is not None
     assert row["version_actual"] == 3
     assert row["nombre"] == "old"
+
+
+def test_listar_esquemas_reporte_incluye_soft_deleted():
+    """C-OUT-18: listar nunca oculta por deleted_at — la UI debe poder mostrarlos."""
+    sb = FakeSB()
+    sb.store["so_esquemas"][(3, "esq-vivo")] = {
+        "contrato_id": 3,
+        "reporte_id": 83,
+        "esquema_id": "esq-vivo",
+        "numero": 1,
+        "deleted_at": None,
+    }
+    sb.store["so_esquemas"][(3, "esq-soft")] = {
+        "contrato_id": 3,
+        "reporte_id": 83,
+        "esquema_id": "esq-soft",
+        "numero": 164,
+        "deleted_at": "2026-12-01T00:00:00Z",
+    }
+    rows = m.listar_esquemas_reporte(sb, contrato_id=3, reporte_id=83)
+    ids = {r["esquema_id"] for r in rows}
+    assert ids == {"esq-vivo", "esq-soft"}

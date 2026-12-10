@@ -14,6 +14,7 @@ import {
   listarEsquemasSinAsignar,
   removeEsquemaSinAsignar,
 } from './sicoeEsquemasSinAsignar.js'
+import { durablesToListRows } from './sicoeEsquemasDurables.js'
 import { buildEsquemaHistorialEntrada } from './sicoeEsquemasReporte.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -70,6 +71,66 @@ describe('sicoeEsquemasSinAsignar · merge lista', () => {
     }]
     const list = mergeEsquemasLista(asignados, sin)
     assert.equal(list.length, 1)
+    assert.equal(list[0].sinAsignar, false)
+  })
+
+  it('durables servidor aparecen aunque IndexedDB esté vacío (reabrir)', () => {
+    const durables = [{
+      esquema_id: 'esq-durable',
+      numero: 236,
+      nombre: 'Cabezal',
+      url: 'https://cdn/236.png',
+      scene: { version: 1, solids3d: [{ id: 's1' }] },
+      registros: [],
+      sinAsignar: true,
+      fuente: 'so_esquemas',
+    }]
+    const list = mergeEsquemasLista([], [], durables)
+    assert.equal(list.length, 1)
+    assert.equal(list[0].esquema_id, 'esq-durable')
+    assert.equal(list[0].sinAsignar, true)
+    assert.equal(list[0].scene.solids3d.length, 1)
+  })
+
+  it('caso #164: solo en so_esquemas (sin historial ni IndexedDB) aparece en lista', () => {
+    const durables = durablesToListRows([{
+      esquema_id: 'num:164',
+      numero: 164,
+      nombre: 'esquema_1793043566410.png',
+      url: 'https://cdn/164.png',
+      scene: { version: 1, title: 'Cabezal', solids3d: [{ id: 's1' }] },
+      sin_asignar: true,
+      asignaciones: [],
+    }])
+    const list = mergeEsquemasLista([], [], durables)
+    assert.equal(list.length, 1)
+    assert.equal(list[0].numero, 164)
+    assert.equal(list[0].sinAsignar, true)
+    assert.ok(list[0].scene?.solids3d?.length)
+  })
+
+  it('historial + durable: no duplica; conserva registros del historial', () => {
+    const asignados = [{
+      esquema_id: 'num:164',
+      numero: 164,
+      nombre: 'esquema_x.png',
+      url: 'https://cdn/164.png',
+      registros: [{ id: 1, numero_registro: 565 }],
+    }]
+    const durables = [{
+      esquema_id: 'num:164',
+      numero: 164,
+      nombre: 'Cabezal de descole',
+      url: 'https://cdn/164.png',
+      scene: { version: 1, title: 'Cabezal de descole' },
+      registros: [],
+      sinAsignar: false,
+      fuente: 'so_esquemas',
+    }]
+    const list = mergeEsquemasLista(asignados, [], durables)
+    assert.equal(list.length, 1)
+    assert.equal(list[0].registros.length, 1)
+    assert.equal(list[0].nombre, 'Cabezal de descole')
     assert.equal(list[0].sinAsignar, false)
   })
 
@@ -137,6 +198,9 @@ describe('sicoeEsquemasSinAsignar · cableado modal / editor', () => {
     const modal = read('modules/sicoe-obra/SicoeEsquemasReporteModal.jsx')
     assert.match(modal, /upsertEsquemaSinAsignar/)
     assert.match(modal, /removeEsquemaSinAsignar/)
+    assert.match(modal, /listarEsquemasDurablesReporte/)
+    assert.match(modal, /durablesToListRows/)
+    assert.match(modal, /reloadDurables/)
     assert.match(modal, /mergeEsquemasLista/)
     assert.match(modal, /Sin asignar/)
     assert.match(modal, /keepDraft:\s*true/)
