@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - cursor/esquemas-visibles-reporte-4315
+      - cursor/inventario-90-95-4315
     paths:
       - "backend/scripts/inventario_esquemas_visibles.py"
       - ".github/workflows/inventario-esquemas-visibles.yml"
@@ -24,7 +25,7 @@ jobs:
           AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
           OUT: ${{ runner.temp }}/inventario_esquemas_visibles.json
         working-directory: ./backend
-        run: PYTHONPATH=. python3 scripts/inventario_esquemas_visibles.py "54,57,83,100,115"
+        run: PYTHONPATH=. python3 scripts/inventario_esquemas_visibles.py "${REPORTES:-90,95,83,54,57,100,115}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
