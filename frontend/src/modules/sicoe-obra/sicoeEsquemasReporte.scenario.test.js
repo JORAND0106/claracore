@@ -49,6 +49,8 @@ describe('sicoeEsquemasReporte · contrato UI', () => {
     const modal = read('modules/sicoe-obra/SicoeEsquemasReporteModal.jsx')
     assert.match(modal, /upsertEsquemaSinAsignar/)
     assert.match(modal, /mergeEsquemasLista/)
+    assert.match(modal, /listarEsquemasDurablesReporte/)
+    assert.match(modal, /durablesToListRows/)
     assert.match(modal, /Sin asignar/)
     assert.match(modal, /keepDraft/)
     assert.match(modal, /cancelarAsignacion/)

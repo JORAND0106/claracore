@@ -111,6 +111,7 @@ export function simularFlujoEsquemasE2E({
       : [],
   }))
   let sinAsignar = []
+  let durables = []
 
   const snapshotRegs = () => regs.map((r) => ({
     id: r.id,
@@ -143,11 +144,33 @@ export function simularFlujoEsquemasE2E({
       entrada: { ...entradaNueva },
       updatedAt: Date.now(),
     }]
+    // Persistencia servidor (so_esquemas) en paralelo al IndexedDB local.
+    durables = [{
+      esquema_id: entradaNueva.esquema_id,
+      numero: entradaNueva.numero,
+      nombre: entradaNueva.nombre,
+      url: entradaNueva.url,
+      scene: sceneV1,
+      registros: [],
+      sinAsignar: true,
+      fuente: 'so_esquemas',
+    }]
     log.push({ accion: 'guardar_sin_asignar', despues: { esquema_id: entradaNueva.esquema_id, scene: sceneV1 } })
 
-    let lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar)
+    let lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar, durables)
     const filaSin = lista.find((x) => x.esquema_id === 'esq-e2e-174')
     if (!filaSin?.sinAsignar) throw new Error('Tras Guardar debe aparecer Sin asignar')
+    const listaTrasGuardar = [...lista]
+
+    // 1b) Reabrir en otro dispositivo / IndexedDB vacío: solo durables servidor.
+    const listaSoloDurable = mergeEsquemasLista(
+      listarEsquemasDelReporte(regs, isSellado),
+      [],
+      durables,
+    )
+    if (!listaSoloDurable.some((x) => x.esquema_id === 'esq-e2e-174')) {
+      throw new Error('Tras Guardar el esquema debe aparecer al reabrir solo con so_esquemas')
+    }
 
     // 2) Asignar a sellados + no sellados
     const idsAsignar = regs.map((r) => r.id)
@@ -166,26 +189,35 @@ export function simularFlujoEsquemasE2E({
         : r))
     }
     sinAsignar = []
+    durables = durables.map((d) => ({
+      ...d,
+      sinAsignar: false,
+      registros: regs.map((r) => ({
+        id: r.id,
+        numero_registro: r.numero_registro,
+        sellado: !!isSellado(r),
+        url: d.url,
+      })),
+    }))
     log.push({
       accion: 'asignar',
       antes: antesAsignar,
       despues: snapshotRegs(),
     })
 
-    lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar)
+    lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar, durables)
     const filaAsig = lista.find((x) => x.esquema_id === 'esq-e2e-174')
     if (!filaAsig || filaAsig.sinAsignar) throw new Error('Tras asignar no debe ser Sin asignar')
     if ((filaAsig.registros || []).length !== regs.length) {
       throw new Error('Lista no refleja todos los registros asignados')
     }
 
-    // 3) Cerrar / reabrir reporte → contenido intacto
+    // 3) Cerrar / reabrir reporte → contenido intacto (historial + durables)
     const sceneReabierta = filaAsig.scene
     if (sceneReabierta?.solids?.[0]?.height !== 0.63) {
       throw new Error('Al reabrir falta el contenido guardado')
     }
     log.push({ accion: 'reabrir', despues: { scene: sceneReabierta } })
-
     // 4) Editar (cambiar extrusión) + Guardar
     const sceneV2 = {
       v: 2,
@@ -217,7 +249,13 @@ export function simularFlujoEsquemasE2E({
     }
     log.push({ accion: 'editar_guardar', antes: antesEditar, despues: snapshotRegs() })
 
-    lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar)
+    durables = durables.map((d) => ({
+      ...d,
+      url: entradaV2.url,
+      scene: entradaV2.scene,
+      nombre: entradaV2.nombre,
+    }))
+    lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar, durables)
     const filaEdit = lista.find((x) => x.esquema_id === 'esq-e2e-174')
     if (filaEdit?.scene?.solids?.[0]?.height !== 1.25) {
       throw new Error('Tras editar la lista no tiene la escena nueva')
@@ -239,6 +277,18 @@ export function simularFlujoEsquemasE2E({
         ? { ...r, ...p.body }
         : r))
     }
+    durables = durables.map((d) => ({
+      ...d,
+      sinAsignar: false,
+      registros: regs
+        .filter((r) => idsRe.some((id) => String(id) === String(r.id)))
+        .map((r) => ({
+          id: r.id,
+          numero_registro: r.numero_registro,
+          sellado: !!isSellado(r),
+          url: d.url,
+        })),
+    }))
     log.push({
       accion: 'reasignar',
       antes: antesRe,
@@ -246,7 +296,7 @@ export function simularFlujoEsquemasE2E({
       quitado: quitado?.numero_registro,
     })
 
-    lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar)
+    lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar, durables)
     const filaFinal = lista.find((x) => x.esquema_id === 'esq-e2e-174')
     const nums = (filaFinal?.registros || []).map((r) => r.numero_registro)
     if (nums.includes(quitado.numero_registro)) {
@@ -277,8 +327,16 @@ export function simularFlujoEsquemasE2E({
       entrada: { ...entradaFinal },
       updatedAt: Date.now(),
     }]
+    durables = durables.map((d) => ({
+      ...d,
+      sinAsignar: true,
+      registros: [],
+      url: entradaFinal.url,
+      scene: entradaFinal.scene,
+    }))
     log.push({ accion: 'desasignar_todos_sin_asignar', antes: antesTodos, despues: snapshotRegs() })
-    lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar)
+    // Reabrir sin IndexedDB: durables bastan para no perder el esquema.
+    lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), [], durables)
     const filaHuerfana = lista.find((x) => x.esquema_id === 'esq-e2e-174')
     if (!filaHuerfana?.sinAsignar) {
       throw new Error('Tras quitar de todos debe quedar Sin asignar (no borrarse)')
@@ -298,6 +356,7 @@ export function simularFlujoEsquemasE2E({
     return {
       ok: true,
       lista,
+      listaTrasGuardar,
       patchesAsignar,
       patchesEditar,
       patchesReasignar,

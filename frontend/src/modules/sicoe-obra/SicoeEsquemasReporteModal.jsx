@@ -26,6 +26,8 @@ import {
   upsertEsquemaSinAsignar,
 } from './sicoeEsquemasSinAsignar.js'
 import {
+  durablesToListRows,
+  listarEsquemasDurablesReporte,
   listarVersionesEsquema,
   persistirEsquemaDurable,
   restaurarVersionEsquema,
@@ -140,12 +142,14 @@ export default function SicoeEsquemasReporteModal({
 }) {
   const [localRegs, setLocalRegs] = useState(registros)
   const [sinAsignarRows, setSinAsignarRows] = useState([])
+  const [durablesRows, setDurablesRows] = useState([])
   const esquemas = useMemo(
     () => mergeEsquemasLista(
       listarEsquemasDelReporte(localRegs, isSellado),
       sinAsignarRows,
+      durablesRows,
     ),
-    [localRegs, isSellado, sinAsignarRows],
+    [localRegs, isSellado, sinAsignarRows, durablesRows],
   )
 
   const [editorOpen, setEditorOpen] = useState(false)
@@ -240,8 +244,27 @@ export default function SicoeEsquemasReporteModal({
     setSinAsignarRows(rows)
   }, [contratoId, reporte?.id])
 
+  const reloadDurables = useCallback(async () => {
+    if (reporte?.id == null || contratoId == null) {
+      setDurablesRows([])
+      return
+    }
+    try {
+      const rows = await listarEsquemasDurablesReporte(API_URL, contratoId, hdrs, reporte.id)
+      setDurablesRows(durablesToListRows(rows))
+    } catch (e) {
+      logErrorTecnico('listarEsquemasDurablesReporte', e)
+      // No vaciar si ya había filas (red intermitente).
+    }
+  }, [API_URL, contratoId, hdrs, reporte?.id])
+
   useEffect(() => { setLocalRegs(registros) }, [registros])
-  useEffect(() => { void reloadSinAsignar() }, [reloadSinAsignar, open])
+  useEffect(() => {
+    if (!open) return undefined
+    void reloadSinAsignar()
+    void reloadDurables()
+    return undefined
+  }, [reloadSinAsignar, reloadDurables, open])
 
   const abrirNuevo = () => {
     setEditTarget(null)
@@ -376,7 +399,7 @@ export default function SicoeEsquemasReporteModal({
         sceneFallback: target?.scene || null,
       })
       if (target?.sinAsignar || !(target?.registros || []).length) {
-        const up = await upsertEsquemaSinAsignar({
+        const up =         await upsertEsquemaSinAsignar({
           contratoId,
           reporteId: reporte?.id,
           entrada,
@@ -384,6 +407,7 @@ export default function SicoeEsquemasReporteModal({
         if (!up?.ok) throw new Error(up?.error || 'No se pudo guardar el esquema')
         await syncDurable(entrada, { sinAsignar: true, motivo: 'editar_sin_asignar' })
         await reloadSinAsignar()
+        await reloadDurables()
       } else {
         // Editar asignado: SIEMPRE propagar PNG+escena(+cálculos) a los registros.
         let { patches } = planificarActualizacionVersionEsquema({
@@ -409,6 +433,7 @@ export default function SicoeEsquemasReporteModal({
           })
           if (!up?.ok) throw new Error(up?.error || 'No se pudo guardar el esquema')
           await reloadSinAsignar()
+          await reloadDurables()
           throw new Error('No se pudo guardar el esquema')
         }
         await aplicarPatches(patches)
@@ -417,6 +442,7 @@ export default function SicoeEsquemasReporteModal({
           asignaciones: (target.registros || []).map((r) => ({ registro_id: r.id, numero_registro: r.numero_registro })),
           motivo: 'editar_asignado',
         })
+        await reloadDurables()
         // Mantener copia Sin asignar sincronizada no aplica: está asignado.
       }
       // Exportar no bloquea: PDF/DXF pueden llegar después (onExportsReady).
@@ -471,6 +497,7 @@ export default function SicoeEsquemasReporteModal({
       if (!up?.ok) throw new Error(up?.error || 'No se pudo guardar el esquema')
       await syncDurable(entrada, { sinAsignar: true, motivo: 'guardar_nuevo' })
       await reloadSinAsignar()
+      await reloadDurables()
       setPendingSave({
         dataUrl, extras, entrada, nombre, editTarget: null,
       })
@@ -544,6 +571,7 @@ export default function SicoeEsquemasReporteModal({
           if (!up?.ok) throw new Error(up?.error || 'No se pudo guardar el esquema')
         }
         await reloadSinAsignar()
+        await reloadDurables()
         setAssignOpen(false)
         setEditTarget(null)
         setPendingSave(null)
@@ -592,7 +620,16 @@ export default function SicoeEsquemasReporteModal({
         reporteId: reporte?.id,
         esquemaId: entrada.esquema_id,
       })
+      await syncDurable(entrada, {
+        sinAsignar: false,
+        asignaciones: (ids || []).map((id) => {
+          const reg = (localRegs || []).find((r) => String(r.id) === String(id))
+          return { registro_id: id, numero_registro: reg?.numero_registro }
+        }),
+        motivo: 'asignar_nuevo',
+      })
       await reloadSinAsignar()
+      await reloadDurables()
 
       ofrecerExportar(nombre, extras)
 
@@ -618,6 +655,7 @@ export default function SicoeEsquemasReporteModal({
     setAssignErr('')
     if (assignMode === 'reasignar') setEditTarget(null)
     void reloadSinAsignar()
+    void reloadDurables()
     // Guardar ya ocurrió: ofrecer Exportar aunque se cancele la asignación.
     if (assignMode === 'nuevo' && pending) {
       ofrecerExportar(pending.nombre || pending.extras?.title || 'Esquema', pending.extras)

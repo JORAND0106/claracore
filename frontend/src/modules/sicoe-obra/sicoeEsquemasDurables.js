@@ -72,6 +72,41 @@ export async function listarEsquemasDurablesReporte(API_URL, contratoId, hdrs, r
 }
 
 /**
+ * Filas de lista UI desde so_esquemas (C-OUT-18).
+ * Incluye asignados y «Sin asignar» para que no desaparezcan al reabrir.
+ */
+export function durablesToListRows(rows) {
+  return (rows || [])
+    .filter((r) => r && (r.url || r.scene || r.esquema_id))
+    .map((r) => {
+      const asignaciones = Array.isArray(r.asignaciones) ? r.asignaciones : []
+      const registros = asignaciones
+        .map((a) => ({
+          id: a?.registro_id ?? a?.id ?? null,
+          numero_registro: a?.numero_registro ?? null,
+          sellado: false,
+          url: r.url || '',
+        }))
+        .filter((x) => x.id != null)
+      const sinAsignar = r.sin_asignar !== false && registros.length === 0
+      return {
+        esquema_id: String(r.esquema_id || (r.numero != null ? `num:${r.numero}` : '')),
+        numero: r.numero ?? null,
+        nombre: String(r.nombre || r.descripcion || `Esquema ${r.numero ?? ''}`).trim() || 'Esquema',
+        url: r.url || null,
+        scene: r.scene || r.esquema_scene || null,
+        creado_en: r.created_at || r.updated_at || null,
+        registros,
+        thumb: r.url || null,
+        sinAsignar,
+        fuente: 'so_esquemas',
+        version_actual: r.version_actual ?? null,
+      }
+    })
+    .filter((r) => r.esquema_id)
+}
+
+/**
  * Quitar gráfico de un registro: si es esquema → desasignar + durable Sin asignar.
  * Nunca borra el esquema.
  */

@@ -87,6 +87,16 @@ describe('sicoeEsquemasFlujo · punta a punta (#57)', () => {
     // Tras quitar de todos: Sin asignar, esquema intacto (no borrado).
     assert.equal(fila.sinAsignar, true)
     assert.ok(fila.url || fila.scene)
+    // Tras guardar (antes de asignar) ya debía aparecer en la lista al «reabrir».
+    const trasGuardar = r.log.find((x) => x.accion === 'guardar_sin_asignar')
+    assert.ok(trasGuardar)
+    assert.ok(
+      (r.listaTrasGuardar || r.lista).some((x) => x.esquema_id === 'esq-e2e-174'),
+      'tras Guardar el esquema debe aparecer en la lista del reporte',
+    )
+    // Tras desasignar todos / reabrir solo con so_esquemas: sigue en lista y registros vacíos.
+    assert.equal(fila.sinAsignar, true)
+    assert.deepEqual(fila.registros || [], [])
     // Tras asignar (en el log) aparecía en cada registro marcado.
     const despuesAsignar = r.log.find((x) => x.accion === 'asignar')?.despues || []
     assert.ok(despuesAsignar.length >= 5)

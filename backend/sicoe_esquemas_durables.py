@@ -263,13 +263,13 @@ def archivar_antes_de_borrar_registros(
 
 
 def listar_esquemas_reporte(supabase, *, contrato_id: int, reporte_id: int) -> List[dict]:
+    """Lista todos los esquemas del reporte. Nunca oculta por deleted_at (C-OUT-18)."""
     def _sel():
         return (
             supabase.table("so_esquemas")
             .select("*")
             .eq("contrato_id", int(contrato_id))
             .eq("reporte_id", int(reporte_id))
-            .is_("deleted_at", "null")
             .order("numero")
             .execute()
             .data
