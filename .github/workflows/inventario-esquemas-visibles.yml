@@ -1,0 +1,32 @@
+name: Inventario esquemas visibles
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cursor/esquemas-visibles-reporte-4315
+    paths:
+      - "backend/scripts/inventario_esquemas_visibles.py"
+      - ".github/workflows/inventario-esquemas-visibles.yml"
+
+jobs:
+  inventariar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: python -m pip install -q azure-identity azure-mgmt-web supabase
+      - name: Inventario
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          OUT: ${{ runner.temp }}/inventario_esquemas_visibles.json
+        working-directory: ./backend
+        run: PYTHONPATH=. python3 scripts/inventario_esquemas_visibles.py "54,57,83,100,115"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inventario-esquemas-${{ github.run_id }}
+          path: ${{ runner.temp }}/inventario_esquemas_visibles.json
