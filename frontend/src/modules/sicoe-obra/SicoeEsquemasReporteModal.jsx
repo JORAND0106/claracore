@@ -171,14 +171,41 @@ export default function SicoeEsquemasReporteModal({
   const [historialBusy, setHistorialBusy] = useState(false)
 
   const syncDurable = useCallback(async (entrada, { sinAsignar = true, asignaciones = [], motivo = 'guardar' } = {}) => {
-    if (!entrada?.esquema_id) return
-    await persistirEsquemaDurable(API_URL, contratoId, hdrs, {
+    if (!entrada?.esquema_id) return null
+    const r = await persistirEsquemaDurable(API_URL, contratoId, hdrs, {
       reporteId: reporte?.id,
       entrada,
       asignaciones,
       sinAsignar,
       motivo,
-    }).catch((e) => logErrorTecnico('persistirEsquemaDurable', e))
+    })
+    if (!r?.ok) {
+      const err = new Error(r?.error || 'No se pudo guardar el esquema')
+      logErrorTecnico('persistirEsquemaDurable', err)
+      throw err
+    }
+    // Optimistic: la lista no debe seguir mostrando la escena stale del durable.
+    setDurablesRows((prev) => {
+      const next = durablesToListRows([{
+        ...(r.esquema || {}),
+        esquema_id: entrada.esquema_id,
+        numero: entrada.numero ?? r.esquema?.numero,
+        nombre: entrada.nombre || r.esquema?.nombre,
+        url: entrada.url || r.esquema?.url,
+        scene: entrada.scene || entrada.esquema_scene || r.esquema?.scene,
+        sin_asignar: !!sinAsignar,
+        asignaciones,
+        updated_at: new Date().toISOString(),
+        version_actual: r.esquema?.version_actual,
+      }])
+      const row = next[0]
+      if (!row) return prev
+      const k = String(row.esquema_id)
+      const rest = (prev || []).filter((x) => String(x.esquema_id) !== k
+        && !(row.numero != null && Number(x.numero) === Number(row.numero)))
+      return [...rest, row]
+    })
+    return r
   }, [API_URL, contratoId, hdrs, reporte?.id])
 
   const abrirHistorial = useCallback(async (fila) => {

@@ -64,11 +64,29 @@ describe('sicoeEsquemasFlujo · punta a punta (#57)', () => {
     assert.ok(r.patchesReasignar.length >= 1, 'reasignar generó patches')
     assert.ok((r.patchesSinTodos || []).length >= 1, 'desasignar todos generó patches')
     assert.equal(r.sceneReabierta?.solids?.[0]?.height, 1.25)
+    // Tras editar+reabrir: debe ser la edición (1.25), no la versión anterior (0.63).
+    assert.equal(
+      r.sceneTrasEditar?.solids?.[0]?.height,
+      1.25,
+      'reabrir tras editar debe comparar contenido con la edición, no solo que abra',
+    )
+    assert.equal(
+      (r.listaTrasEditarReabrir || []).find((x) => x.esquema_id === 'esq-e2e-174')?.url,
+      'https://cdn/e2e-v2.png',
+    )
     // Log con antes/después en cada cambio de asignación/edición
     const acciones = r.log.map((x) => x.accion)
     assert.deepEqual(
       acciones,
-      ['guardar_sin_asignar', 'asignar', 'reabrir', 'editar_guardar', 'reasignar', 'desasignar_todos_sin_asignar'],
+      [
+        'guardar_sin_asignar',
+        'asignar',
+        'reabrir',
+        'editar_guardar',
+        'reabrir_tras_editar',
+        'reasignar',
+        'desasignar_todos_sin_asignar',
+      ],
     )
     assert.ok(r.log.find((x) => x.accion === 'asignar')?.antes)
     assert.ok(r.log.find((x) => x.accion === 'asignar')?.despues)

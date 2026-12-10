@@ -92,6 +92,62 @@ describe('sicoeEsquemasSinAsignar · merge lista', () => {
     assert.equal(list[0].scene.solids3d.length, 1)
   })
 
+  it('durable stale no pisa edición fresca del historial (regresión guardar)', () => {
+    const asignados = [{
+      esquema_id: 'esq-edit',
+      numero: 57,
+      nombre: 'Editado',
+      url: 'https://cdn/v2.png',
+      scene: { solids: [{ id: 's1', height: 1.25 }], title: 'Nuevo' },
+      creado_en: '2026-12-10T20:00:00.000Z',
+      registros: [{ id: 1, numero_registro: 440 }],
+    }]
+    const durables = [{
+      esquema_id: 'esq-edit',
+      numero: 57,
+      nombre: 'Viejo',
+      url: 'https://cdn/v1.png',
+      scene: { solids: [{ id: 's1', height: 0.63 }], title: 'Viejo' },
+      updated_at: '2020-01-01T00:00:00.000Z',
+      registros: [],
+      sinAsignar: false,
+      fuente: 'so_esquemas',
+    }]
+    const list = mergeEsquemasLista(asignados, [], durables)
+    assert.equal(list.length, 1)
+    assert.equal(list[0].scene.solids[0].height, 1.25)
+    assert.equal(list[0].url, 'https://cdn/v2.png')
+    assert.equal(list[0].nombre, 'Editado')
+  })
+
+  it('IndexedDB fresco gana a durable stale (Sin asignar tras editar)', () => {
+    const durables = [{
+      esquema_id: 'esq-sa',
+      numero: 236,
+      nombre: 'Viejo',
+      url: 'https://cdn/old.png',
+      scene: { solids: [{ id: 's1', height: 0.4 }] },
+      updated_at: '2020-01-01T00:00:00.000Z',
+      registros: [],
+      sinAsignar: true,
+      fuente: 'so_esquemas',
+    }]
+    const sin = [{
+      esquema_id: 'esq-sa',
+      numero: 236,
+      nombre: 'Nuevo nombre',
+      url: 'https://cdn/new.png',
+      scene: { solids: [{ id: 's1', height: 0.9 }], title: 'Nuevo nombre' },
+      updatedAt: Date.now(),
+      entrada: {},
+    }]
+    const list = mergeEsquemasLista([], sin, durables)
+    assert.equal(list.length, 1)
+    assert.equal(list[0].scene.solids[0].height, 0.9)
+    assert.equal(list[0].url, 'https://cdn/new.png')
+    assert.match(list[0].nombre, /Nuevo/)
+  })
+
   it('caso #164: solo en so_esquemas (sin historial ni IndexedDB) aparece en lista', () => {
     const durables = durablesToListRows([{
       esquema_id: 'num:164',
