@@ -212,6 +212,8 @@ def inventariar_reporte(sb, numero_reporte: int) -> dict:
             "esquemas_durables_sin_asignar": sum(1 for d in durable_rows if d.get("sin_asignar")),
             "versiones_total": vers_count,
             "faltan_en_ui_si_no_merge_durables": len(missing_from_ui),
+            # Tras mergeEsquemasLista(historial, [], durables): unión por clave.
+            "ui_despues_merge_durables": len(shown_ui_hoy) + len(missing_from_ui),
             "lista_historial": [
                 {"numero": x.get("numero"), "nombre": x.get("nombre"), "esquema_id": x.get("esquema_id"),
                  "regs": x.get("registros"), "empty": x.get("empty")}
@@ -264,6 +266,7 @@ def main() -> int:
                 f"rep#{r['numero_reporte']}: hist_ui={r['esquemas_unicos_historial_ui']} "
                 f"durables={r['esquemas_durables']} "
                 f"faltan_ui={r['faltan_en_ui_si_no_merge_durables']} "
+                f"ui_despues={r.get('ui_despues_merge_durables')} "
                 f"hist_sin_url={r['hist_esquema_sin_url']}"
             )
             for s in r.get("solo_en_durable") or []:
