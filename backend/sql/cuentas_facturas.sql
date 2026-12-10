@@ -13,7 +13,7 @@ WHERE NOT EXISTS (
 DO $$
 DECLARE
   fid integer;
-  cargo_id integer;
+  cid integer;
   nombre text;
 BEGIN
   SELECT f.id INTO fid
@@ -26,7 +26,7 @@ BEGIN
     RETURN;
   END IF;
 
-  FOR cargo_id, nombre IN
+  FOR cid, nombre IN
     SELECT c.id, lower(regexp_replace(
       translate(trim(coalesce(c.nombre, '')), 'ÁÉÍÓÚÜáéíóúü', 'AEIOUUaeiouu'),
       '\s+', ' ', 'g'
@@ -35,19 +35,19 @@ BEGIN
   LOOP
     IF nombre = 'desarrollador' THEN
       INSERT INTO public.permisos (cargo_id, funcion_id, contrato_id, ver, crear, editar, eliminar, validar, exportar)
-      SELECT cargo_id, fid, NULL, true, true, true, true, true, true
+      SELECT cid, fid, NULL, true, true, true, true, true, true
       WHERE NOT EXISTS (
         SELECT 1 FROM public.permisos p
-        WHERE p.cargo_id = cargo_id AND p.funcion_id = fid AND p.contrato_id IS NULL
+        WHERE p.cargo_id = cid AND p.funcion_id = fid AND p.contrato_id IS NULL
       );
     ELSIF nombre = 'administrador' THEN
       UPDATE public.permisos SET ver = true
-      WHERE cargo_id = cargo_id AND funcion_id = fid;
+      WHERE cargo_id = cid AND funcion_id = fid;
       INSERT INTO public.permisos (cargo_id, funcion_id, contrato_id, ver, crear, editar, eliminar, validar, exportar)
-      SELECT cargo_id, fid, NULL, true, false, false, false, false, false
+      SELECT cid, fid, NULL, true, false, false, false, false, false
       WHERE NOT EXISTS (
         SELECT 1 FROM public.permisos p
-        WHERE p.cargo_id = cargo_id AND p.funcion_id = fid AND p.contrato_id IS NULL
+        WHERE p.cargo_id = cid AND p.funcion_id = fid AND p.contrato_id IS NULL
       );
     END IF;
   END LOOP;
