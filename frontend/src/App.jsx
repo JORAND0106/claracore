@@ -200,6 +200,11 @@ import {
 } from './modules/sicoe-obra/sicoeAutoRegistroNav.js'
 import { normalizarItemNumSicoe } from './modules/sicoe-obra/sicoeReporteItemsTablaHelpers.js'
 import {
+  sicoeClasificarMasivoReporte,
+  sicoeResumenOmitidosMasivo,
+  SICOE_MASIVO_REPORTE_MAX,
+} from './modules/sicoe-obra/sicoeMasivoReporteHelpers.js'
+import {
   sicoeAppendFSicoeToSearchParams,
   sicoeBundleFromAppState,
   sicoeBundleTieneCriteriosUsuario,
@@ -7103,6 +7108,8 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
   const [popupMasivo, setPopupMasivo]              = useState(null)   // { estado, idsOverride?: number[] } o null
   const [msgMasivo, setMsgMasivo]                  = useState('')
   const [ejecutandoMasivo, setEjecutandoMasivo]    = useState(false)
+  /** Validación masiva de todos los registros del reporte (elige → confirma → resultado). */
+  const [modalMasivoReporte, setModalMasivoReporte] = useState(null)
   const [devEliminando, setDevEliminando]          = useState(false)
   const [recargando, setRecargando]                = useState(false)
   const recargarSeqRef                             = useRef(0)
@@ -7220,7 +7227,11 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
   const hdrs        = { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' }
   const nivelInfo   = determinarNivelValidacion(usuario, contrato_id, nivelesContrato)
   const elevCapCarpeta = nivelInfo.elevacionValidacionContratistaN1aN3 || nivelInfo.nivelValidacion === 0 || nivelInfo.adminValidarEnContrato
-  const elevCapLimiteN3Carpeta = elevCapCarpeta && !nivelInfo.adminValidarEnContrato
+  /** Desarrollador / admin contrato: N1–N6. El tope N3 solo aplica a elevaciones que no son Dev. */
+  const elevCapLimiteN3Carpeta =
+    elevCapCarpeta &&
+    !nivelInfo.adminValidarEnContrato &&
+    !nivelInfo.elevacionValidacionContratistaN1aN3
 
   const encPorNivelHoja = useMemo(
     () => ({
@@ -7498,8 +7509,13 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
         ? nvMasivo >= 1 && nvMasivo <= 3
         : nvMasivo >= 1 && nvMasivo <= 6
       : nvMasivo >= 2 && nvMasivo <= 6)
-  /** Masiva (ítem + global): solo no-operativos con permiso de validar. */
-  const puedeMasivaNivel = !!nivelInfo.puedeValidacionMasiva && nivelEnRangoValidacionCarpeta
+  /** Masiva (ítem + global del reporte): validadores no operativos, Desarrollador o admin contrato. */
+  const puedeMasivaNivel =
+    (
+      !!nivelInfo.puedeValidacionMasiva ||
+      !!nivelInfo.elevacionValidacionContratistaN1aN3 ||
+      !!nivelInfo.adminValidarEnContrato
+    ) && nivelEnRangoValidacionCarpeta
   /** Validación individual (semáforo): respeta nivel; no exige rol no-operativo. */
   const puedeValidarIndividualCarpeta = !!nivelInfo.puedeValidar && nivelEnRangoValidacionCarpeta
   const campoValidacionMasivo =
@@ -8154,7 +8170,8 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
     setGuardandoCorteMasivo(false)
   }
 
-  const ejecutarMasivoSeleccion = async (estado, comentarioData, idsOverride = null) => {
+  const ejecutarMasivoSeleccion = async (estado, comentarioData, idsOverride = null, opts = {}) => {
+    const { fromMasivoReporte = false, omitidosPrevios = [] } = opts
     const nv = elevCapCarpeta ? nivelMasivoDevAdmin : nivelInfo.nivelValidacion
     if (nv == null || nv === 0) return
     if (elevCapLimiteN3Carpeta && (nv < 1 || nv > 3)) return
@@ -8175,6 +8192,18 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
     setPopupMasivo(null)
     setEjecutandoMasivo(true)
     setMsgMasivo('')
+    const publicarResultadoMasivoReporte = (resultado) => {
+      if (!fromMasivoReporte) return
+      setModalMasivoReporte({
+        paso: 'resultado',
+        estado,
+        nivel: nv,
+        resultado: {
+          ...resultado,
+          omitidosPrevios,
+        },
+      })
+    }
     const campoNivel = CAMPO_POR_NIVEL[nv]
     const bodyMasivo = { estado, ids_registros: ids }
     if (comentarioData) {
@@ -8213,9 +8242,21 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
           }
         }
         setMsgMasivo(`✓ ${ids.length} registro(s) validados (pendiente sync)`)
+        publicarResultadoMasivoReporte({
+          actualizados: ids.length,
+          pendientesSync: true,
+          omitidosServidor: [],
+          mensaje: `${ids.length} registro(s) validados (pendiente sync)`,
+        })
       } catch (e) {
         if (campoNivel) setRegistros(prev => prev.map(r => { const s = snapOriginal.find(o => o.id === r.id); return s ? { ...r, [campoNivel]: s[campoNivel] } : r }))
         setMsgMasivo(`Error offline: ${e.message}`)
+        publicarResultadoMasivoReporte({
+          actualizados: 0,
+          error: e.message,
+          omitidosServidor: [],
+          mensaje: `Error offline: ${e.message}`,
+        })
       } finally {
         setEjecutandoMasivo(false)
       }
@@ -8241,7 +8282,17 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
         if (data.alerta_objeto_sub) msg += ` ${data.alerta_objeto_sub}`
         if (data.alerta_tope) msg += ` ${data.alerta_tope}`
         setMsgMasivo(msg)
-        if (data.alerta_item_no_aprobado || data.alerta_topografia || data.alerta_objeto_sub || data.alerta_tope || data.omitidos_item_no_aprobado) {
+        const omitidosServidor = []
+        if (data.omitidos_topografia) omitidosServidor.push({ motivo: 'Sin topografía (N2)', cantidad: data.omitidos_topografia })
+        if (data.omitidos_item_no_aprobado) omitidosServidor.push({ motivo: 'Ítem no aprobado en Listado de Precios (último nivel)', cantidad: data.omitidos_item_no_aprobado })
+        if (data.excluidos_objeto_pago_sub) omitidosServidor.push({ motivo: 'Objeto de pago a subcontratista', cantidad: data.excluidos_objeto_pago_sub })
+        if (data.truncado_mas_de_500) omitidosServidor.push({ motivo: `Tope por clic (${data.tope_registros ?? 500})`, cantidad: 1 })
+        publicarResultadoMasivoReporte({
+          actualizados: data.actualizados ?? 0,
+          omitidosServidor,
+          mensaje: msg,
+        })
+        if (!fromMasivoReporte && (data.alerta_item_no_aprobado || data.alerta_topografia || data.alerta_objeto_sub || data.alerta_tope || data.omitidos_item_no_aprobado)) {
           window.alert(msg)
         }
       } else {
@@ -8267,7 +8318,14 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
           }
         }
         setMsgMasivo(`✅ ${ok} actualizado(s)${fail ? `, ${fail} error(es)` : ''}.`)
-        if (fail) {
+        publicarResultadoMasivoReporte({
+          actualizados: ok,
+          omitidosServidor: fail
+            ? [{ motivo: failItemMsgs.length ? 'Ítem no aprobado / reglas de servidor' : 'Error de servidor o permisos', cantidad: fail }]
+            : [],
+          mensaje: `✅ ${ok} actualizado(s)${fail ? `, ${fail} error(es)` : ''}.`,
+        })
+        if (!fromMasivoReporte && fail) {
           const extra = failItemMsgs.length
             ? `\n\n${failItemMsgs.slice(0, 5).join('\n')}${failItemMsgs.length > 5 ? `\n… y ${failItemMsgs.length - 5} más` : ''}`
             : ''
@@ -8287,6 +8345,12 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
         }))
       }
       setMsgMasivo(`❌ ${e.message}`)
+      publicarResultadoMasivoReporte({
+        actualizados: 0,
+        error: e.message,
+        omitidosServidor: [],
+        mensaje: `❌ ${e.message}`,
+      })
     }
     setEjecutandoMasivo(false)
   }
@@ -8566,6 +8630,81 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
     !!String(reg.item_numero || '').trim() &&
     regCumplePrereqMasivoNivel(reg) &&
     !reporteExcluidoValidacionAvanzada
+
+  const motivoOmitidoMasivoReporte = (reg) => {
+    if (reporteExcluidoValidacionAvanzada) return 'Reporte excluido de validación avanzada'
+    if (!String(reg?.item_numero || '').trim()) return 'Sin ítem asignado'
+    if (reg?.bloqueado) return 'Registro sellado'
+    if (!regCumplePrereqMasivoNivel(reg)) return 'Nivel previo no aprobado'
+    if (!puedeValidarIndividualCarpeta) return 'Sin permiso de validar en este nivel'
+    return 'No cumple reglas vigentes'
+  }
+
+  /** Abre el flujo: elegir estado → confirmar elegibles → resultado. */
+  const abrirMasivoTodosRegistrosReporte = () => {
+    if (!puedeMasivaNivel) return
+    setModalMasivoReporte({
+      paso: 'elige',
+      nivel: nvMasivo,
+    })
+  }
+
+  const prepararConfirmacionMasivoReporte = (estado) => {
+    const clasif = sicoeClasificarMasivoReporte(registrosVisibles, {
+      esElegible: (r) => puedeValidarRapidoRegistro(r) && estadoMiNivelRegistro(r) !== estado,
+      motivoOmitido: (r) => {
+        if (puedeValidarRapidoRegistro(r) && estadoMiNivelRegistro(r) === estado) {
+          return `Ya está en estado ${estado}`
+        }
+        return motivoOmitidoMasivoReporte(r)
+      },
+      maxIds: SICOE_MASIVO_REPORTE_MAX,
+    })
+    setModalMasivoReporte({
+      paso: 'confirma',
+      estado,
+      nivel: nvMasivo,
+      elegibles: clasif.elegibles,
+      omitidos: clasif.omitidos,
+      truncado: clasif.truncado,
+      total: clasif.total,
+      tope: clasif.tope,
+    })
+  }
+
+  const confirmarMasivoReporte = () => {
+    const m = modalMasivoReporte
+    if (!m || m.paso !== 'confirma' || !m.estado) return
+    const ids = (m.elegibles || []).map((r) => r.id).filter((id) => id != null)
+    if (!ids.length) {
+      setModalMasivoReporte({
+        paso: 'resultado',
+        estado: m.estado,
+        nivel: m.nivel,
+        resultado: {
+          actualizados: 0,
+          omitidosPrevios: m.omitidos || [],
+          omitidosServidor: [],
+          mensaje: 'No hay registros elegibles para validar.',
+        },
+      })
+      return
+    }
+    if (m.estado === 'Aprobado') {
+      void ejecutarMasivoSeleccion(m.estado, null, ids, {
+        fromMasivoReporte: true,
+        omitidosPrevios: m.omitidos || [],
+      })
+      return
+    }
+    setModalMasivoReporte((prev) => prev && { ...prev, paso: 'comentario' })
+    setPopupMasivo({
+      estado: m.estado,
+      idsOverride: ids,
+      fromMasivoReporte: true,
+      omitidosPrevios: m.omitidos || [],
+    })
+  }
 
   const renderAccionesValidacionCard = (reg) => {
     const estado = estadoMiNivelRegistro(reg)
@@ -10036,6 +10175,7 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
                   })
                   setPopupMasivo({ estado, idsOverride: elegibles })
                 }}
+                onSolicitarMasivoReporte={abrirMasivoTodosRegistrosReporte}
                 registroExpandido={registroExpandido}
                 onToggleRegistroExpandido={(id) => {
                   setMenuAccionesRegId(null)
@@ -10312,10 +10452,246 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
           obligatorio={true}
           cerrarAlClicOverlay={false}
           zIndexOverlay={10500}
-          onConfirmar={comentarioData => ejecutarMasivoSeleccion(popupMasivo.estado, comentarioData, popupMasivo.idsOverride ?? null)}
-          onCancelar={() => setPopupMasivo(null)}
+          onConfirmar={(comentarioData) => {
+            const fromReporte = !!popupMasivo.fromMasivoReporte
+            void ejecutarMasivoSeleccion(
+              popupMasivo.estado,
+              comentarioData,
+              popupMasivo.idsOverride ?? null,
+              fromReporte
+                ? { fromMasivoReporte: true, omitidosPrevios: popupMasivo.omitidosPrevios || [] }
+                : {},
+            )
+          }}
+          onCancelar={() => {
+            setPopupMasivo(null)
+            if (popupMasivo.fromMasivoReporte) {
+              setModalMasivoReporte((prev) => prev && { ...prev, paso: 'confirma' })
+            }
+          }}
         />
       )}
+
+      {modalMasivoReporte && puedeMasivaNivel && modalMasivoReporte.paso !== 'comentario' && (() => {
+        const m = modalMasivoReporte
+        const colEst = m.estado === 'Aprobado' ? '#16a34a' : m.estado === 'Pendiente' ? '#d97706' : m.estado === 'Rechazado' ? '#dc2626' : t.primary
+        const resumenOmit = sicoeResumenOmitidosMasivo(m.omitidos || m.resultado?.omitidosPrevios || [])
+        const cerrar = () => {
+          if (ejecutandoMasivo) return
+          setModalMasivoReporte(null)
+        }
+        return (
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 10450,
+              background: t.overlay || 'rgba(0,0,0,0.55)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 12,
+            }}
+            onClick={cerrar}
+            role="presentation"
+          >
+            <div
+              style={{
+                width: '100%',
+                maxWidth: 560,
+                background: t.bgCard,
+                border: `1px solid ${t.border}`,
+                borderRadius: 18,
+                boxShadow: '0 24px 80px rgba(0,0,0,0.4)',
+                overflow: 'hidden',
+                maxHeight: '92vh',
+                display: 'flex',
+                flexDirection: 'column',
+              }}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="sicoe-masivo-reporte-title"
+            >
+              <CcModalBrandHeader theme={t} />
+              <div style={{ padding: '14px 18px', borderBottom: `1px solid ${t.border}`, display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'flex-start' }}>
+                <div>
+                  <div id="sicoe-masivo-reporte-title" style={{ fontSize: 'var(--cc-md)', fontWeight: 900, color: t.text }}>
+                    {m.paso === 'resultado' ? 'Resultado de validación masiva' : 'Validación masiva del reporte'}
+                  </div>
+                  <div style={{ fontSize: 'var(--cc-caption)', color: t.textMuted, marginTop: 4 }}>
+                    Nivel {m.nivel ?? nvMasivo}
+                    {m.estado ? <> · <span style={{ color: colEst, fontWeight: 800 }}>{m.estado}</span></> : null}
+                  </div>
+                </div>
+                <button type="button" onClick={cerrar} disabled={ejecutandoMasivo} aria-label="Cerrar" style={{ background: 'transparent', border: 'none', fontSize: 22, color: t.textMuted, cursor: ejecutandoMasivo ? 'not-allowed' : 'pointer' }}>✕</button>
+              </div>
+
+              <div style={{ padding: '16px 18px 20px', overflowY: 'auto', flex: 1 }}>
+                {m.paso === 'elige' && (
+                  <>
+                    <p style={{ margin: 0, fontSize: 'var(--cc-sm)', color: t.text, lineHeight: 1.45, fontWeight: 600 }}>
+                      Elija el estado para validar todos los registros del reporte (todos los ítems). Solo se aplicará a los que cumplan las reglas vigentes.
+                    </p>
+                    {elevCapCarpeta && nivelesOpcMasivoSelectorCarpeta.length > 1 && (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 14, fontSize: 'var(--cc-caption)', fontWeight: 700, color: t.textMuted }}>
+                        Nivel
+                        <select
+                          value={nivelMasivoDevAdmin}
+                          onChange={(e) => {
+                            const nn = parseInt(e.target.value, 10)
+                            setNivelMasivoDevAdmin(nn)
+                            setModalMasivoReporte((prev) => prev && { ...prev, nivel: nn })
+                          }}
+                          style={{
+                            padding: '6px 10px',
+                            borderRadius: 8,
+                            border: `1px solid ${t.border}`,
+                            background: t.bg || t.bgCard,
+                            color: t.text,
+                            fontWeight: 700,
+                            fontSize: 'var(--cc-sm)',
+                          }}
+                        >
+                          {nivelesOpcMasivoSelectorCarpeta.map((nn) => (
+                            <option key={nn} value={nn}>N{nn}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <div style={{ display: 'grid', gap: 8, marginTop: 16 }}>
+                      {[
+                        { estado: 'Aprobado', bg: '#16a34a' },
+                        { estado: 'Pendiente', bg: '#d97706' },
+                        { estado: 'Rechazado', bg: '#dc2626' },
+                      ].map(({ estado, bg }) => (
+                        <button
+                          key={estado}
+                          type="button"
+                          disabled={ejecutandoMasivo}
+                          onClick={() => prepararConfirmacionMasivoReporte(estado)}
+                          style={{
+                            background: bg,
+                            color: '#fff',
+                            border: 'none',
+                            borderRadius: 10,
+                            padding: '12px 14px',
+                            fontWeight: 800,
+                            fontSize: 'var(--cc-sm)',
+                            cursor: 'pointer',
+                            minHeight: 44,
+                          }}
+                        >
+                          {estado}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {m.paso === 'confirma' && (
+                  <>
+                    <p style={{ margin: 0, fontSize: 'var(--cc-sm)', color: t.text, lineHeight: 1.45 }}>
+                      Se validarán <strong>{(m.elegibles || []).length}</strong> registro(s)
+                      {(m.omitidos || []).length ? <> y se omitirán <strong>{(m.omitidos || []).length}</strong></> : null}
+                      {m.truncado ? <> (tope {m.tope} por clic)</> : null}.
+                    </p>
+                    {resumenOmit.length > 0 && (
+                      <ul style={{ margin: '12px 0 0', paddingLeft: 18, color: t.textMuted, fontSize: 'var(--cc-caption)', lineHeight: 1.5 }}>
+                        {resumenOmit.map((row) => (
+                          <li key={row.motivo}>{row.cantidad} · {row.motivo}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <div style={{ display: 'flex', gap: 8, marginTop: 18, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        disabled={ejecutandoMasivo}
+                        onClick={() => setModalMasivoReporte({ paso: 'elige', nivel: nvMasivo })}
+                        style={{
+                          flex: 1,
+                          minHeight: 44,
+                          background: 'transparent',
+                          border: `1px solid ${t.border}`,
+                          borderRadius: 10,
+                          color: t.textMuted,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Volver
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ejecutandoMasivo || !(m.elegibles || []).length}
+                        onClick={() => confirmarMasivoReporte()}
+                        style={{
+                          flex: 1.4,
+                          minHeight: 44,
+                          background: colEst,
+                          border: 'none',
+                          borderRadius: 10,
+                          color: '#fff',
+                          fontWeight: 800,
+                          cursor: ejecutandoMasivo || !(m.elegibles || []).length ? 'not-allowed' : 'pointer',
+                          opacity: !(m.elegibles || []).length ? 0.5 : 1,
+                        }}
+                      >
+                        {ejecutandoMasivo ? 'Validando…' : 'Confirmar'}
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {m.paso === 'resultado' && (
+                  <>
+                    <p style={{ margin: 0, fontSize: 'var(--cc-sm)', color: t.text, lineHeight: 1.45, fontWeight: 700 }}>
+                      {m.resultado?.mensaje || 'Validación finalizada.'}
+                    </p>
+                    <p style={{ margin: '10px 0 0', fontSize: 'var(--cc-sm)', color: t.textMuted }}>
+                      Validados: <strong style={{ color: t.text }}>{m.resultado?.actualizados ?? 0}</strong>
+                    </p>
+                    {resumenOmit.length > 0 && (
+                      <ul style={{ margin: '10px 0 0', paddingLeft: 18, color: t.textMuted, fontSize: 'var(--cc-caption)', lineHeight: 1.5 }}>
+                        {resumenOmit.map((row) => (
+                          <li key={`prev-${row.motivo}`}>{row.cantidad} omitidos · {row.motivo}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {(m.resultado?.omitidosServidor || []).length > 0 && (
+                      <ul style={{ margin: '8px 0 0', paddingLeft: 18, color: t.textMuted, fontSize: 'var(--cc-caption)', lineHeight: 1.5 }}>
+                        {m.resultado.omitidosServidor.map((row) => (
+                          <li key={`srv-${row.motivo}`}>{row.cantidad} · {row.motivo}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {m.resultado?.error && (
+                      <p style={{ margin: '10px 0 0', color: '#dc2626', fontSize: 'var(--cc-sm)', fontWeight: 700 }}>{m.resultado.error}</p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={cerrar}
+                      style={{
+                        marginTop: 18,
+                        width: '100%',
+                        minHeight: 44,
+                        background: t.primary,
+                        color: '#fff',
+                        border: 'none',
+                        borderRadius: 10,
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Entendido
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       {/* ─ Modal Mover Registros ─ */}
       {modalMover && (
