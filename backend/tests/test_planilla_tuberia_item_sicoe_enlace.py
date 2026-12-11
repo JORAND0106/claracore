@@ -370,9 +370,16 @@ class TestSelloYReapertura(unittest.TestCase):
         inicio = src.index("def reabrir(")
         fin = src.index("def revocar(", inicio)
         cuerpo = src[inicio:fin]
-        self.assertNotIn("so_registros", cuerpo)
+        # No escribe so_registros (solo menciona en docstring que no los toca).
+        self.assertNotIn('table("so_registros")', cuerpo)
         self.assertIn("Solo Desarrollador puede reabrir planillas.", cuerpo)
         self.assertIn("puede_reabrir_para_editar", cuerpo)
+        # Misma definición de sellado que la UI (no solo estado cerrado/validado).
+        self.assertIn("_planilla_tuberia_sellada(p)", cuerpo)
+        self.assertNotIn(
+            '.lower() not in ("cerrado", "validado")',
+            cuerpo,
+        )
 
     def test_reporte_manual_no_queda_enlazado_ni_cambia_su_alta(self):
         main = Path(__file__).resolve().parents[1].joinpath("main.py").read_text(encoding="utf-8")

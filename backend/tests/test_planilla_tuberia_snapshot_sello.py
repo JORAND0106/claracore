@@ -61,6 +61,27 @@ class TestSnapshotCompleto(unittest.TestCase):
             self.assertIn("unidad", d)
 
 
+class TestPlanillaTuberiaSellada(unittest.TestCase):
+    def test_estados_de_sello(self):
+        self.assertTrue(planilla_tuberia_sellada({"estado": "cerrado"}))
+        self.assertTrue(planilla_tuberia_sellada({"estado": "validado"}))
+        self.assertTrue(planilla_tuberia_sellada({
+            "estado": "borrador", "nivel2_estado": "Aprobado",
+        }))
+        self.assertFalse(planilla_tuberia_sellada({"estado": "borrador"}))
+        self.assertFalse(planilla_tuberia_sellada({
+            "estado": "borrador",
+            "nivel2_estado": "Aprobado",
+            "reabierto_at": "2026-12-11T12:00:00+00:00",
+        }))
+        # Reabierta pero otra vez cerrada/validada: sigue sellada.
+        self.assertTrue(planilla_tuberia_sellada({
+            "estado": "validado",
+            "nivel2_estado": "Aprobado",
+            "reabierto_at": "2026-12-11T12:00:00+00:00",
+        }))
+
+
 class TestMotorResolver(unittest.TestCase):
     def test_sellada_antes_del_corte_sin_meta_usa_altura(self):
         p = {

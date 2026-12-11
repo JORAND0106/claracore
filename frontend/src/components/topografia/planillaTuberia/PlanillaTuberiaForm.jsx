@@ -218,8 +218,14 @@ export default function PlanillaTuberiaForm({
 
   const planilla = detalle?.planilla
   const calculo = detalle?.calculo
-  const sellada = ['cerrado', 'validado'].includes(String(planilla?.estado || '').toLowerCase())
+  // Sellada = cerrado | validado | N2 Aprobado. Tras reapertura (borrador + reabierto_at)
+  // vuelve editable aunque las firmas N1/N2 sigan en Aprobado (Dev conserva firmas).
+  const estadoPlanilla = String(planilla?.estado || '').toLowerCase()
+  const reabiertaEditable = estadoPlanilla === 'borrador' && Boolean(planilla?.reabierto_at)
+  const sellada = !reabiertaEditable && (
+    ['cerrado', 'validado'].includes(estadoPlanilla)
     || String(planilla?.nivel2_estado || '') === 'Aprobado'
+  )
   const editable = editablePerm && !sellada && !modoSoloLectura
   const comentarioInterventoria = String(planilla?.comentario_interventoria || '').trim()
   const adjuntosValidacion = (() => {
