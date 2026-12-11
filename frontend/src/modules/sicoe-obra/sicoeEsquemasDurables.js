@@ -96,6 +96,7 @@ export function durablesToListRows(rows) {
         url: r.url || null,
         scene: r.scene || r.esquema_scene || null,
         creado_en: r.created_at || r.updated_at || null,
+        updated_at: r.updated_at || r.created_at || null,
         registros,
         thumb: r.url || null,
         sinAsignar,

@@ -8,7 +8,9 @@ import {
   planificarActualizacionVersionEsquema,
   planificarAsignacionEsquema,
 } from './sicoeEsquemasReporte.js'
-import { mergeEsquemasLista } from './sicoeEsquemasSinAsignar.js'
+import { mergeEsquemasLista, pickEscenaMasFresca } from './sicoeEsquemasSinAsignar.js'
+
+export { pickEscenaMasFresca }
 
 /** ¿La escena tiene dibujo/sólidos/cálculos? */
 export function escenaTieneContenido(scene) {
@@ -254,12 +256,55 @@ export function simularFlujoEsquemasE2E({
       url: entradaV2.url,
       scene: entradaV2.scene,
       nombre: entradaV2.nombre,
+      updated_at: new Date().toISOString(),
     }))
     lista = mergeEsquemasLista(listarEsquemasDelReporte(regs, isSellado), sinAsignar, durables)
     const filaEdit = lista.find((x) => x.esquema_id === 'esq-e2e-174')
     if (filaEdit?.scene?.solids?.[0]?.height !== 1.25) {
       throw new Error('Tras editar la lista no tiene la escena nueva')
     }
+    // 4b) Regresión (#1275): durable STALE no debe pisar la edición al reabrir.
+    const durablesStale = durables.map((d) => ({
+      ...d,
+      url: 'https://cdn/e2e-nuevo.png',
+      scene: sceneV1,
+      nombre: 'Esquema E2E viejo',
+      updated_at: '2020-01-01T00:00:00.000Z',
+    }))
+    const listaTrasEditarReabrir = mergeEsquemasLista(
+      listarEsquemasDelReporte(regs, isSellado),
+      [],
+      durablesStale,
+    )
+    const filaReabrirEdit = listaTrasEditarReabrir.find((x) => x.esquema_id === 'esq-e2e-174')
+    if (filaReabrirEdit?.scene?.solids?.[0]?.height !== 1.25) {
+      throw new Error('Al reabrir, la edición debe prevalecer sobre durable stale')
+    }
+    if (filaReabrirEdit?.url !== 'https://cdn/e2e-v2.png') {
+      throw new Error('Al reabrir, la URL editada debe prevalecer sobre durable stale')
+    }
+    // Sin asignar: IDB fresco + durable stale → edición visible
+    const idbEdit = [{
+      esquema_id: 'esq-e2e-174',
+      numero: 174,
+      nombre: 'Esquema E2E editado',
+      url: 'https://cdn/e2e-v2.png',
+      scene: sceneV2,
+      updatedAt: Date.now(),
+      entrada: { ...entradaV2 },
+    }]
+    const listaIdbVsDurable = mergeEsquemasLista([], idbEdit, durablesStale)
+    if (listaIdbVsDurable.find((x) => x.esquema_id === 'esq-e2e-174')?.scene?.solids?.[0]?.height !== 1.25) {
+      throw new Error('IndexedDB fresco debe ganar a durable stale (Sin asignar)')
+    }
+    log.push({
+      accion: 'reabrir_tras_editar',
+      despues: {
+        height: filaReabrirEdit?.scene?.solids?.[0]?.height,
+        url: filaReabrirEdit?.url,
+        nombre: filaReabrirEdit?.nombre,
+      },
+    })
 
     // 5) Cambiar asignación: quitar el último registro
     const idsRe = regs.slice(0, -1).map((r) => r.id)
@@ -357,11 +402,13 @@ export function simularFlujoEsquemasE2E({
       ok: true,
       lista,
       listaTrasGuardar,
+      listaTrasEditarReabrir,
       patchesAsignar,
       patchesEditar,
       patchesReasignar,
       patchesSinTodos,
       sceneReabierta: filaHuerfana?.scene || filaFinal?.scene || null,
+      sceneTrasEditar: filaReabrirEdit?.scene || null,
       log,
     }
   } catch (e) {
