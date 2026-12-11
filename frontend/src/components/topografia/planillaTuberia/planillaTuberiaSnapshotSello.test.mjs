@@ -17,4 +17,10 @@ describe('Planilla tubería — snapshot de sello en UI', () => {
     assert.match(formSrc, /if \(sellada \|\| modoSoloLectura\) return null/)
     assert.match(formSrc, /if \(sellada\) return calculo \|\| null/)
   })
+
+  it('reabierta (borrador + reabierto_at) deja de estar sellada aunque N2 siga Aprobado', () => {
+    assert.match(formSrc, /reabiertaEditable/)
+    assert.match(formSrc, /reabierto_at/)
+    assert.match(formSrc, /!reabiertaEditable/)
+  })
 })

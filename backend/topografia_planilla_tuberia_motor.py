@@ -79,12 +79,24 @@ def resolver_motor_calculo(planilla: Optional[dict]) -> str:
     return MOTOR_VOLUMEN_V1
 
 
+# Estados de cabecera que cierran la planilla (histórico + auto-cierre N2).
+ESTADOS_PLANILLA_TUBERIA_SELLO = frozenset({"cerrado", "validado"})
+
+
 def planilla_tuberia_sellada(planilla: Optional[dict]) -> bool:
-    """Sellada = cerrada/validada o interventoría (N2) Aprobado."""
+    """Sellada = cerrada/validada o interventoría (N2) Aprobado.
+
+    Tras reapertura (``estado=borrador`` + ``reabierto_at``) deja de estar
+    sellada: vuelve a ser editable. La sync de SICOE sigue omitiendo cada
+    ``so_registros`` sellado de forma individual.
+    """
     if not isinstance(planilla, dict):
         return False
     est = str(planilla.get("estado") or "").lower()
-    if est in ("cerrado", "validado"):
+    # Reabierta por Dev u operativo: editable aunque N2 siga en Aprobado (firmas).
+    if est == "borrador" and planilla.get("reabierto_at"):
+        return False
+    if est in ESTADOS_PLANILLA_TUBERIA_SELLO:
         return True
     return str(planilla.get("nivel2_estado") or "") == "Aprobado"
 

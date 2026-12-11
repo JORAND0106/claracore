@@ -4205,11 +4205,17 @@ def sincronizar_planilla_desde_registro_sicoe(
 
 @router.post("/{contrato_id}/planillas-tuberia/{planilla_id}/reabrir")
 def reabrir(contrato_id: int, planilla_id: str, current_user=Depends(get_current_user)):
+    """Reabre una planilla sellada (cerrado, validado o N2 Aprobado).
+
+    Desarrollador: siempre puede, conserva firmas Elaboró/Aprobó y no toca
+    so_registros. Otros roles: solo con vínculo SICOE y doble llave revertida.
+    """
     _require_contract_access(current_user, contrato_id)
     p = _row("topo_planillas_tuberia", id=planilla_id, contrato_id=contrato_id)
     if not p:
         raise HTTPException(404, "Planilla no encontrada")
-    if (p.get("estado") or "").lower() not in ("cerrado", "validado"):
+    # Misma definición de sellado que la UI (cerrado | validado | N2 Aprobado).
+    if not _planilla_tuberia_sellada(p):
         raise HTTPException(422, "La planilla no está cerrada.")
     # Desarrollador: la reapertura de pruebas no toca registros sellados.
     if not _es_desarrollador(current_user):
@@ -4238,7 +4244,7 @@ def reabrir(contrato_id: int, planilla_id: str, current_user=Depends(get_current
     p = _row("topo_planillas_tuberia", id=planilla_id, contrato_id=contrato_id)
     if not p:
         raise HTTPException(404, "Planilla no encontrada")
-    if (p.get("estado") or "").lower() not in ("cerrado", "validado"):
+    if not _planilla_tuberia_sellada(p):
         raise HTTPException(422, "La planilla no está cerrada.")
     now = _now()
     # Desarrollador: reabre para corregir valores sin borrar quién Elaboró / Aprobó.
