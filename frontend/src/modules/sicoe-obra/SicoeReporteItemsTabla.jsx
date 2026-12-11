@@ -184,6 +184,7 @@ export default function SicoeReporteItemsTabla({
   onSetSeleccionados,
   onValidacionAprobar,
   onPedirComentarioMasivo,
+  onSolicitarMasivoReporte = null,
   registroExpandido = null,
   onToggleRegistroExpandido,
   itemExpandidoInicial = null,
@@ -339,32 +340,67 @@ export default function SicoeReporteItemsTabla({
           borderRadius: 8,
         }}
       >
-        <label
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 8,
-            cursor: 'pointer',
-            fontSize: 'var(--cc-sm)',
-            fontWeight: 700,
-            color: t.text,
-            userSelect: 'none',
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={todosSeleccionados}
-            ref={(el) => {
-              if (el) el.indeterminate = algunoSeleccionado && !todosSeleccionados
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              cursor: 'pointer',
+              fontSize: 'var(--cc-sm)',
+              fontWeight: 700,
+              color: t.text,
+              userSelect: 'none',
+              flex: 1,
+              minWidth: 0,
             }}
-            onChange={toggleSeleccionarTodos}
-            style={{ width: 16, height: 16, accentColor: t.primary, cursor: 'pointer' }}
-            aria-label="Seleccionar o deseleccionar todos los registros"
-          />
-          {todosSeleccionados
-            ? `Deseleccionar todo (${todosIds.length})`
-            : `Seleccionar todo (${todosIds.length} registros)`}
-        </label>
+          >
+            <input
+              type="checkbox"
+              checked={todosSeleccionados}
+              ref={(el) => {
+                if (el) el.indeterminate = algunoSeleccionado && !todosSeleccionados
+              }}
+              onChange={toggleSeleccionarTodos}
+              style={{ width: 16, height: 16, accentColor: t.primary, cursor: 'pointer' }}
+              aria-label="Seleccionar o deseleccionar todos los registros"
+            />
+            {todosSeleccionados
+              ? `Deseleccionar todo (${todosIds.length})`
+              : `Seleccionar todo (${todosIds.length} registros)`}
+          </label>
+          {puedeMasivaNivel && typeof onSolicitarMasivoReporte === 'function' && (
+            <button
+              type="button"
+              title="Validar todos los registros del reporte"
+              aria-label="Validar todos los registros del reporte"
+              disabled={ejecutandoMasivo}
+              onClick={() => onSolicitarMasivoReporte()}
+              style={{
+                background: ejecutandoMasivo ? `${t.primary}33` : 'transparent',
+                color: t.primary,
+                border: `1px solid ${t.primary}`,
+                borderRadius: 8,
+                width: 40,
+                height: 40,
+                minWidth: 40,
+                minHeight: 40,
+                padding: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: ejecutandoMasivo ? 'wait' : 'pointer',
+                opacity: ejecutandoMasivo ? 0.55 : 1,
+                fontSize: 'var(--cc-md)',
+                fontWeight: 900,
+                lineHeight: 1,
+                flexShrink: 0,
+              }}
+            >
+              <span aria-hidden="true">✓✓</span>
+            </button>
+          )}
+        </div>
 
         {algunoSeleccionado && !puedeMasivaNivel && (
           <div style={{ fontSize: 'var(--cc-caption)', color: t.textMuted, borderTop: `1px solid ${t.border}`, paddingTop: 8 }}>
