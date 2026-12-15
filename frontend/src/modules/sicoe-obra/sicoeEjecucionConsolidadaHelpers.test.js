@@ -177,6 +177,41 @@ describe('sicoeEjecucionConsolidadaHelpers', () => {
     assert.equal(arbol.totalCosto, 2010)
   })
 
+  it('varilla consolidada: Cant Total = L×Peso×C (Ø 1/2 → 0,994)', () => {
+    const { cant, costo } = sicoeRegistroCostoEfectivo({
+      es_varilla: true,
+      longitud: 2.05,
+      diametro_varilla: '1/2',
+      peso_kg_m: 0.99,
+      cantidad: 4,
+      cantidad_total: 8.2,
+      unidad: 'kg',
+      vlr_unitario_listado: 9765,
+    })
+    assert.equal(cant, 8.15)
+    assert.equal(costo, 79585)
+
+    const arbol = sicoeConstruirArbolEjecucion([
+      {
+        id: 606,
+        tramo: 'T',
+        capitulo: '3',
+        item_numero: '3.8',
+        es_varilla: true,
+        longitud: 2.05,
+        diametro_varilla: '1/2',
+        peso_kg_m: 0.99,
+        cantidad: 4,
+        cantidad_total: 8.2,
+        unidad: 'kg',
+        vlr_unitario_listado: 9765,
+      },
+    ])
+    const reg = arbol.tramos[0].capitulos[0].items[0].registros[0]
+    assert.equal(reg._cant_efectiva, 8.15)
+    assert.equal(reg._costo_efectivo, 79585)
+  })
+
   it('descuento área 7,5×0,47×−1 → −3,53 y CD −671741 (no Math.round −3,52)', () => {
     // cantidad_total guardada mal (−3,52); dims correctas → pantalla = memorias
     const { cant, costo } = sicoeRegistroCostoEfectivo({

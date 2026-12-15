@@ -156,9 +156,9 @@ export function sicoeHeadersMedicion(regs) {
   const soloVarilla = list.length > 0 && list.every((r) => sicoeEsVarillaRegistro(r))
   if (soloVarilla) {
     return {
-      long: 'Long',
-      col2: 'Ancho',
-      col3: 'Espesor',
+      long: 'Longitud',
+      col2: 'Diámetro',
+      col3: 'Peso',
       cant: 'Cantidad',
       cantTot: 'Cant. Total',
       modo: 'varilla',
@@ -166,8 +166,8 @@ export function sicoeHeadersMedicion(regs) {
   }
   return {
     long: 'Long',
-    col2: 'Ancho',
-    col3: 'Espesor',
+    col2: 'Ancho / Ø',
+    col3: 'Espesor / Peso',
     cant: 'Cantidad',
     cantTot: 'Cant. Total',
     modo: 'mixto',
@@ -179,9 +179,11 @@ export function sicoeMedicionCeldasDisplay(reg) {
   if (sicoeEsVarillaRegistro(reg)) {
     const peso = sicoePesoFactorVarilla(reg)
     return {
-      col2: peso != null && Number.isFinite(peso) ? sicoeFmtPesoKgM(peso) : '—',
-      col3: '—',
+      col2: sicoeFmtDiametroDisplay(reg?.diametro_varilla),
+      col3: peso != null && Number.isFinite(Number(peso)) ? sicoeFmtPesoKgM(peso) : '—',
       esVarilla: true,
+      diametro: sicoeFmtDiametroDisplay(reg?.diametro_varilla),
+      peso: peso != null && Number.isFinite(Number(peso)) ? sicoeFmtPesoKgM(peso) : '—',
     }
   }
   return {
