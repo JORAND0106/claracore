@@ -73,4 +73,24 @@ describe('regla única plataforma — casos fijos', () => {
     assert.equal(formatearCantidadTotal('4.935', { locale: false, siempre2Decimales: true }), '4.94')
     assert.equal(formatearCantidadTotal(84, { locale: false }), '84')
   })
+
+  it('ticket pantallas: 5 aleja del cero en positivos y negativos', () => {
+    // Math.round del navegador acerca −3,525 al cero (−3,52); comercial → −3,53
+    assert.notEqual(Math.round(-3.525 * 100) / 100, -3.53)
+    assert.equal(excelRound(-3.525, 2), -3.53)
+    assert.equal(redondearCantidad(-3.525), -3.53)
+    assert.equal(excelRound(3.525, 2), 3.53)
+    assert.equal(redondearCantidad(3.525), 3.53)
+    assert.equal(excelRound(1.425, 2), 1.43)
+    assert.equal(redondearCantidad(1.425), 1.43)
+    assert.equal(excelRound(-1.424, 2), -1.42)
+    assert.equal(redondearCantidad(-1.424), -1.42)
+    assert.equal(calcularCantidadConRedondeo(2, 3, 4, 1), 24)
+    assert.equal(redondearCantidad(1.4911, 'HA'), 1.491)
+    assert.equal(redondearCantidad(0.00375), 0.004)
+    // Descuento área captura: 7,5 × 0,47 × −1 → −3,53; CD −$671.741
+    assert.equal(calcularCantidadConRedondeo(7.5, 0.47, null, -1), -3.53)
+    assert.equal(redondearCostoDirecto(-3.53, 190295), -671741)
+    assert.notEqual(redondearCostoDirecto(-3.52, 190295), -671741)
+  })
 })

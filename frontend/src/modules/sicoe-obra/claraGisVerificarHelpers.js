@@ -3,7 +3,7 @@
  */
 import { haversineM } from './sicoeEjeFranjas.js'
 import { fmtCantidadConDimensiones } from './sicoeCantidadDimensiones.js'
-import { formatearCantidadTotal } from './sicoeCantidadRedondeo.js'
+import { excelRound, formatearCantidadTotal } from './sicoeCantidadRedondeo.js'
 
 const EARTH_R = 6371008.8
 
@@ -189,10 +189,11 @@ export function fmtCantidadVerificar(reg) {
 export function fmtCostoDirectoVerificar(valor) {
   const n = Number(valor)
   if (!Number.isFinite(n)) return '—'
+  const r = excelRound(n, 0)
   try {
-    return `$ ${Math.round(n).toLocaleString('es-CO')}`
+    return `$ ${r.toLocaleString('es-CO')}`
   } catch {
-    return `$ ${Math.round(n)}`
+    return `$ ${r}`
   }
 }
 

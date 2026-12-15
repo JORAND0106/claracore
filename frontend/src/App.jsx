@@ -4378,7 +4378,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
             patchOptimista.unidad = itemSel.unidad
             patchOptimista.vlr_unitario = vlr
             if (vlr != null && cantTotal != null) {
-              patchOptimista.costo_directo = asigData?.costo_directo ?? Math.round(cantTotal * Number(vlr))
+              patchOptimista.costo_directo = asigData?.costo_directo ?? (redondearCostoDirecto(cantTotal, vlr) ?? 0)
             }
             if (asigData?.acta_rpo_id != null) patchOptimista.acta_rpo_id = asigData.acta_rpo_id
             if (asigData?.semana_id != null) patchOptimista.semana_id = asigData.semana_id
@@ -4411,7 +4411,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
               ...medPatch,
               ...(competenciaDim ? { competencia: competenciaDim } : {}),
               ...(editableCamposFinancieros && (itemSel?.item_numero || registro.item_numero) && vlrUnitario != null && !Number.isNaN(Number(vlrUnitario))
-                ? { costo_directo: Math.round(cantTotal * Number(vlrUnitario)) }
+                ? { costo_directo: redondearCostoDirecto(cantTotal, vlrUnitario) ?? 0 }
                 : {}),
               observacion:     obsGuardar || null,
               ...locApi,
@@ -4449,7 +4449,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
             vlrUnitario != null &&
             !Number.isNaN(Number(vlrUnitario))
           ) {
-            patchOptimista.costo_directo = Math.round(cantTotal * Number(vlrUnitario))
+            patchOptimista.costo_directo = redondearCostoDirecto(cantTotal, vlrUnitario) ?? 0
           }
           if (
             resetAlertaCantidadSoloCrear

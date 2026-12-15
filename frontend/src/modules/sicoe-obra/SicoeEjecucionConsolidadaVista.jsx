@@ -11,7 +11,7 @@ import {
   estadoNivelRegistro,
 } from './sicoeReporteItemsTablaHelpers.js'
 import { sicoeMedicionCeldasDisplay } from './sicoeVarilla.js'
-import { formatearCantidadTotal, formatearDimension } from './sicoeCantidadRedondeo.js'
+import { excelRound, formatearCantidadTotal, formatearDimension } from './sicoeCantidadRedondeo.js'
 import {
   SICOE_EJEC_MODOS_AGRUPACION,
   SICOE_EJEC_MODO_CAP_ITEM,
@@ -44,7 +44,7 @@ function fmtPesos(v) {
   if (v == null || v === '') return '—'
   const n = Number(v)
   if (!Number.isFinite(n)) return '—'
-  return `$ ${Math.round(n).toLocaleString('es-CO')}`
+  return `$ ${excelRound(n, 0).toLocaleString('es-CO')}`
 }
 
 function fmtVu(v) {

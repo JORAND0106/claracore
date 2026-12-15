@@ -3,6 +3,7 @@
  * Gráfico de barras permanente para la zona pisada / hueco en la ventana comparativa.
  */
 import { useMemo } from 'react'
+import { excelRound } from './sicoeCantidadRedondeo.js'
 import { fmtAbscisaK, parseAbsNum } from './sicoeAuditoriaTraslapos'
 
 function txt(v) {
@@ -12,9 +13,10 @@ function txt(v) {
 function fmtMedidaM(v) {
   const n = Number(v)
   if (!Number.isFinite(n)) return null
-  const s = Math.abs(n - Math.round(n)) < 1e-9
-    ? String(Math.round(n))
-    : n.toLocaleString('es-CO', { maximumFractionDigits: 2, minimumFractionDigits: 0 })
+  const r = excelRound(n, 2)
+  const s = Number.isInteger(r)
+    ? String(r)
+    : r.toLocaleString('es-CO', { maximumFractionDigits: 2, minimumFractionDigits: 0 })
   return `${s} m`
 }
 

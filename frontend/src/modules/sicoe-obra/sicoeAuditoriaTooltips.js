@@ -1,6 +1,7 @@
 /**
  * Tooltips explicativos por hallazgo (datos reales del registro).
  */
+import { excelRound } from './sicoeCantidadRedondeo.js'
 import { fmtAbscisaK, parseAbsNum } from './sicoeAuditoriaTraslapos.js'
 
 function txt(v) {
@@ -11,7 +12,8 @@ function fmtMedida(v, unidad = 'm') {
   if (v == null || v === '') return null
   const n = Number(v)
   if (!Number.isFinite(n)) return `${v} ${unidad}`
-  const s = Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100)
+  const r = excelRound(n, 2)
+  const s = Number.isInteger(r) ? String(r) : String(r)
   return `${s} ${unidad}`
 }
 

@@ -2,6 +2,7 @@
  * Motor único de auditoría de traslapos / vacíos / no-auditable (SicoeObra).
  * Misma semántica que backend/sicoe_auditoria_traslapos.py.
  */
+import { excelRound, redondearCantidad, redondearCostoDirecto } from './sicoeCantidadRedondeo.js'
 
 export const SICOE_AUDITORIA_TOLERANCIA_DEFAULT_M = 0.5
 export const SICOE_AUDITORIA_TOLERANCIA_MIN_M = 0.1
@@ -191,8 +192,8 @@ export function costoDirectoParcial(cantidadTotal, vlrUnitario, fraccion) {
   const vu = Number(vlrUnitario) || 0
   if (!q || !vu) return 0
   const frac = Math.max(0, Math.min(1, Number(fraccion) || 0))
-  const qRed = Math.round(q * 100) / 100
-  return Math.round(qRed * frac * vu)
+  const qRed = redondearCantidad(q)
+  return redondearCostoDirecto(qRed * frac, vu) ?? 0
 }
 
 export function fmtAbscisaK(v) {
@@ -200,7 +201,7 @@ export function fmtAbscisaK(v) {
   if (n == null) return '—'
   const km = Math.trunc(n / 1000)
   const m = Math.abs(n - km * 1000)
-  const mR = Math.round(m * 100) / 100
+  const mR = excelRound(m, 2)
   const mStr = Number.isInteger(mR)
     ? String(mR)
     : mR.toFixed(2).replace(/\.?0+$/, '').replace('.', ',')
@@ -208,14 +209,14 @@ export function fmtAbscisaK(v) {
 }
 
 export function fmtMedidaM(v) {
-  const r = Math.round(Number(v) * 100) / 100
+  const r = excelRound(Number(v), 2)
   if (!Number.isFinite(r)) return '0'
   if (Number.isInteger(r)) return String(r)
   return r.toFixed(2).replace(/\.?0+$/, '').replace('.', ',')
 }
 
 export function fmtValorCop(v) {
-  const n = Math.round(Number(v) || 0)
+  const n = excelRound(Number(v) || 0, 0)
   return `$${n.toLocaleString('es-CO')}`
 }
 

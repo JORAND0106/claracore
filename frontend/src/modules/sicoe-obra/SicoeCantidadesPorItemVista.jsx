@@ -19,7 +19,7 @@ import {
 } from './sicoeCantidadesGrillaHelpers'
 import { pastelDeEstadoValidacion, estadoNivelRegistro } from './sicoeReporteItemsTablaHelpers'
 import { sicoeMedicionCeldasDisplay } from './sicoeVarilla.js'
-import { formatearCantidadTotal } from './sicoeCantidadRedondeo.js'
+import { excelRound, formatearCantidadTotal } from './sicoeCantidadRedondeo.js'
 
 function fmtNum(v, dig = 2) {
   if (v == null || v === '') return '—'
@@ -32,7 +32,7 @@ function fmtPesos(v) {
   if (v == null || v === '') return '—'
   const n = Number(v)
   if (!Number.isFinite(n)) return '—'
-  return `$ ${Math.round(n).toLocaleString('es-CO')}`
+  return `$ ${excelRound(n, 0).toLocaleString('es-CO')}`
 }
 
 const cellEllipsis = {

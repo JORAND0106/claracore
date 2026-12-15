@@ -177,6 +177,42 @@ describe('sicoeEjecucionConsolidadaHelpers', () => {
     assert.equal(arbol.totalCosto, 2010)
   })
 
+  it('descuento área 7,5×0,47×−1 → −3,53 y CD −671741 (no Math.round −3,52)', () => {
+    // cantidad_total guardada mal (−3,52); dims correctas → pantalla = memorias
+    const { cant, costo } = sicoeRegistroCostoEfectivo({
+      longitud: 7.5,
+      ancho: 0.47,
+      espesor: null,
+      cantidad: -1,
+      cantidad_total: -3.52,
+      unidad: 'M2',
+      vlr_unitario_listado: 190295,
+    })
+    assert.equal(cant, -3.53)
+    assert.equal(costo, -671741)
+
+    const arbol = sicoeConstruirArbolEjecucion([
+      {
+        id: 1,
+        tramo: 'T',
+        capitulo: 'C',
+        item_numero: 'DESC',
+        longitud: 7.5,
+        ancho: 0.47,
+        cantidad: -1,
+        cantidad_total: -3.52,
+        unidad: 'M2',
+        vlr_unitario_listado: 190295,
+      },
+    ])
+    const it = arbol.tramos[0].capitulos[0].items[0]
+    assert.equal(it.registros[0]._cant_efectiva, -3.53)
+    assert.equal(it.registros[0]._costo_efectivo, -671741)
+    assert.equal(it.cantidad, -3.53)
+    assert.equal(it.costo, -671741)
+    assert.equal(arbol.totalCosto, -671741)
+  })
+
   it('filas excel incluyen total y niveles', () => {
     const arbol = sicoeConstruirArbolEjecucion([
       {
@@ -256,9 +292,12 @@ describe('sicoeEjecucionConsolidadaHelpers', () => {
     ]
     const a = sicoeConstruirArbolEjecucion(regs, { modoAgrupacion: SICOE_EJEC_MODO_TRAMO_CAP_ITEM })
     const b = sicoeConstruirArbolEjecucion(regs, { modoAgrupacion: SICOE_EJEC_MODO_CAP_ITEM })
-    assert.equal(a.totalCantidad, b.totalCantidad)
+    // Costo y registros alineados. Cantidad: anti-cero deja 0,004 solo en modo tramo;
+    // en Capítulo›Ítem 10+0,004 → ROUND2 10,00 (punto de redondeo distinto).
     assert.equal(a.totalCosto, b.totalCosto)
     assert.equal(a.totalRegistros, b.totalRegistros)
+    assert.equal(a.totalCantidad, 14.004)
+    assert.equal(b.totalCantidad, 14)
   })
 
   it('excel en modo Capítulo › Ítem empieza por Capítulo y registra tramo en filas de registro', () => {

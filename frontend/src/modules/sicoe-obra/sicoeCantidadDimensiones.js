@@ -3,6 +3,7 @@
  */
 import { formatearCantidadTotal, formatearDimension } from './sicoeCantidadRedondeo.js'
 import {
+  calcularCantidadRegistro,
   sicoeEsVarillaRegistro,
   sicoeFmtPesoKgM,
   sicoePesoFactorVarilla,
@@ -23,14 +24,34 @@ function fmtTotal(v) {
   return formatearCantidadTotal(v, { locale: true, empty: '—' })
 }
 
+function _totalEfectivo(reg) {
+  const hasDims = [reg?.longitud, reg?.ancho, reg?.espesor, reg?.cantidad].some(
+    (x) => x !== '' && x != null,
+  )
+  if (hasDims) {
+    return calcularCantidadRegistro({
+      longitud: reg.longitud,
+      ancho: reg.ancho,
+      espesor: reg.espesor,
+      cantidad: reg.cantidad,
+      unidad: reg.unidad,
+      es_varilla: sicoeEsVarillaRegistro(reg),
+      peso_kg_m: reg.peso_kg_m,
+      diametro_varilla: reg.diametro_varilla,
+    })
+  }
+  return reg?.cantidad_total
+}
+
 /**
  * Texto compacto para celda de cantidad en comparativa.
  * Estándar: A × B × C = total  |  A × B × C × D = total (si hay cantidad)
  * Varilla: L × Ancho(kg/m) × C = total
+ * Total = producto con redondeo comercial (paridad memorias), no Math.round del navegador.
  */
 export function fmtCantidadConDimensiones(reg) {
   if (!reg) return '—'
-  const total = fmtTotal(reg.cantidad_total)
+  const total = fmtTotal(_totalEfectivo(reg))
 
   if (sicoeEsVarillaRegistro(reg)) {
     const parts = []
