@@ -71,8 +71,10 @@ import {
   puedeCrearReporteSicoe,
   puedeVerBotonCrearReporteSicoe,
   etiquetaReportesAsociadosLista,
+  etiquetaActasRpoLista,
   etiquetaAbscisadoLista,
   planillaListaSinReporteVigente,
+  pausaDescargaMasa,
   etiquetaValidacionLista,
   normalizarEvidenciasFotograficas,
   validarEvidenciasFotograficas,
@@ -195,6 +197,8 @@ export default function PlanillaTuberiaForm({
   const [infos, setInfos] = useState([])
   const [busy, setBusy] = useState(false)
   const [lista, setLista] = useState([])
+  /** IDs de planillas marcadas en el listado (descarga en masa). */
+  const [idsSeleccionados, setIdsSeleccionados] = useState(() => new Set())
   /** Filtro de la grilla: '' = todos, ALCANTARILLA | FILTRO. */
   const [filtroTipoLista, setFiltroTipoLista] = useState('')
   const [editorOpen, setEditorOpen] = useState(() => Boolean(modoSoloLectura && detalleInicial))
@@ -242,7 +246,17 @@ export default function PlanillaTuberiaForm({
   const cargarLista = useCallback(async () => {
     if (modoSoloLectura) return
     const data = await api('/planillas-tuberia')
-    setLista(Array.isArray(data) ? data : [])
+    const rows = Array.isArray(data) ? data : []
+    setLista(rows)
+    setIdsSeleccionados((prev) => {
+      if (!prev.size) return prev
+      const vivos = new Set(rows.map((r) => String(r.id)))
+      const next = new Set()
+      for (const id of prev) {
+        if (vivos.has(String(id))) next.add(String(id))
+      }
+      return next.size === prev.size ? prev : next
+    })
   }, [api, modoSoloLectura])
 
   useEffect(() => {
@@ -1004,6 +1018,88 @@ export default function PlanillaTuberiaForm({
     if (!tipo) return lista
     return (lista || []).filter((p) => String(p?.tipo || '').toUpperCase() === tipo)
   }, [lista, filtroTipoLista])
+
+  const idsFiltrados = useMemo(
+    () => (listaFiltrada || []).map((p) => String(p.id)),
+    [listaFiltrada],
+  )
+  const todosFiltradosSeleccionados = idsFiltrados.length > 0
+    && idsFiltrados.every((id) => idsSeleccionados.has(id))
+  const seleccionCount = idsSeleccionados.size
+
+  const toggleSeleccionPlanilla = (id, e) => {
+    e?.stopPropagation?.()
+    const key = String(id)
+    setIdsSeleccionados((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  const toggleSeleccionarTodas = (e) => {
+    e?.stopPropagation?.()
+    setIdsSeleccionados((prev) => {
+      const next = new Set(prev)
+      if (todosFiltradosSeleccionados) {
+        for (const id of idsFiltrados) next.delete(id)
+      } else {
+        for (const id of idsFiltrados) next.add(id)
+      }
+      return next
+    })
+  }
+
+  /**
+   * Descarga en masa: un archivo por planilla (mismos endpoints que individual).
+   * Secuencial + pausa corta para que el navegador no bloquee múltiples `<a download>`.
+   */
+  const exportarSeleccionMasa = async (formato) => {
+    if (!puedeExportar || !seleccionCount) return
+    const porId = new Map((lista || []).map((p) => [String(p.id), p]))
+    const ids = Array.from(idsSeleccionados).filter((id) => porId.has(String(id)))
+    if (!ids.length) {
+      setErr('No hay planillas seleccionadas para exportar.')
+      return
+    }
+    const ext = formato === 'excel' ? 'xlsx' : 'pdf'
+    const downloadFn = formato === 'excel' ? downloadExcel : downloadPdf
+    setBusy(true)
+    setErr('')
+    setMsg('')
+    const ok = []
+    const fallos = []
+    try {
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = String(ids[i])
+        const p = porId.get(id)
+        const label = p?.nombre || p?.tipo || id
+        const links = Array.isArray(p?.reportes_sicoe) ? p.reportes_sicoe : []
+        const filename = nombreArchivoPlanillaTuberia(links, { extension: ext })
+        try {
+          await downloadFn(
+            `/planillas-tuberia/${id}/${formato === 'excel' ? 'excel' : 'pdf'}`,
+            filename,
+            { preferServerFilename: true },
+          )
+          ok.push(label)
+        } catch (e) {
+          fallos.push(`${label}: ${e?.message || String(e)}`)
+        }
+        if (i < ids.length - 1) await pausaDescargaMasa()
+      }
+      if (ok.length && !fallos.length) {
+        setMsg(`Descargados ${ok.length} archivo(s) ${ext.toUpperCase()}.`)
+      } else if (ok.length && fallos.length) {
+        setMsg(`Descargados ${ok.length} de ${ids.length}. No generados: ${fallos.join(' · ')}`)
+      } else {
+        setErr(`No se generó ningún archivo. ${fallos.join(' · ')}`)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const absExtremos = useMemo(
     () => abscisasExtremosPlanilla(calculoVista, filas),
@@ -2393,7 +2489,40 @@ export default function PlanillaTuberiaForm({
             marginBottom: 8,
           }}
         >
-          <div style={{ fontWeight: 700 }}>Planillas del contrato</div>
+          <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <div style={{ fontWeight: 700 }}>Planillas del contrato</div>
+            {puedeExportar && seleccionCount > 0 && (
+              <>
+                <span style={{ color: ui.textMuted, fontSize: 'var(--cc-sm)' }}>
+                  {seleccionCount} seleccionada{seleccionCount === 1 ? '' : 's'}
+                </span>
+                <AccionIcono
+                  title="Descargar Excel de cada planilla seleccionada (archivo separado)"
+                  disabled={busy}
+                  onClick={() => exportarSeleccionMasa('excel')}
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <path d="M8 13h2l4 5h2" />
+                    <path d="M16 13h-2l-4 5H8" />
+                  </svg>
+                </AccionIcono>
+                <AccionIcono
+                  title="Descargar PDF de cada planilla seleccionada (archivo separado)"
+                  disabled={busy}
+                  onClick={() => exportarSeleccionMasa('pdf')}
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <path d="M9 15h6" />
+                    <path d="M9 11h6" />
+                  </svg>
+                </AccionIcono>
+              </>
+            )}
+          </div>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--cc-sm)' }}>
             <span style={{ color: ui.textMuted, fontWeight: 500 }}>Tipo</span>
             <select
@@ -2419,9 +2548,20 @@ export default function PlanillaTuberiaForm({
           style={{ ...sheet.sheetWrap, WebkitOverflowScrolling: 'touch', maxWidth: '100%' }}
           className="cc-topo-table-scroll"
         >
-          <table style={{ ...sheet.sheetTable, tableLayout: 'auto', minWidth: 820, width: '100%' }}>
+          <table style={{ ...sheet.sheetTable, tableLayout: 'auto', minWidth: 920, width: '100%' }}>
             <thead>
               <tr>
+                <th style={{ ...thLista, width: 44, textAlign: 'center' }}>
+                  <input
+                    type="checkbox"
+                    checked={todosFiltradosSeleccionados}
+                    disabled={busy || !idsFiltrados.length}
+                    onChange={toggleSeleccionarTodas}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label="Seleccionar todas las planillas visibles"
+                    title="Seleccionar todas"
+                  />
+                </th>
                 <th style={{ ...thLista, width: 48, textAlign: 'center' }}>No.</th>
                 <th style={thLista}>Nombre Planilla</th>
                 <th style={thLista}>Abscisado</th>
@@ -2429,6 +2569,7 @@ export default function PlanillaTuberiaForm({
                 <th style={thLista}>Validación Contratista</th>
                 <th style={thLista}>Validación Interventoría</th>
                 <th style={thLista}>Reporte asociado</th>
+                <th style={thLista}>Acta RPO</th>
                 <th style={{ ...thLista, width: 56, textAlign: 'center' }}>Logs</th>
               </tr>
             </thead>
@@ -2439,6 +2580,8 @@ export default function PlanillaTuberiaForm({
                 const tdFila = sinReporteVigente
                   ? { ...tdLista, background: warnRow.background, color: warnRow.color }
                   : tdLista
+                const idKey = String(p.id)
+                const seleccionada = idsSeleccionados.has(idKey)
                 return (
                 <tr
                   key={p.id}
@@ -2461,6 +2604,21 @@ export default function PlanillaTuberiaForm({
                     ...(sinReporteVigente ? { background: warnRow.background } : null),
                   }}
                 >
+                  <td
+                    style={{ ...tdFila, textAlign: 'center' }}
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={seleccionada}
+                      disabled={busy}
+                      onChange={(e) => toggleSeleccionPlanilla(p.id, e)}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Seleccionar planilla ${p.nombre || p.tipo || idKey}`}
+                      title="Seleccionar para descarga"
+                    />
+                  </td>
                   <td style={{ ...tdFila, textAlign: 'center', fontWeight: 700 }}>{idx + 1}</td>
                   <td style={{ ...tdFila, fontWeight: 600 }}>
                     {p.nombre || p.tipo}
@@ -2479,6 +2637,12 @@ export default function PlanillaTuberiaForm({
                     {etiquetaValidacionLista(p.nivel2_estado, p.nivel2_fecha)}
                   </td>
                   <td style={tdFila}>{etiquetaReportesAsociadosLista(p)}</td>
+                  <td
+                    style={tdFila}
+                    title="Acta RPO de los registros del reporte vigente en SICOE Obra"
+                  >
+                    {etiquetaActasRpoLista(p)}
+                  </td>
                   <td
                     style={{ ...tdFila, textAlign: 'center' }}
                     onClick={(e) => e.stopPropagation()}
@@ -2499,14 +2663,14 @@ export default function PlanillaTuberiaForm({
               })}
               {!lista.length && (
                 <tr>
-                  <td colSpan={8} style={{ ...tdLista, color: ui.textMuted, textAlign: 'center' }}>
+                  <td colSpan={10} style={{ ...tdLista, color: ui.textMuted, textAlign: 'center' }}>
                     Sin planillas aún. Use «Nueva planilla» para crear la primera.
                   </td>
                 </tr>
               )}
               {!!lista.length && !listaFiltrada.length && (
                 <tr>
-                  <td colSpan={8} style={{ ...tdLista, color: ui.textMuted, textAlign: 'center' }}>
+                  <td colSpan={10} style={{ ...tdLista, color: ui.textMuted, textAlign: 'center' }}>
                     No hay planillas de este tipo. Cambie el filtro a «Todos» o elija otro tipo.
                   </td>
                 </tr>

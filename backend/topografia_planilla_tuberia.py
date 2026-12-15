@@ -2447,12 +2447,12 @@ def nombre_archivo_planilla_tuberia(
     extension: str,
     plantilla: bool = False,
 ) -> str:
-    """planilla_tuberia[_plantilla][_12_15].ext — el número vigente cierra el nombre."""
+    """planilla_tuberia[_plantilla][_reporte_12_15].ext — el Nº de reporte va explícito."""
     ext = str(extension or "pdf").strip().lstrip(".") or "pdf"
     base = "planilla_tuberia"
     if plantilla:
         base += "_plantilla"
     nums = numeros_reporte_para_archivo(links)
     if nums:
-        base += "_" + "_".join(nums)
+        base += "_reporte_" + "_".join(nums)
     return f"{base}.{ext}"

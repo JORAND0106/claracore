@@ -1168,6 +1168,10 @@ def listar(contrato_id: int, current_user=Depends(get_current_user)):
         except Exception:
             logger.exception("No se pudieron agregar abscisas de cartera al listado")
 
+    actas_por_rep = _actas_rpo_por_reporte_ids(
+        contrato_id, [int(r["id"]) for r in vigentes if r.get("id") is not None],
+    )
+
     for item, src in zip(out, rows):
         links = reportes_sicoe_para_listado(src, vigentes)
         item["reportes_sicoe"] = links
@@ -1185,6 +1189,21 @@ def listar(contrato_id: int, current_user=Depends(get_current_user)):
                 abs0, abs1 = abs_por_planilla[pid]
         item["abs_inicio"] = abs0
         item["abs_final"] = abs1
+        # Actas RPO de los registros de los reportes vigentes (todas, sin inventar).
+        actas_planilla: list[dict] = []
+        seen_acta: set[str] = set()
+        for lk in links:
+            try:
+                rid = int(lk.get("reporte_id"))
+            except (TypeError, ValueError):
+                continue
+            for a in actas_por_rep.get(rid) or []:
+                key = str(a.get("numero_rpo"))
+                if key in seen_acta:
+                    continue
+                seen_acta.add(key)
+                actas_planilla.append(a)
+        item["actas_rpo"] = actas_planilla
     return out
 
 
@@ -1338,6 +1357,78 @@ def _so_reportes_existentes(contrato_id: int, ids: list[int]) -> list[dict]:
     except Exception as exc:
         logger.exception("consultar reportes vigentes de planillas de tubería")
         raise HTTPException(500, "No se pudo consultar los reportes vigentes") from exc
+
+
+def _actas_rpo_por_reporte_ids(
+    contrato_id: int, reporte_ids: list[int],
+) -> dict[int, list[dict]]:
+    """Acta(s) RPO de los registros de cada reporte vigente.
+
+    Fuente: ``so_registros.acta_rpo_id`` (no inventa desde la planilla).
+    Si un reporte tiene registros en varias actas, se listan todas.
+    """
+    out: dict[int, list[dict]] = {}
+    ids = [int(x) for x in (reporte_ids or []) if x is not None]
+    if not ids:
+        return out
+    try:
+        regs = (
+            supabase.table("so_registros")
+            .select("reporte_id, acta_rpo_id")
+            .eq("contrato_id", int(contrato_id))
+            .in_("reporte_id", ids)
+            .not_.is_("acta_rpo_id", "null")
+            .execute()
+            .data
+        ) or []
+    except Exception:
+        logger.exception("listado planillas: leer acta_rpo_id de so_registros")
+        return out
+
+    acta_ids: set[int] = set()
+    por_rep: dict[int, set[int]] = {}
+    for r in regs:
+        try:
+            rid = int(r.get("reporte_id"))
+            aid = int(r.get("acta_rpo_id"))
+        except (TypeError, ValueError):
+            continue
+        por_rep.setdefault(rid, set()).add(aid)
+        acta_ids.add(aid)
+
+    numeros: dict[int, Any] = {}
+    if acta_ids:
+        try:
+            actas = (
+                supabase.table("actas")
+                .select("id, numero_rpo")
+                .in_("id", list(acta_ids))
+                .execute()
+                .data
+            ) or []
+            for a in actas:
+                try:
+                    numeros[int(a["id"])] = a.get("numero_rpo")
+                except (TypeError, ValueError, KeyError):
+                    continue
+        except Exception:
+            logger.exception("listado planillas: resolver numero_rpo de actas")
+
+    for rid, aids in por_rep.items():
+        entries: list[dict] = []
+        seen_num: set[str] = set()
+        for aid in sorted(aids):
+            num = numeros.get(aid)
+            if num is None or num == "":
+                continue
+            key = str(num)
+            if key in seen_num:
+                continue
+            seen_num.add(key)
+            entries.append({"acta_rpo_id": aid, "numero_rpo": num})
+        if entries:
+            out[rid] = entries
+    return out
 
 
 def _puede_editar_reporte_cantidades(user, contrato_id: int) -> bool:

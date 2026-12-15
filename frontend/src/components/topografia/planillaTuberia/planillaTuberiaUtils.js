@@ -769,7 +769,7 @@ export function numerosReporteParaArchivo(links) {
 }
 
 /**
- * Nombre de descarga. El número del reporte vigente queda al final, antes de la extensión.
+ * Nombre de descarga. Incluye "reporte" + Nº vigente antes de la extensión.
  * Sin reporte: planilla_tuberia.pdf / .xlsx (sin el código interno).
  */
 export function nombreArchivoPlanillaTuberia(links, { extension = 'pdf', plantilla = false } = {}) {
@@ -777,8 +777,17 @@ export function nombreArchivoPlanillaTuberia(links, { extension = 'pdf', plantil
   let base = 'planilla_tuberia'
   if (plantilla) base += '_plantilla'
   const nums = numerosReporteParaArchivo(links)
-  if (nums.length) base += `_${nums.join('_')}`
+  if (nums.length) base += `_reporte_${nums.join('_')}`
   return `${base}.${ext}`
+}
+
+/** Pausa entre descargas en masa para no disparar el bloqueo de múltiples archivos del navegador. */
+export const PAUSA_DESCARGA_MASA_MS = 400
+
+export function pausaDescargaMasa(ms = PAUSA_DESCARGA_MASA_MS) {
+  const n = Number(ms)
+  const wait = Number.isFinite(n) && n > 0 ? n : PAUSA_DESCARGA_MASA_MS
+  return new Promise((resolve) => setTimeout(resolve, wait))
 }
 
 /** Avisa al ícono de Topografía que el conjunto de planillas sin reporte pudo cambiar. */
@@ -836,6 +845,25 @@ export function etiquetaReportesAsociadosLista(planillaOLinks) {
   const seen = new Set()
   for (const lk of links || []) {
     const n = lk?.numero_reporte
+    if (n == null || n === '') continue
+    const key = String(n)
+    if (seen.has(key)) continue
+    seen.add(key)
+    nums.push(`#${n}`)
+  }
+  return nums.length ? nums.join(', ') : '—'
+}
+
+/**
+ * Acta(s) RPO del listado: vienen de los registros de los reportes vigentes.
+ * Varias actas → todas; ninguna → guion.
+ */
+export function etiquetaActasRpoLista(planilla) {
+  const actas = Array.isArray(planilla?.actas_rpo) ? planilla.actas_rpo : []
+  const nums = []
+  const seen = new Set()
+  for (const a of actas) {
+    const n = a?.numero_rpo
     if (n == null || n === '') continue
     const key = String(n)
     if (seen.has(key)) continue
