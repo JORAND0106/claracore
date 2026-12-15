@@ -10,6 +10,7 @@ import BitacoraAdjuntos, { BitacoraClipAdjuntos } from './BitacoraAdjuntos'
 import BitacoraClimaField from './BitacoraClimaField'
 import ActividadesEventoGrid from './ActividadesEventoGrid'
 import BitacoraMaterialUbicacionModal from './BitacoraMaterialUbicacionModal'
+import BitacoraPreoperacionalModal from './BitacoraPreoperacionalModal'
 import EquipoCatalogSelect from './EquipoCatalogSelect'
 import MaterialTipoCatalogSelect from './MaterialTipoCatalogSelect'
 import NombreRrhhAutocomplete from './NombreRrhhAutocomplete'
@@ -17,6 +18,12 @@ import PersonalAsistenciaPanel from './PersonalAsistenciaPanel'
 import PersonalNovedadesPanel from './PersonalNovedadesPanel'
 import BitacoraReportePersonalModal from './BitacoraReportePersonalModal'
 import BitacoraReporteDiarioPngCapture from './BitacoraReporteDiarioPngCapture'
+import {
+  alertaPreoperacionalFila,
+  conteoSinPreoperacional,
+  emptyPreoperacional,
+  preoperacionalFromUso,
+} from './bitacoraPreoperacional'
 import {
   MSG_DUPLICADO_NOVEDAD,
   MSG_OTRO_OBLIGATORIO,
@@ -103,6 +110,7 @@ function emptyUso({ horario = null, fechaISO = null } = {}) {
     hora_intermedia: '',
     horas_intermedias: [],
     preoperacionales: [],
+    preoperacional: emptyPreoperacional(),
   }
 }
 
@@ -229,6 +237,7 @@ function usoFromApi(u) {
     hora_intermedia: primera,
     horas_intermedias: horas,
     preoperacionales: Array.isArray(u.preoperacionales) ? u.preoperacionales : [],
+    preoperacional: preoperacionalFromUso(u),
   }
 }
 
@@ -285,6 +294,7 @@ export default function BitacoraEntradaEditor({
   const [asistencia, setAsistencia] = useState(() => asistenciaFromEntrada(entrada))
   const [novedadesPersonal, setNovedadesPersonal] = useState(() => novedadesFromEntrada(entrada))
   const [novedadAddOpen, setNovedadAddOpen] = useState(false)
+  const [preopModalIdx, setPreopModalIdx] = useState(null)
   const [personalManual, setPersonalManual] = useState(() => (
     recoverPersonalManual(entrada?.personal, entrada?.asistencia_colaboradores)
   ))
@@ -674,6 +684,7 @@ export default function BitacoraEntradaEditor({
         hora_fin: limpiaHora(u.hora_fin),
         horas_intermedias: horas,
         preoperacionales: u.preoperacionales || [],
+        preoperacional: preoperacionalFromUso(u),
         orden: i,
       }
     })
@@ -1389,6 +1400,25 @@ export default function BitacoraEntradaEditor({
                     </button>
                   )}
                 </div>
+                {conteoSinPreoperacional(usos) > 0 && (
+                  <div
+                    data-testid="bitacora-preop-aviso-faltantes"
+                    style={{
+                      margin: '0 0 8px',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(234,88,12,0.35)',
+                      background: 'rgba(234,88,12,0.08)',
+                      color: '#9a3412',
+                      fontSize: 'var(--cc-caption)',
+                      fontWeight: 700,
+                      lineHeight: 1.35,
+                    }}
+                  >
+                    {conteoSinPreoperacional(usos)} equipo(s) sin preoperacional del día
+                    (no impide guardar la Bitácora).
+                  </div>
+                )}
                 <div
                   ref={maqNavRef}
                   style={ui.sheetWrapFlush}
@@ -1561,15 +1591,89 @@ export default function BitacoraEntradaEditor({
                             />
                           </td>
                           <td style={{ ...ui.td, textAlign: 'center' }} data-label="Preop.">
-                            <BitacoraClipAdjuntos
-                              t={t}
-                              files={u.preoperacionales || []}
-                              disabled={!editable}
-                              title="Escáner preoperacionales"
-                              onChange={(files) => setUsos((rows) => rows.map((r, i) => (
-                                i === idx ? { ...r, preoperacionales: files } : r
-                              )))}
-                            />
+                            {(() => {
+                              const al = alertaPreoperacionalFila(u)
+                              const bg = al.estado === 'apto'
+                                ? '#15803d'
+                                : al.estado === 'rechazado'
+                                  ? '#b91c1c'
+                                  : al.estado === 'parcial'
+                                    ? '#ca8a04'
+                                    : '#ea580c'
+                              const puedePdf = al.estado === 'apto' || al.estado === 'rechazado'
+                              return (
+                                <div style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  gap: 4,
+                                  flexWrap: 'wrap',
+                                }}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreopModalIdx(idx)}
+                                    title={al.tooltip}
+                                    data-cc-tooltip={al.tooltip}
+                                    data-cc-tooltip-variant="short"
+                                    data-testid={`bitacora-preop-btn-${idx}`}
+                                    aria-label={al.tooltip}
+                                    style={{
+                                      minWidth: 72,
+                                      padding: '6px 8px',
+                                      borderRadius: 8,
+                                      border: `1px solid ${bg}`,
+                                      background: bg,
+                                      color: '#fff',
+                                      fontWeight: 800,
+                                      fontSize: 'var(--cc-caption)',
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    {al.label}
+                                  </button>
+                                  {puedePdf && (
+                                    <button
+                                      type="button"
+                                      disabled={pdfBusy || !api?.exportPreoperacionalPdfBlob}
+                                      onClick={async () => {
+                                        if (!api?.exportPreoperacionalPdfBlob || !fecha) return
+                                        setPdfBusy(true)
+                                        try {
+                                          const { blob, filename } = await api.exportPreoperacionalPdfBlob({
+                                            fecha,
+                                            uso: u,
+                                            preoperacional: preoperacionalFromUso(u),
+                                          })
+                                          const url = URL.createObjectURL(blob)
+                                          const a = document.createElement('a')
+                                          a.href = url
+                                          a.download = filename || 'preoperacional.pdf'
+                                          document.body.appendChild(a)
+                                          a.click()
+                                          a.remove()
+                                          setTimeout(() => URL.revokeObjectURL(url), 1500)
+                                        } catch (e) {
+                                          window.alert(e?.message || 'No se pudo descargar el PDF del preoperacional')
+                                        } finally {
+                                          setPdfBusy(false)
+                                        }
+                                      }}
+                                      title="Descargar PDF del preoperacional"
+                                      aria-label="Descargar PDF del preoperacional"
+                                      data-testid={`bitacora-preop-pdf-${idx}`}
+                                      style={{
+                                        ...ui.clipBtn,
+                                        padding: '6px 7px',
+                                        color: t?.primary || '#0077B6',
+                                      }}
+                                    >
+                                      <Download size={14} />
+                                    </button>
+                                  )}
+                                </div>
+                              )
+                            })()}
                           </td>
                           {editable && (
                             <td style={{ ...ui.td, textAlign: 'center' }} data-label="">
@@ -2289,6 +2393,25 @@ export default function BitacoraEntradaEditor({
         rrhhCatalogo={rrhhCatalogo}
         contratoMeta={contratoMeta}
         theme={t}
+      />
+
+      <BitacoraPreoperacionalModal
+        open={preopModalIdx != null && usos[preopModalIdx] != null}
+        onClose={() => setPreopModalIdx(null)}
+        t={t}
+        api={api}
+        uso={preopModalIdx != null ? usos[preopModalIdx] : null}
+        usoIndex={preopModalIdx ?? -1}
+        fecha={fecha}
+        disabled={!editable}
+        onSave={({ preoperacional, preoperacionales, usoIndex }) => {
+          if (usoIndex == null || usoIndex < 0) return
+          setUsos((rows) => rows.map((r, i) => (
+            i === usoIndex
+              ? { ...r, preoperacional, preoperacionales }
+              : r
+          )))
+        }}
       />
 
       {confirmDeleteOpen && createPortal(

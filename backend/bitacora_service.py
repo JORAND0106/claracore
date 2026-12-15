@@ -1326,6 +1326,65 @@ def _persist_adjuntos_sin_data_uri(refs: List[dict]) -> List[dict]:
     return store
 
 
+def _persist_preoperacional_fotos(
+    preop: Any,
+    *,
+    contrato_id: int,
+    entrada_id: int,
+) -> dict:
+    """Sube data_uri de fotos del preoperacional a blob y deja jsonb liviano."""
+    if not isinstance(preop, dict):
+        return {}
+    out = dict(preop)
+    respuestas = out.get("respuestas") if isinstance(out.get("respuestas"), dict) else {}
+    next_resp: Dict[str, Any] = {}
+    prefix = f"seguimiento-bitacora/{int(contrato_id)}/preoperacional"
+    for iid, row in respuestas.items():
+        if not isinstance(row, dict):
+            continue
+        rr = dict(row)
+        fotos_in = rr.get("fotos") if isinstance(rr.get("fotos"), list) else []
+        fotos_out: List[dict] = []
+        for im in fotos_in:
+            if not isinstance(im, dict):
+                continue
+            foto = {
+                "nombre": im.get("nombre") or "foto.jpg",
+                "mime_type": im.get("mime_type") or "image/jpeg",
+                "blob_path": im.get("blob_path") or None,
+                "item_id": im.get("item_id") or iid,
+                "created_at": im.get("created_at"),
+            }
+            data_uri = im.get("data_uri") or im.get("data_base64")
+            if not foto.get("blob_path") and data_uri:
+                try:
+                    uploaded = _upload_data_uri_imagen(
+                        int(entrada_id),
+                        str(foto["nombre"]),
+                        str(data_uri),
+                        str(foto["mime_type"]),
+                        prefix=prefix,
+                    )
+                    if uploaded.get("blob_path"):
+                        foto["blob_path"] = uploaded["blob_path"]
+                        foto["mime_type"] = uploaded.get("mime_type") or foto["mime_type"]
+                        if uploaded.get("nombre"):
+                            foto["nombre"] = uploaded["nombre"]
+                    else:
+                        # Fallback: conservar data_uri si Azure no está disponible.
+                        foto["data_uri"] = data_uri
+                except Exception as exc:
+                    _log.warning("preoperacional foto upload: %s", exc)
+                    foto["data_uri"] = data_uri
+            elif not foto.get("blob_path") and im.get("url"):
+                foto["url"] = im["url"]
+            fotos_out.append({k: v for k, v in foto.items() if v is not None})
+        rr["fotos"] = fotos_out
+        next_resp[str(iid)] = rr
+    out["respuestas"] = next_resp
+    return out
+
+
 def _normalizar_horas_intermedias(raw) -> List[dict]:
     if not isinstance(raw, list):
         return []
@@ -3481,6 +3540,7 @@ def _strip_para_autocompletar(entrada: dict) -> dict:
             "hora_fin": u.get("hora_fin"),
             "horas_intermedias": _normalizar_horas_intermedias(u.get("horas_intermedias")),
             "preoperacionales": [],  # no arrastrar escáneres
+            "preoperacional": {},  # checklist del día: nunca autocompletar
             "orden": u.get("orden"),
             # Tramo NUNCA se autocompleta desde el día anterior.
             "tramo": None,
@@ -3898,6 +3958,20 @@ def _sync_usos(
             "orden": int(item.get("orden") if item.get("orden") is not None else i),
             "created_at": _now_utc().isoformat(),
         }
+        try:
+            from bitacora_preoperacional import normalizar_preoperacional
+            pre_norm = normalizar_preoperacional(
+                item.get("preoperacional"),
+                equipo_nombre=nombre,
+                tipo=str(item.get("tipo") or "equipo"),
+            )
+            payload["preoperacional"] = _persist_preoperacional_fotos(
+                pre_norm,
+                contrato_id=int(contrato_id),
+                entrada_id=int(entrada_id),
+            )
+        except Exception as exc:
+            _log.warning("bitacora preoperacional normalize: %s", exc)
         tramo_fila = _normalize_tramo(item.get("tramo"))
         if tramo_fila:
             payload["tramo"] = tramo_fila

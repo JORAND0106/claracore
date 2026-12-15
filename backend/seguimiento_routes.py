@@ -1865,6 +1865,68 @@ def route_bitacora_export_pdf(
         raise HTTPException(status_code=500, detail="No se pudo generar el PDF de bitácora") from exc
 
 
+@router.get("/{contrato_id}/bitacora/preoperacional/config")
+def route_bitacora_preoperacional_config(
+    contrato_id: int,
+    equipo_nombre: str = Query(""),
+    tipo: str = Query(""),
+    current_user=Depends(get_current_user),
+):
+    """Checklist/umbrales del preoperacional (config editable, no hardcode en FE)."""
+    require_permiso_bitacora(current_user, "ver", contrato_id)
+    _check_contrato(current_user, contrato_id)
+    from bitacora_preoperacional_config import get_config
+    return get_config(
+        contrato_id=contrato_id,
+        equipo_nombre=equipo_nombre,
+        tipo=tipo,
+    )
+
+
+class BitacoraPreoperacionalPdfBody(BaseModel):
+    fecha: str
+    uso: Dict[str, Any]
+    preoperacional: Optional[Dict[str, Any]] = None
+
+
+@router.post("/{contrato_id}/bitacora/preoperacional/pdf")
+def route_bitacora_preoperacional_pdf(
+    contrato_id: int,
+    body: BitacoraPreoperacionalPdfBody,
+    current_user=Depends(get_current_user),
+):
+    """PDF del preoperacional de un equipo/día."""
+    require_permiso_bitacora(current_user, "exportar", contrato_id)
+    _check_contrato(current_user, contrato_id)
+    try:
+        from bitacora_pdf import contrato_meta_bitacora
+        from bitacora_preoperacional_pdf import generar_pdf_preoperacional
+        contrato = contrato_meta_bitacora(supabase, contrato_id) or {"id": contrato_id}
+        if isinstance(contrato, dict):
+            contrato = {**contrato, "id": contrato_id}
+        pdf = generar_pdf_preoperacional(
+            contrato=contrato,
+            fecha=str(body.fecha or "")[:10],
+            uso=body.uso or {},
+            preoperacional=body.preoperacional,
+        )
+        eq = str((body.uso or {}).get("equipo_nombre") or "equipo").strip().replace(" ", "_")[:40]
+        fname = f"preoperacional_{contrato_id}_{str(body.fecha)[:10]}_{eq}.pdf"
+        return Response(
+            content=pdf,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{fname}"',
+                "Cache-Control": "no-store",
+            },
+        )
+    except ValueError as exc:
+        raise _http_value_error(exc) from exc
+    except Exception as exc:
+        logging.getLogger("claracore.bitacora").exception("preoperacional pdf: %s", exc)
+        raise HTTPException(status_code=500, detail="No se pudo generar el PDF del preoperacional") from exc
+
+
 @router.get("/{contrato_id}/bitacora/export/rango")
 def route_bitacora_export_rango(
     contrato_id: int,

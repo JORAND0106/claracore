@@ -422,6 +422,51 @@ export function createSeguimientoApi(contratoId, token) {
         throw mapNetworkError(e)
       }
     },
+    /** Config checklist preoperacional (por equipo/tipo). */
+    preoperacionalConfig: ({ equipoNombre = '', tipo = '' } = {}) => {
+      const q = new URLSearchParams()
+      if (equipoNombre) q.set('equipo_nombre', String(equipoNombre))
+      if (tipo) q.set('tipo', String(tipo))
+      const qs = q.toString()
+      return get(
+        `/seguimiento/${cid}/bitacora/preoperacional/config${qs ? `?${qs}` : ''}`,
+        30000,
+      )
+    },
+
+    /** PDF preoperacional de un equipo/día. */
+    exportPreoperacionalPdfBlob: async ({ fecha, uso, preoperacional } = {}) => {
+      const f = String(fecha || '').slice(0, 10)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(f)) throw new Error('Fecha inválida para exportar')
+      const sig = apiFetchSignal(45000)
+      try {
+        const res = await fetch(
+          `${API_BASE}/seguimiento/${cid}/bitacora/preoperacional/pdf`,
+          {
+            method: 'POST',
+            headers: { ...authHeaders(t, false), 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fecha: f,
+              uso: uso || {},
+              preoperacional: preoperacional || uso?.preoperacional || {},
+            }),
+            ...(sig ? { signal: sig } : {}),
+          },
+        )
+        if (!res.ok) await parseOrThrow(res)
+        const buf = await res.arrayBuffer()
+        if (!buf || buf.byteLength < 20) throw new Error('El PDF generado está vacío')
+        const cd = res.headers.get('Content-Disposition') || ''
+        const m = /filename="?([^";]+)"?/i.exec(cd)
+        return {
+          blob: new Blob([buf], { type: 'application/pdf' }),
+          filename: m?.[1] || `preoperacional_${f}.pdf`,
+        }
+      } catch (e) {
+        throw mapNetworkError(e)
+      }
+    },
+
     /** PDF de un Reporte Diario (fecha + tramo o entrada_id). */
     exportBitacoraPdfBlob: async (fecha, opts = {}) => {
       const f = String(fecha || '').slice(0, 10)
