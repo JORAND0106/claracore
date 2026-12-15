@@ -122,22 +122,53 @@ export default function PersonalNovedadesPanel({
     cursor: disabled ? 'default' : 'pointer',
   }
 
+  const labelBtn = {
+    border: `1px dashed ${border}`,
+    background: t?.bg || '#fff',
+    color: primary,
+    borderRadius: 8,
+    padding: '4px 8px',
+    fontWeight: 700,
+    fontSize: 'var(--cc-caption)',
+    cursor: disabled ? 'default' : 'pointer',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+  }
+
+  const toggleAdd = () => {
+    setDraft(emptyNovedadRow())
+    setOpen(!open)
+  }
+
+  // Ícono compacto (junto a «Agregar colaborador») o botón con texto en la sección.
   const addButton = (!disabled && !hideAddButton) ? (
-    <button
-      type="button"
-      onClick={() => {
-        setDraft(emptyNovedadRow())
-        setOpen(!open)
-      }}
-      style={iconBtn}
-      title="Agregar novedad de personal"
-      data-cc-tooltip="Agregar novedad de personal"
-      data-cc-tooltip-variant="short"
-      aria-label="Agregar novedad de personal"
-      data-testid="bitacora-novedad-add-btn"
-    >
-      <UserMinus size={16} strokeWidth={2.3} aria-hidden />
-    </button>
+    onlyAddButton ? (
+      <button
+        type="button"
+        onClick={toggleAdd}
+        style={iconBtn}
+        title="Agregar novedad de personal"
+        data-cc-tooltip="Agregar novedad de personal"
+        data-cc-tooltip-variant="short"
+        aria-label="Agregar novedad de personal"
+        data-testid="bitacora-novedad-add-btn"
+      >
+        <UserMinus size={16} strokeWidth={2.3} aria-hidden />
+      </button>
+    ) : (
+      <button
+        type="button"
+        onClick={toggleAdd}
+        style={labelBtn}
+        title="Agregar novedad de personal"
+        aria-label="Agregar novedad de personal"
+        data-testid="bitacora-novedad-add-btn"
+      >
+        <UserMinus size={14} strokeWidth={2.3} aria-hidden />
+        + Agregar novedad
+      </button>
+    )
   ) : null
 
   if (onlyAddButton) {
@@ -356,6 +387,9 @@ export default function PersonalNovedadesPanel({
       ) : (
         <div style={{ fontSize: 'var(--cc-caption)', color: muted, lineHeight: 1.35 }}>
           Ausentismos, permisos, vacaciones y otras novedades sin horario.
+          {!disabled && !open
+            ? ' Use «+ Agregar novedad» (o el ícono junto a Agregar colaborador) para registrar.'
+            : null}
         </div>
       )}
 

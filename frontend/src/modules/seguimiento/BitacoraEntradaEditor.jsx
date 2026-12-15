@@ -1368,7 +1368,6 @@ export default function BitacoraEntradaEditor({
                 disabled={!editable}
                 sheetStyles={ui}
                 rrhhCatalogo={rrhhCatalogo}
-                hideAddButton
                 addOpen={novedadAddOpen}
                 onToggleAdd={setNovedadAddOpen}
               />
