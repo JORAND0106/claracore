@@ -222,7 +222,9 @@ def ppto_costo_por_estado(
         elif listado_only:
             est[k]["costo"] = 0.0
         else:
-            est[k]["costo"] = float(round(costo_directo_por_est[k], 0))
+            from plataforma_redondeo import excel_round
+
+            est[k]["costo"] = float(excel_round(costo_directo_por_est[k], 0))
     return est
 
 
@@ -449,9 +451,11 @@ def ppto_cc_total_from_est(
         cant = cantidad_dashboard(float(est["A"]["cant"]) + float(est["NR"]["cant"]))
     if vu > 0:
         return costo_agregado_cant_vu(cant, vu)
+    from plataforma_redondeo import excel_round
+
     if obra_ejecutada:
-        return float(round(sum(float(est[k]["costo"]) for k in est), 0))
-    return float(round(float(est["A"]["costo"]) + float(est["NR"]["costo"]), 0))
+        return float(excel_round(sum(float(est[k]["costo"]) for k in est), 0))
+    return float(excel_round(float(est["A"]["costo"]) + float(est["NR"]["costo"]), 0))
 
 
 def rollup_gerencial_ppto_por_capitulo(

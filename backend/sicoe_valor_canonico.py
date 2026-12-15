@@ -3,9 +3,12 @@ Cálculo único de valor SicoeObra / Informes + control de integridad vs listado
 
 Regla canónica (única fuente):
   1. Registros al nivel de filtro aplicado.
-  2. Por (capítulo, ítem): cant = ROUND(Σ cantidad_total, 2).
-  3. valor = ROUND(cant × VU_listado(mismo cap+ítem), 0).
-  4. Total = Σ valores por ítem (nunca Σ costo_directo almacenado).
+  2. Cantidad por registro = ``cantidad_efectiva_registro`` (misma cadena que
+     memorias XLSX/PDF: producto L×A×E×C / varilla con redondeo comercial;
+     sin dims → cantidad_total guardada).
+  3. Por (capítulo, ítem): cant = ROUND comercial(Σ cant_efectiva, 2|3 HA).
+  4. valor = ROUND comercial(cant × VU_listado(mismo cap+ítem), 0).
+  5. Total = Σ valores por ítem (nunca Σ costo_directo almacenado).
 
 Integridad (no modifica datos; solo detecta):
   - sin_capitulo / sin_item
@@ -86,6 +89,24 @@ def valor_cant_vu(cantidad: Any, vlr_unitario: Any) -> float:
 
     out = redondear_costo_directo(round_cant(cantidad), vlr_unitario)
     return float(out if out is not None else 0.0)
+
+
+def cantidad_efectiva_registro(reg: Optional[dict]) -> float:
+    """
+    Cantidad canónica de un registro — misma cadena que memorias XLSX/PDF.
+
+    Delega en ``cantidad_para_informe_memoria`` (única fuente servidor):
+    con dimensiones recalcula L×A×E×C / varilla con HALF_UP (p. ej. −3,525 → −3,53);
+    sin dimensiones usa ``cantidad_total`` guardada.
+    """
+    if not reg or not isinstance(reg, dict):
+        return 0.0
+    from sicoe_cantidad_redondeo import cantidad_para_informe_memoria
+
+    try:
+        return float(cantidad_para_informe_memoria(reg))
+    except Exception:
+        return _sf(reg.get("cantidad_total"))
 
 
 def norm_item(s: Any) -> str:
@@ -183,7 +204,7 @@ def valor_linea_canonico(
     listado_idx: Optional[Dict[CapItemKey, dict]] = None,
 ) -> float:
     """
-    Valor de un registro según regla única.
+    Valor de un registro según regla única (cant_efectiva × VU listado).
     Si no hay VU en listado para (cap, ítem) → 0 (no usa costo_directo guardado).
     """
     if not reg:
@@ -191,7 +212,7 @@ def valor_linea_canonico(
     vu = vu_listado_para_registro(reg, listado_idx)
     if vu is None or vu <= 0:
         return 0.0
-    return valor_cant_vu(reg.get("cantidad_total"), vu)
+    return valor_cant_vu(cantidad_efectiva_registro(reg), vu)
 
 
 def agregar_cant_por_cap_item(
@@ -199,7 +220,7 @@ def agregar_cant_por_cap_item(
     *,
     include: Optional[Callable[[dict], bool]] = None,
 ) -> Dict[CapItemKey, dict]:
-    """Σ cantidad_total por (cap, ítem); cant redondeada a 2 dp al cerrar."""
+    """Σ cant_efectiva por (cap, ítem); cant redondeada comercial al cerrar."""
     acc: Dict[CapItemKey, dict] = {}
     for reg in regs or []:
         if not isinstance(reg, dict):
@@ -219,7 +240,7 @@ def agregar_cant_por_cap_item(
                 "registro_ids": [],
             }
             acc[k] = slot
-        slot["cant_sum"] += _sf(reg.get("cantidad_total"))
+        slot["cant_sum"] += cantidad_efectiva_registro(reg)
         slot["n_regs"] += 1
         rid = reg.get("id")
         if rid is not None:

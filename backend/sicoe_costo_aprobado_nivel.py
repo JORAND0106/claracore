@@ -10,7 +10,8 @@ Predicado (registro cuenta como aprobado nivel máx.):
   3. Nivel máximo activo del contrato en «Aprobado».
 
 Dinero (regla única, misma que Informes PDF/Excel):
-  Por (capítulo, ítem): cant = ROUND(Σ cantidad_total, 2);
+  Por registro: cant_efectiva = cantidad_para_informe_memoria (dims → comercial).
+  Por (capítulo, ítem): cant = ROUND(Σ cant_efectiva, 2);
   valor = ROUND(cant × VU_listado(mismo cap+ítem), 0);
   total = Σ valores por ítem.
   Nunca SUM(costo_directo) almacenado ni VU de otro capítulo.
@@ -106,15 +107,15 @@ def costo_directo_linea(
             return float(raw)
         except (TypeError, ValueError):
             pass
-    try:
-        cant = float(reg.get("cantidad_total") or 0)
-    except (TypeError, ValueError):
-        cant = 0.0
+    from plataforma_redondeo import excel_round
+    from sicoe_valor_canonico import cantidad_efectiva_registro
+
+    cant = float(cantidad_efectiva_registro(reg) or 0)
     try:
         vlr = float(reg.get("vlr_unitario") or 0)
     except (TypeError, ValueError):
         vlr = 0.0
-    return float(round(cant * vlr, 0))
+    return float(excel_round(cant * vlr, 0))
 
 
 def sum_costo_aprobado_nivel_max(
@@ -139,10 +140,12 @@ def sum_costo_aprobado_nivel_max(
     ]
     if listado_idx is not None:
         return sum_valor_canonico(filtered, listado_idx)
+    from plataforma_redondeo import excel_round
+
     total = 0.0
     for reg in filtered:
         total += costo_directo_linea(reg, None)
-    return float(round(total, 0))
+    return float(excel_round(total, 0))
 
 
 def valor_linea_con_listado(

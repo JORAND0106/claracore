@@ -25761,14 +25761,21 @@ def _sicoe_analisis_verificacion_totales(
                     aid = int(acta_id_filtro)
                 except (TypeError, ValueError):
                     aid = None
+            from plataforma_redondeo import excel_round as _excel_round_ver
+
             sicoe_by = _dashboard_scan_sicoe_by_item(int(contrato_id), acta_id=aid)
-            kpi = round(sum(float(sg.get("ap_c") or 0) for sg in (sicoe_by or {}).values()), 0)
+            kpi = float(
+                _excel_round_ver(
+                    sum(float(sg.get("ap_c") or 0) for sg in (sicoe_by or {}).values()),
+                    0,
+                )
+            )
             ver["dashboard_kpi_cobrado"] = kpi
             ver["dashboard_kpi_fuente"] = "sicoe_costo_aprobado_nivel"
             ver["dashboard_kpi_alcance"] = (
                 f"acta_id:{aid}" if aid is not None else "contrato"
             )
-            ver["delta_vs_dashboard"] = round(suma - kpi, 0)
+            ver["delta_vs_dashboard"] = float(_excel_round_ver(suma - kpi, 0))
             ver["coherente_dashboard"] = ver["delta_vs_dashboard"] == 0
         except Exception:
             pass
@@ -26338,6 +26345,8 @@ def analisis_registros_obra(
         _select_regs_ana = (
             "id, reporte_id, costo_directo, cantidad_total, vlr_unitario, item_numero, "
             "item_descripcion, unidad, acta_rpo_id, "
+            "longitud, ancho, espesor, cantidad, "
+            "es_varilla, diametro_varilla, peso_kg_m, descuento_tuberia_catalogo_id, "
             + SICOE_SELECT_NIVELES_ESTADO
             + ", capitulo, subcontratista_id"
         )
@@ -26452,7 +26461,13 @@ def analisis_registros_obra(
 
     _listado_idx_ana = _listado_precios_vu_by_cap_item(int(contrato_id))
     from listado_precios_meta import resolver_ficha_efectiva_sicoe
-    from sicoe_valor_canonico import valor_cant_vu
+    from plataforma_redondeo import excel_round
+    from sicoe_valor_canonico import (
+        cantidad_efectiva_registro,
+        norm_capitulo as _norm_cap_ana,
+        valor_cant_vu,
+        valores_por_cap_item,
+    )
 
     # Cache por id de registro: antes se resolvía 3× por línea (cd, cap, verif).
     _ficha_eff_cache: dict = {}
@@ -26473,11 +26488,12 @@ def analisis_registros_obra(
 
     def _cd_linea(reg: dict) -> float:
         # V.U. por capítulo efectivo del ítem (no el capítulo del reporte/registro mal ubicado).
+        # Cantidad = misma cadena que memorias (dims → comercial; no cantidad_total stale).
         ficha = _ficha_eff(reg)
         vu = float(ficha.get("vlr_unitario") or 0)
         if vu <= 0:
             return 0.0
-        return valor_cant_vu(reg.get("cantidad_total"), vu)
+        return valor_cant_vu(cantidad_efectiva_registro(reg), vu)
 
     def _cap_eff(reg: dict) -> str:
         return str(_ficha_eff(reg).get("capitulo_efectivo") or reg.get("capitulo") or "Sin capítulo").strip()
@@ -26663,7 +26679,7 @@ def analisis_registros_obra(
                 grupos[it]["descripcion"] = reg["item_descripcion"]
             if not grupos[it]["unidad"] and reg.get("unidad"):
                 grupos[it]["unidad"] = reg["unidad"]
-            grupos[it]["cantidad_total"] += float(reg.get("cantidad_total") or 0)
+            grupos[it]["cantidad_total"] += float(cantidad_efectiva_registro(reg) or 0)
             grupos[it]["costo_directo"]  += cd
             grupos[it]["total_registros"] += 1
             if   ee == "Aprobado":   grupos[it]["aprobados"]  += cd; grupos[it]["aprobados_count"]  += 1
@@ -26703,7 +26719,7 @@ def analisis_registros_obra(
                     "aprobados": 0.0, "pendientes": 0.0, "rechazados": 0.0,
                     "aprobados_count": 0, "pendientes_count": 0, "rechazados_count": 0,
                 }
-            grupos[key]["cantidad_total"] += float(reg.get("cantidad_total") or 0)
+            grupos[key]["cantidad_total"] += float(cantidad_efectiva_registro(reg) or 0)
             grupos[key]["costo_directo"]  += cd
             grupos[key]["total_registros"] += 1
             if   ee == "Aprobado":
@@ -26737,12 +26753,43 @@ def analisis_registros_obra(
         grupos_list = sorted(grupos.values(), key=_rpo_detalle_sort_key)
     else:
         grupos_list = sorted(grupos.values(), key=lambda g: g["costo_directo"], reverse=True)
+
+    # Capítulos (general / acta_semana): costo_directo = Σ valor canónico por ítem
+    # (ROUND0(ROUND(Σcant_efectiva)×VU)), igual que consolidada / memorias — no suma
+    # de redondeos por línea. Así el total del panel cierra con la suma de filas.
+    if modo in ("acta_semana", "general"):
+        _vals_cap = valores_por_cap_item(_regs_verif, _listado_idx_ana)
+        _cap_tot: dict = {}
+        for (_ck, _ik), _slot in _vals_cap.items():
+            _cap_tot[_ck] = _cap_tot.get(_ck, 0.0) + float(_slot.get("valor") or 0)
+        for g in grupos_list:
+            _gk = _norm_cap_ana(g.get("label"))
+            g["costo_directo"] = float(_cap_tot.get(_gk, 0.0))
+
+    if modo == "capitulo_items":
+        from sicoe_valor_canonico import norm_item as _norm_item_ana
+        _vals_it = valores_por_cap_item(_regs_verif, _listado_idx_ana)
+        _by_item = {ik: slot for (_ck, ik), slot in _vals_it.items()}
+        for g in grupos_list:
+            _ik = _norm_item_ana(g.get("label"))
+            _slot = _by_item.get(_ik)
+            if _slot is not None:
+                g["cantidad_total"] = float(_slot.get("cant") or 0)
+                g["costo_directo"] = float(_slot.get("valor") or 0)
+
     for g in grupos_list:
-        g["costo_directo"] = round(g["costo_directo"], 0)
+        g["costo_directo"] = float(excel_round(g["costo_directo"], 0))
+        if "aprobados" in g:
+            g["aprobados"] = float(excel_round(g.get("aprobados") or 0, 0))
+        if "pendientes" in g:
+            g["pendientes"] = float(excel_round(g.get("pendientes") or 0, 0))
+        if "rechazados" in g:
+            g["rechazados"] = float(excel_round(g.get("rechazados") or 0, 0))
         if "no_revisados_costo" in g:
-            g["no_revisados_costo"] = round(g.get("no_revisados_costo") or 0, 0)
+            g["no_revisados_costo"] = float(excel_round(g.get("no_revisados_costo") or 0, 0))
         if "cantidad_total" in g:
-            g["cantidad_total"] = round(g["cantidad_total"], 2)
+            from sicoe_valor_canonico import round_cant as _round_cant_ana
+            g["cantidad_total"] = float(_round_cant_ana(g["cantidad_total"]))
 
     # ── 8. Encabezado ─────────────────────────────────────────────────────────
     if modo == "acta_semana":
@@ -26810,11 +26857,11 @@ def analisis_registros_obra(
     from sicoe_valor_canonico import (
         auditar_integridad_registros,
         resumen_integridad,
-        sum_valor_canonico,
         TRAZABILIDAD_PRECIOS_STATUS,
     )
 
-    tc = sum_valor_canonico(registros or [], _listado_idx_ana)
+    # Total panel = suma exacta de las filas mostradas (misma columna).
+    tc = float(sum(float(g.get("costo_directo") or 0) for g in grupos_list))
     tr  = len(registros)
     ta  = sum(g["aprobados"]       for g in grupos_list)
     tp  = sum(g["pendientes"]      for g in grupos_list)
@@ -26823,8 +26870,9 @@ def analisis_registros_obra(
     tp_c  = sum(g.get("pendientes_count", 0) for g in grupos_list)
     trj_c = sum(g.get("rechazados_count", 0) for g in grupos_list)
     tnr   = sum(g.get("no_revisados",     0) for g in grupos_list)
-    tnrc  = round(sum(g.get("no_revisados_costo", 0.0) for g in grupos_list), 0)
-    t_cant = round(sum(float(g.get("cantidad_total") or 0) for g in grupos_list), 2)
+    tnrc  = float(excel_round(sum(g.get("no_revisados_costo", 0.0) for g in grupos_list), 0))
+    from sicoe_valor_canonico import round_cant as _round_cant_tot
+    t_cant = float(_round_cant_tot(sum(float(g.get("cantidad_total") or 0) for g in grupos_list)))
 
     _incs_ana = auditar_integridad_registros(registros or [], _listado_idx_ana)
     _integ_ana = resumen_integridad(_incs_ana)
@@ -42045,14 +42093,15 @@ def _dashboard_scan_sicoe_by_item(
     Agrega SICOE por (capítulo_norm, ítem_norm).
 
     Aprobado (ap_*): regla canónica sicoe_costo_aprobado_nivel — ítem + prerrequisitos
-    + nmax Aprobado; dinero = ROUND0(ROUND(Σcant,2)×VU_listado) por cap+ítem.
+    + nmax Aprobado; dinero = ROUND0(ROUND(Σcant_efectiva,2)×VU_listado) por cap+ítem.
     Cola (nr_*): ítem + prerrequisitos + nmax No Revisado; dinero = cant×listado VU.
+    Cantidad efectiva = misma cadena que memorias (dims → comercial HALF_UP).
     """
     from sicoe_costo_aprobado_nivel import registro_aprobado_nivel_max
-    from sicoe_valor_canonico import valor_cant_vu
+    from sicoe_valor_canonico import cantidad_efectiva_registro, valor_cant_vu
 
-    # v5: Σ cant cruda por (cap,ítem) → ROUND2 → ×VU (no redondear cada fila antes de sumar).
-    cache_kind = "sicoe_by_item_v5" if acta_id is None else f"sicoe_by_item_v5_acta_{int(acta_id)}"
+    # v6: Σ cant_efectiva (dims/memorias) por (cap,ítem) → ROUND2 → ×VU.
+    cache_kind = "sicoe_by_item_v6" if acta_id is None else f"sicoe_by_item_v6_acta_{int(acta_id)}"
     cached = _dash_agg_cache_get(cache_kind, contrato_id)
     if cached is not None:
         return cached
@@ -42068,6 +42117,8 @@ def _dashboard_scan_sicoe_by_item(
                 supabase.table("so_registros")
                 .select(
                     "capitulo, cantidad_total, vlr_unitario, costo_directo, item_numero, "
+                    "unidad, longitud, ancho, espesor, cantidad, "
+                    "es_varilla, diametro_varilla, peso_kg_m, descuento_tuberia_catalogo_id, "
                     f"{SICOE_SELECT_NIVELES_ESTADO}"
                 )
                 .eq("contrato_id", contrato_id)
@@ -42093,10 +42144,7 @@ def _dashboard_scan_sicoe_by_item(
                     "ap_q": 0.0,
                     "nr_q": 0.0,
                 }
-            try:
-                cq = float(reg.get("cantidad_total") or 0)
-            except (TypeError, ValueError):
-                cq = 0.0
+            cq = float(cantidad_efectiva_registro(reg) or 0)
             if registro_aprobado_nivel_max(reg, na):
                 sicoe_by_item[k]["ap_q"] += cq
             elif _so_reg_en_cola_interventoria(reg, contrato_id):
@@ -42119,18 +42167,18 @@ def _dashboard_scan_sicoe_by_item_capitulo(contrato_id: int, capitulo: str) -> D
     """
     SICOE agregado por ítem solo para un capítulo (drill rápido).
 
-    Misma regla canónica que `_dashboard_scan_sicoe_by_item` (v5):
-    Aprobado = ítem + prerrequisitos + nmax Aprobado; dinero = ROUND0(ROUND(Σcant,2)×VU).
+    Misma regla canónica que `_dashboard_scan_sicoe_by_item` (v6):
+    Aprobado = ítem + prerrequisitos + nmax Aprobado; dinero = ROUND0(ROUND(Σcant_efectiva,2)×VU).
     Cola = ítem + prerrequisitos + nmax No Revisado; misma valorización.
     """
     from sicoe_costo_aprobado_nivel import registro_aprobado_nivel_max
-    from sicoe_valor_canonico import round_cant, valor_cant_vu
+    from sicoe_valor_canonico import cantidad_efectiva_registro, round_cant, valor_cant_vu
 
     cap_raw = (capitulo or "").strip()
     if not cap_raw:
         return {}
     cap_key = _dash_norm_capitulo_key_py(cap_raw)
-    cache_key = f"sicoe_by_item_cap_v5:{int(contrato_id)}:{cap_key}"
+    cache_key = f"sicoe_by_item_cap_v6:{int(contrato_id)}:{cap_key}"
     now = time.time()
     with _DASH_AGG_CACHE_LOCK:
         hit = _DASH_AGG_CACHE.get(cache_key)
@@ -42159,10 +42207,7 @@ def _dashboard_scan_sicoe_by_item_capitulo(contrato_id: int, capitulo: str) -> D
                     "ap_q": 0.0,
                     "nr_q": 0.0,
                 }
-            try:
-                cq = float(reg.get("cantidad_total") or 0)
-            except (TypeError, ValueError):
-                cq = 0.0
+            cq = float(cantidad_efectiva_registro(reg) or 0)
             if registro_aprobado_nivel_max(reg, na):
                 sicoe_by_item[k]["ap_q"] += cq
             elif _so_reg_en_cola_interventoria(reg, contrato_id):
@@ -42176,6 +42221,8 @@ def _dashboard_scan_sicoe_by_item_capitulo(contrato_id: int, capitulo: str) -> D
                     supabase.table("so_registros")
                     .select(
                         "capitulo, cantidad_total, vlr_unitario, costo_directo, item_numero, "
+                        "unidad, longitud, ancho, espesor, cantidad, "
+                        "es_varilla, diametro_varilla, peso_kg_m, descuento_tuberia_catalogo_id, "
                         f"{SICOE_SELECT_NIVELES_ESTADO}"
                     )
                     .eq("contrato_id", contrato_id)
@@ -42198,7 +42245,7 @@ def _dashboard_scan_sicoe_by_item_capitulo(contrato_id: int, capitulo: str) -> D
         sg["ap_c"] = float(valor_cant_vu(sg["ap_q"], lp_vu or 0)) if (lp_vu or 0) > 0 else 0.0
         sg["nr_c"] = float(valor_cant_vu(sg["nr_q"], lp_vu or 0)) if (lp_vu or 0) > 0 else 0.0
     if not sicoe_by_item:
-        full = _dash_agg_cache_get("sicoe_by_item_v5", contrato_id)
+        full = _dash_agg_cache_get("sicoe_by_item_v6", contrato_id)
         if full is not None:
             for k, v in full.items():
                 if k[0] == cap_key:
@@ -42214,14 +42261,14 @@ def _sicoe_by_item_for_capitulo(contrato_id: int, capitulo: str) -> Dict[Tuple[s
     if not cap_raw:
         return {}
     cap_key = _dash_norm_capitulo_key_py(cap_raw)
-    cache_key = f"sicoe_by_item_cap_v4:{int(contrato_id)}:{cap_key}"
+    cache_key = f"sicoe_by_item_cap_v6:{int(contrato_id)}:{cap_key}"
     now = time.time()
     with _DASH_AGG_CACHE_LOCK:
         hit = _DASH_AGG_CACHE.get(cache_key)
         if hit and now - hit[0] < _DASH_AGG_CACHE_TTL_SEC:
             return hit[1]
 
-    full = _dash_agg_cache_get("sicoe_by_item_v4", contrato_id)
+    full = _dash_agg_cache_get("sicoe_by_item_v6", contrato_id)
     if full is not None:
         filtered = {k: v for k, v in full.items() if k[0] == cap_key}
         if filtered:
@@ -42233,7 +42280,7 @@ def _sicoe_by_item_for_capitulo(contrato_id: int, capitulo: str) -> Dict[Tuple[s
     if sicoe_by:
         return sicoe_by
 
-    full = _dash_agg_cache_get("sicoe_by_item_v4", contrato_id)
+    full = _dash_agg_cache_get("sicoe_by_item_v6", contrato_id)
     if full is not None:
         filtered = {k: v for k, v in full.items() if k[0] == cap_key}
         with _DASH_AGG_CACHE_LOCK:
@@ -43132,7 +43179,7 @@ def dashboard_resumen_obra(
 ):
     vista_n = parse_dash_vista(vista)
     cache_key = (
-        "dashboard_resumen_endpoint_v4_cd",
+        "dashboard_resumen_endpoint_v5_cant_efectiva",
         int(contrato_id),
         vista_n,
         _dashboard_resumen_user_cache_key(current_user),
@@ -43143,8 +43190,14 @@ def dashboard_resumen_obra(
     try:
         # Fuente canónica de total_cobrado / por_acta: scan Python (ítem+prerreq+SUM CD).
         # La RPC SQL histórica usaba cant×listado VU sin prerrequisitos.
+        from plataforma_redondeo import excel_round as _excel_round_dash
+
         sicoe_by = _dashboard_scan_sicoe_by_item(contrato_id)
-        total_cobrado_can = sum(float(sg.get("ap_c") or 0) for sg in sicoe_by.values())
+        total_cobrado_can = float(
+            _excel_round_dash(
+                sum(float(sg.get("ap_c") or 0) for sg in sicoe_by.values()), 0
+            )
+        )
 
         def _actas_map_can():
             return supabase.table("actas").select("id, numero_rpo")\
@@ -43160,7 +43213,11 @@ def dashboard_resumen_obra(
             by_a = _dashboard_scan_sicoe_by_item(contrato_id, acta_id=int(aid))
             por_acta_can.append({
                 "acta": nr,
-                "cobrado": round(sum(float(sg.get("ap_c") or 0) for sg in by_a.values()), 2),
+                "cobrado": float(
+                    _excel_round_dash(
+                        sum(float(sg.get("ap_c") or 0) for sg in by_a.values()), 0
+                    )
+                ),
             })
 
         campo_max = _get_nivel_maximo_contrato(contrato_id)
@@ -43168,11 +43225,11 @@ def dashboard_resumen_obra(
             na = _get_niveles_activos_contrato(contrato_id)
             hit = _fetch_dashboard_resumen_sicoe_agg(contrato_id, campo_max, na)
             if hit is not None and isinstance(hit.get("comparativo_capitulos"), list):
-                hit["total_cobrado"] = round(total_cobrado_can, 2)
+                hit["total_cobrado"] = total_cobrado_can
                 hit["por_acta"] = por_acta_can
                 hit["criterio_cobrado"] = (
                     "sicoe_costo_aprobado_nivel: ítem + prerrequisitos + nmax Aprobado; "
-                    "SUM(costo_directo)"
+                    "ROUND0(ROUND(Σcant_efectiva)×VU_listado) por cap+ítem"
                 )
                 # Reconstruir cobrado por capítulo del scan canónico
                 obra_caps_can: Dict[str, float] = {}
@@ -43185,13 +43242,13 @@ def dashboard_resumen_obra(
                         continue
                     cap = row.get("capitulo")
                     ck = _dash_norm_capitulo_key_py(cap)
-                    cob = float(obra_caps_can.get(ck) or 0)
-                    row["cobrado"] = round(cob, 2)
+                    cob = float(_excel_round_dash(obra_caps_can.get(ck) or 0, 0))
+                    row["cobrado"] = cob
                     if "presupuesto" in row or "claracore" in row:
                         ppto_v = float(row.get("presupuesto") or row.get("claracore") or 0)
-                        row["delta"] = round(ppto_v - cob, 2)
+                        row["delta"] = float(_excel_round_dash(ppto_v - cob, 0))
                 ppto_total = float(hit.get("total_presupuesto") or 0)
-                hit["delta"] = round(ppto_total - total_cobrado_can, 2)
+                hit["delta"] = float(_excel_round_dash(ppto_total - total_cobrado_can, 0))
                 hit["consumo_pct"] = (
                     round(total_cobrado_can / ppto_total * 100, 1) if ppto_total else 0
                 )
