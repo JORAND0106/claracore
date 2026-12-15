@@ -25933,7 +25933,8 @@ def _sicoe_analisis_response_cache_key(
                 parts.append((k, s))
         else:
             parts.append((k, v))
-    return ("sicoe_analisis_v3", int(contrato_id), uid, tuple(parts))
+    # v4: cant_efectiva + SELECT dims con fallback (invalida cachés vacías por PGRST204).
+    return ("sicoe_analisis_v4", int(contrato_id), uid, tuple(parts))
 
 
 from sicoe_mapa_calor import (  # noqa: E402
@@ -26342,26 +26343,42 @@ def analisis_registros_obra(
         _capas_sql = None if _defer_capas_or_ana else capas_ana
         _nr = numero_registro
 
+        # Base (siempre válida). Dims opcionales: si PostgREST/schema cache rechaza
+        # alguna columna (PGRST204), reintentamos sin dims — mejor cifras stale que
+        # panel vacío (0 regs / $0) por el except silencioso de abajo.
+        _select_regs_ana_base = (
+            "id, reporte_id, costo_directo, cantidad_total, vlr_unitario, item_numero, "
+            "item_descripcion, unidad, acta_rpo_id, "
+            + SICOE_SELECT_NIVELES_ESTADO
+            + ", capitulo, subcontratista_id"
+        )
+        # Mismo set que cantidades-por-item / consolidada (sin descuento_tuberia_catalogo_id:
+        # esa columna no está en todos los entornos y tumbaba el SELECT → 0 regs).
+        _select_regs_ana_dims = (
+            "longitud, ancho, espesor, cantidad, "
+            "es_varilla, diametro_varilla, peso_kg_m"
+        )
         _select_regs_ana = (
             "id, reporte_id, costo_directo, cantidad_total, vlr_unitario, item_numero, "
             "item_descripcion, unidad, acta_rpo_id, "
-            "longitud, ancho, espesor, cantidad, "
-            "es_varilla, diametro_varilla, peso_kg_m, descuento_tuberia_catalogo_id, "
+            f"{_select_regs_ana_dims}, "
             + SICOE_SELECT_NIVELES_ESTADO
             + ", capitulo, subcontratista_id"
         )
         if _formato_mapa:
-            _select_regs_ana += (
+            _mapa_extra = (
                 ", numero_registro, coord_lat, coord_lng, created_at, observacion, "
                 "tramo, margen, abs_inicio, abs_final, pk_id_id"
             )
+            _select_regs_ana += _mapa_extra
+            _select_regs_ana_base += _mapa_extra
 
-        def _build_regs_q(reg_id_filter: Optional[List[int]] = None):
+        def _build_regs_q(reg_id_filter: Optional[List[int]] = None, *, select_cols: Optional[str] = None):
             # Misma semántica AND de línea que /reportes/buscar (grilla) y detalle filtrado.
             # Sin filtro paralelo propio: ClaraGIS (mapa_calor) y panel /analisis usan
             # `_sicoe_so_registros_q_linea_filtros_busqueda` (incl. require_item con Acta RPO).
             q = supabase.table("so_registros")\
-                .select(_select_regs_ana)\
+                .select(select_cols or _select_regs_ana)\
                 .eq("contrato_id", contrato_id)
             # Capas OR multi: se aplican en memoria tras el fetch (igual que antes).
             _capas_para_sql = (
@@ -26417,16 +26434,31 @@ def analisis_registros_obra(
             )
             return q
 
-        if reg_ids_etiqueta_ana is not None:
-            if not reg_ids_etiqueta_ana:
-                registros = []
-            else:
+        def _fetch_ana_regs(select_cols: str) -> list:
+            if reg_ids_etiqueta_ana is not None:
+                if not reg_ids_etiqueta_ana:
+                    return []
+                acc: list = []
                 for rg_chunk in _sicoe_chunks_int(sorted(reg_ids_etiqueta_ana), 200):
                     rc = list(rg_chunk)
-                    part = _sicoe_analisis_fetch_registros_paginated(lambda c=rc: _build_regs_q(c))
-                    registros.extend(part)
-        else:
-            registros = _sicoe_analisis_fetch_registros_paginated(lambda: _build_regs_q())
+                    part = _sicoe_analisis_fetch_registros_paginated(
+                        lambda c=rc, sc=select_cols: _build_regs_q(c, select_cols=sc)
+                    )
+                    acc.extend(part)
+                return acc
+            return _sicoe_analisis_fetch_registros_paginated(
+                lambda sc=select_cols: _build_regs_q(select_cols=sc)
+            )
+
+        try:
+            registros = _fetch_ana_regs(_select_regs_ana)
+        except Exception as _sel_err:
+            # Columna ausente en schema cache u otro error de SELECT con dims.
+            logging.getLogger(__name__).warning(
+                "analisis select con dims falló (%s); reintento sin dims",
+                type(_sel_err).__name__,
+            )
+            registros = _fetch_ana_regs(_select_regs_ana_base)
     except Exception:
         if not registros:
             registros = []
@@ -26757,14 +26789,23 @@ def analisis_registros_obra(
     # Capítulos (general / acta_semana): costo_directo = Σ valor canónico por ítem
     # (ROUND0(ROUND(Σcant_efectiva)×VU)), igual que consolidada / memorias — no suma
     # de redondeos por línea. Así el total del panel cierra con la suma de filas.
-    if modo in ("acta_semana", "general"):
+    if modo in ("acta_semana", "general") and grupos_list:
         _vals_cap = valores_por_cap_item(_regs_verif, _listado_idx_ana)
         _cap_tot: dict = {}
         for (_ck, _ik), _slot in _vals_cap.items():
             _cap_tot[_ck] = _cap_tot.get(_ck, 0.0) + float(_slot.get("valor") or 0)
         for g in grupos_list:
+            _prev_cd = float(g.get("costo_directo") or 0)
             _gk = _norm_cap_ana(g.get("label"))
-            g["costo_directo"] = float(_cap_tot.get(_gk, 0.0))
+            _gk2 = _dash_norm_capitulo_key_py(g.get("label"))
+            _matched = _cap_tot.get(_gk)
+            if _matched is None and _gk2 != _gk:
+                _matched = _cap_tot.get(_gk2)
+            # Si no hay cruce de clave, conservar suma por línea (no dejar el capítulo en $0).
+            if _matched is not None:
+                g["costo_directo"] = float(_matched)
+            else:
+                g["costo_directo"] = _prev_cd
 
     if modo == "capitulo_items":
         from sicoe_valor_canonico import norm_item as _norm_item_ana
@@ -42118,7 +42159,7 @@ def _dashboard_scan_sicoe_by_item(
                 .select(
                     "capitulo, cantidad_total, vlr_unitario, costo_directo, item_numero, "
                     "unidad, longitud, ancho, espesor, cantidad, "
-                    "es_varilla, diametro_varilla, peso_kg_m, descuento_tuberia_catalogo_id, "
+                    "es_varilla, diametro_varilla, peso_kg_m, "
                     f"{SICOE_SELECT_NIVELES_ESTADO}"
                 )
                 .eq("contrato_id", contrato_id)
@@ -42127,7 +42168,24 @@ def _dashboard_scan_sicoe_by_item(
                 q = q.eq("acta_rpo_id", int(_aid))
             return q.order("id").range(o, o + 999).execute().data
 
-        batch = supabase_execute(_b) or []
+        try:
+            batch = supabase_execute(_b) or []
+        except Exception:
+            # Fallback sin dims (schema cache / columna ausente).
+            def _b_base(o=off, _aid=acta_id):
+                q = (
+                    supabase.table("so_registros")
+                    .select(
+                        "capitulo, cantidad_total, vlr_unitario, costo_directo, item_numero, "
+                        f"{SICOE_SELECT_NIVELES_ESTADO}"
+                    )
+                    .eq("contrato_id", contrato_id)
+                )
+                if _aid is not None:
+                    q = q.eq("acta_rpo_id", int(_aid))
+                return q.order("id").range(o, o + 999).execute().data
+
+            batch = supabase_execute(_b_base) or []
         for reg in batch:
             if not (reg.get("item_numero") or "").strip():
                 continue
@@ -42222,7 +42280,7 @@ def _dashboard_scan_sicoe_by_item_capitulo(contrato_id: int, capitulo: str) -> D
                     .select(
                         "capitulo, cantidad_total, vlr_unitario, costo_directo, item_numero, "
                         "unidad, longitud, ancho, espesor, cantidad, "
-                        "es_varilla, diametro_varilla, peso_kg_m, descuento_tuberia_catalogo_id, "
+                        "es_varilla, diametro_varilla, peso_kg_m, "
                         f"{SICOE_SELECT_NIVELES_ESTADO}"
                     )
                     .eq("contrato_id", contrato_id)
@@ -42231,7 +42289,23 @@ def _dashboard_scan_sicoe_by_item_capitulo(contrato_id: int, capitulo: str) -> D
                     q = apply_sicoe_capitulo_filter(q, supabase, contrato_id, cap_eq)
                 return q.order("id").range(o, o + 999).execute().data
 
-            batch = supabase_execute(_b) or []
+            try:
+                batch = supabase_execute(_b) or []
+            except Exception:
+                def _b_base(o=off, cap_eq=cap_raw, filtered=use_cap_filter):
+                    q = (
+                        supabase.table("so_registros")
+                        .select(
+                            "capitulo, cantidad_total, vlr_unitario, costo_directo, item_numero, "
+                            f"{SICOE_SELECT_NIVELES_ESTADO}"
+                        )
+                        .eq("contrato_id", contrato_id)
+                    )
+                    if filtered:
+                        q = apply_sicoe_capitulo_filter(q, supabase, contrato_id, cap_eq)
+                    return q.order("id").range(o, o + 999).execute().data
+
+                batch = supabase_execute(_b_base) or []
             _ingest_batch(batch)
             if len(batch) < 1000:
                 break
