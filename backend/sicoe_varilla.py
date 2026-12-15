@@ -2,7 +2,8 @@
 Esquema de medición varilla (Kg) — NTC 2289 pesos por metro lineal.
 
 Tabla fija de plataforma (no editable por usuarios).
-Cant Total varilla = longitud × peso_kg_m × cantidad (mismo redondeo dinámico SICOE).
+Cant Total varilla = longitud × Ancho(kg/m) × cantidad (mismo redondeo dinámico SICOE).
+El peso por metro se persiste en el campo ``ancho`` (y se refleja en ``peso_kg_m``).
 """
 from __future__ import annotations
 
@@ -134,6 +135,29 @@ def sicoe_calcular_cantidad_varilla(
     )
 
 
+def sicoe_peso_factor_varilla(
+    *,
+    ancho: Any = None,
+    peso_kg_m: Any = None,
+    diametro_varilla: Any = None,
+) -> Optional[float]:
+    """Peso kg/m visible: Ancho → catálogo Ø → peso_kg_m (evita 0.99 truncado)."""
+    if ancho is not None and ancho != "":
+        try:
+            return float(ancho)
+        except (TypeError, ValueError):
+            pass
+    cat = sicoe_peso_kg_m_por_diametro(diametro_varilla)
+    if cat is not None:
+        return float(cat)
+    if peso_kg_m is not None and peso_kg_m != "":
+        try:
+            return float(peso_kg_m)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
 def sicoe_calcular_cantidad_registro(
     *,
     es_varilla: Any = None,
@@ -148,9 +172,9 @@ def sicoe_calcular_cantidad_registro(
     from sicoe_cantidad_redondeo import calcular_cantidad_con_redondeo
 
     if es_varilla is True:
-        peso = peso_kg_m
-        if peso is None or peso == "":
-            peso = sicoe_peso_kg_m_por_diametro(diametro_varilla)
+        peso = sicoe_peso_factor_varilla(
+            ancho=ancho, peso_kg_m=peso_kg_m, diametro_varilla=diametro_varilla
+        )
         return sicoe_calcular_cantidad_varilla(longitud, peso, cantidad, unidad)
     return calcular_cantidad_con_redondeo(
         longitud, ancho, espesor, cantidad, unidad
@@ -205,11 +229,14 @@ def sicoe_validar_y_preparar_medicion_varilla(
                 peso = peso_tabla
         else:
             peso = peso_tabla
+        from sicoe_cantidad_redondeo import redondear_peso_kg_m
+
+        peso_r = redondear_peso_kg_m(peso)
         data["es_varilla"] = True
         data["diametro_varilla"] = canon
-        data["peso_kg_m"] = peso
-        # Ancho/espesor no aplican al esquema varilla.
-        data["ancho"] = None
+        data["peso_kg_m"] = peso_r
+        # Ancho = peso kg/m (factor visible Long × Ancho × Cant).
+        data["ancho"] = peso_r
         data["espesor"] = None
         long_v = data["longitud"] if "longitud" in data else prev.get("longitud")
         cant_v = data["cantidad"] if "cantidad" in data else prev.get("cantidad")
@@ -218,7 +245,7 @@ def sicoe_validar_y_preparar_medicion_varilla(
         if cant_v is not None:
             data["cantidad"] = redondear_dimension(cant_v)
         data["cantidad_total"] = sicoe_calcular_cantidad_varilla(
-            data.get("longitud", long_v), peso, data.get("cantidad", cant_v)
+            data.get("longitud", long_v), peso_r, data.get("cantidad", cant_v)
         )
         return data, None
 
@@ -243,7 +270,7 @@ def sicoe_fmt_diametro_display(diametro: Any) -> str:
 def sicoe_headers_medicion_para_regs(regs: List[dict]) -> Dict[str, str]:
     """
     Encabezados para una vista/tabla según los registros visibles.
-    Si hay varilla (o mixto): LONG + ANCHO/Ø + ESP/kg/m.
+    Varilla: LONG + ANCHO (kg/m) + ESP vacío; el Ø vive en diametro_varilla.
     """
     tiene_varilla = any(sicoe_es_varilla_registro(r) for r in (regs or []))
     if not tiene_varilla:
@@ -259,16 +286,16 @@ def sicoe_headers_medicion_para_regs(regs: List[dict]) -> Dict[str, str]:
     if solo_varilla:
         return {
             "long": "LONG",
-            "col2": "Ø",
-            "col3": "kg/m",
+            "col2": "ANCHO",
+            "col3": "ESP",
             "cant": "CANT",
             "cant_tot": "CANT TOT",
             "modo": "varilla",
         }
     return {
         "long": "LONG",
-        "col2": "ANCHO/Ø",
-        "col3": "ESP/kg/m",
+        "col2": "ANCHO",
+        "col3": "ESP",
         "cant": "CANT",
         "cant_tot": "CANT TOT",
         "modo": "mixto",

@@ -70,12 +70,12 @@ describe('sicoeVarilla', () => {
     assert.equal(sicoeKgPendienteRecaptura({ unidad: 'Kg', es_varilla: false }), false)
   })
 
-  it('headers y celdas según esquema (peso 3 dp)', () => {
-    const vars = [{ es_varilla: true, diametro_varilla: '1/2', peso_kg_m: 0.99 }]
+  it('headers y celdas: Ancho = kg/m (3 dp)', () => {
+    const vars = [{ es_varilla: true, diametro_varilla: '1/2', peso_kg_m: 0.99, ancho: null }]
     assert.equal(sicoeHeadersMedicion(vars).modo, 'varilla')
-    assert.equal(sicoeHeadersMedicion(vars).col2, 'Ø')
+    assert.equal(sicoeHeadersMedicion(vars).col2, 'Ancho')
     const cel = sicoeMedicionCeldasDisplay(vars[0])
-    assert.equal(cel.col2, 'Ø 1/2')
-    assert.equal(cel.col3, '0.994')
+    assert.equal(cel.col2, '0.994')
+    assert.equal(cel.col3, '—')
   })
 })

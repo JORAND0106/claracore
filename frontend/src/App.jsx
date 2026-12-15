@@ -4285,9 +4285,9 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
         const locApi = esLocMultiple && editableCamposDimensionales ? localizacionToApiFields(locRegistro) : {}
         const medPatch = esRegistroCuadro
           ? {
-              // Conservar dims del cuadro; solo ítem/obs/loc vía este guardado.
+              // Conservar dims del cuadro; Ancho = kg/m.
               longitud: registro.longitud ?? null,
-              ancho: null,
+              ancho: registro.ancho ?? registro.peso_kg_m ?? null,
               espesor: null,
               cantidad: registro.cantidad ?? null,
               cantidad_total: registro.cantidad_total ?? null,
@@ -4298,7 +4298,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
             }
           : {
               longitud: longN,
-              ancho: esVarilla === true ? null : anchoN,
+              ancho: esVarilla === true ? (pesoN ?? anchoN) : anchoN,
               espesor: esVarilla === true ? null : espeN,
               cantidad: cantN,
               cantidad_total: descuentoTuberiaCatalogoId && cantTotal != null
@@ -19100,7 +19100,9 @@ function ModalNuevoReporte({ t, usuario, token, API_URL, contrato_id, onClose, o
       const lineaRegistroWizard = (reg) => ({
         nombre: reg.nombre, descripcion: reg.observacion,
         longitud: sicoeNumCampoOmitNull(reg.longitud),
-        ancho: reg.es_varilla === true ? null : sicoeNumCampoOmitNull(reg.ancho),
+        ancho: reg.es_varilla === true
+          ? sicoeNumCampoOmitNull(reg.ancho ?? reg.peso_kg_m ?? sicoePesoKgMPorDiametro(reg.diametro_varilla))
+          : sicoeNumCampoOmitNull(reg.ancho),
         espesor: reg.es_varilla === true ? null : sicoeNumCampoOmitNull(reg.espesor),
         cantidad: sicoeNumCampoOmitNull(reg.cantidad),
         cantidad_total: reg.cantidad_total,
@@ -19916,11 +19918,14 @@ function ModalNuevoReporte({ t, usuario, token, API_URL, contrato_id, onClose, o
                     return
                   }
                   const a = [...registros]
+                  const pesoIni = val === true
+                    ? sicoePesoKgMPorDiametro(a[modalRegistro].diametro_varilla)
+                    : null
                   a[modalRegistro] = {
                     ...a[modalRegistro],
                     es_varilla: val,
                     ...(val === true
-                      ? { ancho: null, espesor: null }
+                      ? { ancho: pesoIni, espesor: null, peso_kg_m: pesoIni }
                       : { diametro_varilla: null, peso_kg_m: null }),
                   }
                   const r = a[modalRegistro]
@@ -19951,7 +19956,7 @@ function ModalNuevoReporte({ t, usuario, token, API_URL, contrato_id, onClose, o
                   if (r.es_varilla === true) {
                     const peso = sicoePesoKgMPorDiametro(r.diametro_varilla)
                     r.peso_kg_m = peso
-                    r.ancho = null
+                    r.ancho = peso
                     r.espesor = null
                   }
                   r.cantidad_total = calcularCantidadRegistro({

@@ -15743,8 +15743,12 @@ def _fill_memoria_excel_ws(
                 es_var = False
             uni_row = r.get("unidad") or unidad_item
             if es_var:
-                col2_val = f"Ø {r.get('diametro_varilla')}" if r.get("diametro_varilla") else ""
-                col3_val = _r_peso(r.get("peso_kg_m"))
+                # Ancho = kg/m (factor visible); Espesor vacío; Ø en diametro_varilla.
+                peso_vis = r.get("ancho")
+                if peso_vis in (None, ""):
+                    peso_vis = r.get("peso_kg_m")
+                col2_val = _r_peso(peso_vis)
+                col3_val = None
             else:
                 col2_val = _excel_dim_redondeada(r.get("ancho"), uni_row)
                 col3_val = _excel_dim_redondeada(r.get("espesor"), uni_row)
@@ -15789,11 +15793,11 @@ def _fill_memoria_excel_ws(
                 cell.border = bd
                 cell.font = Font(size=8)
                 if col in (4, 5, 6, 7):
-                    # Dimensiones / Ø texto / peso (valor ya redondeado = factor real)
+                    # Dimensiones / Ancho(kg/m) (valor ya redondeado = factor real)
                     cell.alignment = Alignment(horizontal="right", vertical="center")
-                    if es_var and col == 6:
-                        cell.number_format = "0.000"  # peso_kg_m
-                    elif not (es_var and col == 5):
+                    if es_var and col == 5:
+                        cell.number_format = "0.000"  # Ancho = kg/m
+                    else:
                         cell.number_format = _fmt_dim
                 elif col == 10:
                     cell.alignment = Alignment(wrap_text=True, vertical="center")
@@ -19508,9 +19512,11 @@ def _html_memoria_item_body(
             uni_pdf = (r or {}).get("unidad") or unidad_item
             if es_var_pdf:
                 from sicoe_cantidad_redondeo import format_excel_number as _fmt_er_pdf
-                c2 = _h(f"Ø {r.get('diametro_varilla')}" if r.get("diametro_varilla") else "—")
-                pw = r.get("peso_kg_m")
-                c3 = _fmt_er_pdf(pw, 3) if pw not in (None, "") else "—"
+                pw = r.get("ancho")
+                if pw in (None, ""):
+                    pw = r.get("peso_kg_m")
+                c2 = _fmt_er_pdf(pw, 3) if pw not in (None, "") else "—"
+                c3 = "—"
             else:
                 c2 = _fn_dim_informe(r.get("ancho"), uni_pdf)
                 c3 = _fn_dim_informe(r.get("espesor"), uni_pdf)

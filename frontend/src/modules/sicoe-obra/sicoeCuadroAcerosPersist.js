@@ -150,7 +150,7 @@ function camposApiRegistro(draft) {
     diametro_varilla: draft.diametro_varilla,
     peso_kg_m: draft.peso_kg_m,
     longitud: draft.longitud,
-    ancho: null,
+    ancho: draft.ancho ?? draft.peso_kg_m ?? null,
     espesor: null,
     cantidad: draft.cantidad,
     cantidad_total: draft.cantidad_total,

@@ -68,7 +68,7 @@ export function sicoeRegistroDesdePosicionCuadro(pos, {
     diametro_varilla: diam,
     peso_kg_m: peso,
     longitud,
-    ancho: null,
+    ancho: peso, // kg/m visible — Long × Ancho × Cant
     espesor: null,
     cantidad,
     cantidad_total,
