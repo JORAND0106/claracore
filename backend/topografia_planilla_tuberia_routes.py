@@ -3039,7 +3039,10 @@ def crear_reporte_sicoe_desde_planilla(
             )
             if vu_cap is not None:
                 item_line["precio_unitario"] = vu_cap
-            data.update(campos_item_en_registro(line, item_line))
+            try:
+                data.update(campos_item_en_registro(line, item_line))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
             if data.get("costo_directo") is not None:
                 data["costo_directo"] = redondear_costo_directo_sicoe(data.get("costo_directo"))
             data.update({

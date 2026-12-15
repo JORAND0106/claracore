@@ -4975,6 +4975,55 @@ def _sicoe_raise_si_sin_item_para_validar(row: Optional[dict]) -> None:
         )
 
 
+def _sicoe_raise_si_sin_competencia_para_validar(row: Optional[dict]) -> None:
+    """Bloquea validación N1–N6 si hay ítem pero falta competencia."""
+    from sicoe_competencia_obligatoria import (
+        MSG_COMPETENCIA_PARA_VALIDAR,
+        sicoe_competencia_ok,
+        sicoe_requiere_competencia,
+    )
+
+    if sicoe_requiere_competencia(row) and not sicoe_competencia_ok(row):
+        raise HTTPException(status_code=422, detail=MSG_COMPETENCIA_PARA_VALIDAR)
+
+
+def _sicoe_raise_si_guardar_sin_competencia(
+    prev: Optional[dict],
+    patch: Optional[dict],
+    *,
+    al_asignar: bool = False,
+) -> Optional[str]:
+    """
+    Exige competencia no vacía si el registro resultante tiene ítem.
+    Retorna la competencia limpia efectiva (o None si aún no aplica).
+    """
+    from sicoe_competencia_obligatoria import (
+        MSG_COMPETENCIA_AL_ASIGNAR,
+        MSG_COMPETENCIA_OBLIGATORIA,
+        sicoe_competencia_limpia,
+        sicoe_merged_competencia_item,
+        sicoe_requiere_competencia,
+        sicoe_resolver_competencia,
+    )
+
+    merged = sicoe_merged_competencia_item(prev, patch)
+    if al_asignar or sicoe_requiere_competencia(merged):
+        # En asignar-ítem también aceptar competencia del payload/listado ya fusionada en patch.
+        comp = sicoe_competencia_limpia(merged.get("competencia"))
+        if not comp and isinstance(patch, dict):
+            comp = sicoe_resolver_competencia(
+                patch.get("competencia"),
+                (prev or {}).get("competencia"),
+            )
+        if not comp:
+            raise HTTPException(
+                status_code=422,
+                detail=MSG_COMPETENCIA_AL_ASIGNAR if al_asignar else MSG_COMPETENCIA_OBLIGATORIA,
+            )
+        return comp
+    return sicoe_competencia_limpia(merged.get("competencia"))
+
+
 def _sicoe_reporte_ids_con_lineas_sin_item(
     contrato_id: int,
     restrict_to: Optional[Iterable[int]] = None,
@@ -28821,6 +28870,7 @@ def crear_reportes_masivos_dashboard_delta(
     total_maestro = _count_pk_ids_maestro_contrato(contrato_id)
 
     pk_m = _pk_maestro_por_display(contrato_id, [pk for pk, _ in candidatos_pk])
+    from sicoe_competencia_obligatoria import sicoe_competencia_limpia as _comp_limpia_delta
 
     work_items: List[Dict[str, Any]] = []
     for pk_disp, lines in candidatos_pk:
@@ -28833,10 +28883,14 @@ def crear_reportes_masivos_dashboard_delta(
             dc = float(ln["delta_cant"])
             cant_tot = round(dc, 2)
             costo_dir = round(cant_tot * vlr, 0)
+            comp_lp = _comp_limpia_delta(lp.get("competencia"))
+            if not comp_lp:
+                # No crear registro con ítem sin competencia (regla dura SicoeObra).
+                continue
             filas_insert.append(
                 {
                     "capitulo": lp.get("capitulo"),
-                    "competencia": lp.get("competencia"),
+                    "competencia": comp_lp,
                     "item_numero": lp.get("item_numero"),
                     "item_descripcion": lp.get("descripcion"),
                     "unidad": lp.get("unidad"),
@@ -32837,6 +32891,11 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
     _so_registro_normalizar_graficos_historial(data)
     _so_registro_normalizar_fotos_historial(data)
 
+    # Competencia obligatoria si el registro resultante tiene ítem (o se está asignando).
+    _comp_ok = _sicoe_raise_si_guardar_sin_competencia(prev_row, data)
+    if _comp_ok and ("competencia" in data or "item_numero" in data):
+        data["competencia"] = _comp_ok
+
     # C-OUT-18: quitar un esquema del historial solo desasigna; el esquema se archiva durable.
     try:
         u_prot = _audit_user_contrato(current_user, contrato_id)
@@ -33116,6 +33175,9 @@ def reemplazar_registros_nuevo_reporte(
                 data[campo] = rep[campo]
         _so_registro_normalizar_graficos_historial(data)
         _so_registro_normalizar_fotos_historial(data)
+        _comp_lote = _sicoe_raise_si_guardar_sin_competencia({}, data)
+        if _comp_lote is not None:
+            data["competencia"] = _comp_lote
         rows_to_insert.append(data)
     _BATCH = 200
     total = 0
@@ -33388,6 +33450,9 @@ def crear_registro(contrato_id: int, body: RegistroCreate, current_user=Depends(
     _so_registro_normalizar_graficos_historial(data)
     _so_registro_normalizar_fotos_historial(data)
     data = _sicoe_heredar_dibujo_en_payload_registro(contrato_id, body.reporte_id, data)
+    _comp_crear = _sicoe_raise_si_guardar_sin_competencia({}, data)
+    if _comp_crear is not None:
+        data["competencia"] = _comp_crear
     def _ins():
         return _so_registros_write_omit_missing(
             lambda d: supabase.table("so_registros").insert(d).execute().data,
@@ -37162,10 +37227,18 @@ def asignar_item_registro(contrato_id: int, registro_id: int, body: AsignarItemB
             except Exception:
                 semana_id = None
 
+        comp_asig = _sicoe_raise_si_guardar_sin_competencia(
+            registro,
+            {
+                "item_numero": item.get("item_numero"),
+                "competencia": body.competencia or item.get("competencia"),
+            },
+            al_asignar=True,
+        )
         upd_reg_payload = {
             **pre_patch,
             "capitulo":         item.get("capitulo"),
-            "competencia":      body.competencia or item.get("competencia"),
+            "competencia":      comp_asig,
             "item_numero":      item.get("item_numero"),
             "item_descripcion": item.get("descripcion"),
             "vlr_unitario":     vlr_unit,
@@ -39147,7 +39220,7 @@ def _put_validar_nivel_sicoe_alto(
         def _get():
             return (
                 supabase.table("so_registros")
-                .select(f"capitulo,item_numero,{prev_f},{campo},cantidad_alerta_nivel_max_previo")
+                .select(f"capitulo,competencia,item_numero,{prev_f},{campo},cantidad_alerta_nivel_max_previo")
                 .eq("id", registro_id)
                 .eq("contrato_id", contrato_id)
                 .limit(1)
@@ -39160,6 +39233,7 @@ def _put_validar_nivel_sicoe_alto(
             raise HTTPException(status_code=404, detail="Registro no encontrado.")
         r0 = rows[0]
         _sicoe_raise_si_sin_item_para_validar(r0)
+        _sicoe_raise_si_sin_competencia_para_validar(r0)
         if (r0.get(campo) or "") == "Aprobado" and body.estado != "Aprobado":
             raise HTTPException(
                 status_code=400,
@@ -39419,12 +39493,13 @@ def validar_nivel1(contrato_id: int, registro_id: int, body: ValidarNivel1Body,
         _require_sicoe_puede_validar_nivel(current_user, autor_id, 1, contrato_id)
         def _get_n3():
             return supabase.table("so_registros").select(
-                f"contrato_id,capitulo,item_numero,{SICOE_SELECT_NIVELES_ESTADO},reporte_id,cantidad_alerta_nivel_max_previo"
+                f"contrato_id,capitulo,competencia,item_numero,{SICOE_SELECT_NIVELES_ESTADO},reporte_id,cantidad_alerta_nivel_max_previo"
             ).eq("id", registro_id).eq("contrato_id", contrato_id).limit(1).execute().data
         n3rows = supabase_execute(_get_n3)
         if not n3rows:
             raise HTTPException(status_code=404, detail="Registro no encontrado.")
         _sicoe_raise_si_sin_item_para_validar(n3rows[0])
+        _sicoe_raise_si_sin_competencia_para_validar(n3rows[0])
         if _registro_nivel_max_aprobado(n3rows[0], contrato_id):
             raise HTTPException(
                 status_code=400,
@@ -39575,12 +39650,13 @@ def validar_nivel2(contrato_id: int, registro_id: int, body: ValidarNivel2Body,
         # Verificar nivel1
         def _get():
             return supabase.table("so_registros")\
-                .select(f"contrato_id,capitulo,item_numero,{SICOE_SELECT_NIVELES_ESTADO},reporte_id,cantidad_alerta_nivel_max_previo").eq("id", registro_id)\
+                .select(f"contrato_id,capitulo,competencia,item_numero,{SICOE_SELECT_NIVELES_ESTADO},reporte_id,cantidad_alerta_nivel_max_previo").eq("id", registro_id)\
                 .eq("contrato_id", contrato_id).limit(1).execute().data
         rows = supabase_execute(_get)
         if not rows:
             raise HTTPException(status_code=404, detail="Registro no encontrado.")
         _sicoe_raise_si_sin_item_para_validar(rows[0])
+        _sicoe_raise_si_sin_competencia_para_validar(rows[0])
         if _registro_nivel_max_aprobado(rows[0], contrato_id):
             raise HTTPException(
                 status_code=400,

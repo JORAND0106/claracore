@@ -276,10 +276,19 @@ def mensaje_item_capitulo_distinto(item: dict[str, Any], capitulo_reporte: str) 
 
 def campos_item_en_registro(linea: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     """Campos de ítem para ``so_registros``. No toca niveles ni ``bloqueado``."""
+    from sicoe_competencia_obligatoria import (
+        MSG_COMPETENCIA_AL_ASIGNAR,
+        sicoe_competencia_limpia,
+    )
+
+    comp = sicoe_competencia_limpia(item.get("competencia"))
+    if not comp:
+        raise ValueError(MSG_COMPETENCIA_AL_ASIGNAR)
     vlr = item.get("precio_unitario")
     data: dict[str, Any] = {
         "item_numero": item.get("item_numero"),
         "item_descripcion": item.get("descripcion") or None,
+        "competencia": comp,
         "vlr_unitario": vlr,
     }
     cant = linea.get("cantidad_total")

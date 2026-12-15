@@ -4179,6 +4179,8 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
     setItemSel(item)
     setItemListadoId(item.id)
     setItemBusqueda(item.item_numero)
+    const compItem = String(item?.competencia || '').trim()
+    if (compItem) setCompetencia(compItem)
     setItemsLista([])
     setMostrarLista(false)
     setIndiceItemKbd(-1)
@@ -4332,16 +4334,24 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
             alert('Seleccione un ítem de la lista antes de guardar.')
             return
           }
+          const competenciaEfectiva = String(
+            competencia || itemSel?.competencia || registro?.competencia || '',
+          ).trim()
+          if (!competenciaEfectiva) {
+            alert('La competencia es obligatoria. Seleccione una competencia antes de guardar.')
+            return
+          }
+          if (competenciaEfectiva !== competencia) setCompetencia(competenciaEfectiva)
           // Cuadro de aceros: solo ítem/competencia/loc — dims/media solo vía sync del cuadro.
           const bodyAsignar = esRegistroCuadro
             ? {
                 item_listado_id: idItem,
-                competencia: competencia || null,
+                competencia: competenciaEfectiva,
                 ...locApi,
               }
             : {
                 item_listado_id: idItem,
-                competencia: competencia || null,
+                competencia: competenciaEfectiva,
                 ...medPatch,
                 observacion: obsGuardar || null,
                 ...locApi,
@@ -4362,7 +4372,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
           if (itemSel) {
             const vlr = asigData?.vlr_unitario ?? itemSel.precio_unitario ?? itemSel.vlr_unitario
             patchOptimista.capitulo = itemSel.capitulo || capituloHoja || null
-            patchOptimista.competencia = competencia || itemSel.competencia || null
+            patchOptimista.competencia = competenciaEfectiva
             patchOptimista.item_numero = itemSel.item_numero
             patchOptimista.item_descripcion = itemSel.descripcion
             patchOptimista.unidad = itemSel.unidad
@@ -4380,12 +4390,26 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
             setGuardando(false)
             return
           }
+          const itemYaAsignado = String(
+            itemSel?.item_numero || registro?.item_numero || '',
+          ).trim()
+          let competenciaDim = null
+          if (itemYaAsignado) {
+            competenciaDim = String(
+              competencia || itemSel?.competencia || registro?.competencia || '',
+            ).trim()
+            if (!competenciaDim) {
+              alert('La competencia es obligatoria. Seleccione una competencia antes de guardar.')
+              return
+            }
+          }
           const dimRes = await sicoeFetchWithRetry(`${API}/sicoe-obra/${contrato_id}/registros/${registro.id}`, {
             method: 'PUT', headers: hdrs,
             body: JSON.stringify({
               reporte_id:      registro.reporte_id,
               numero_registro: registro.numero_registro,
               ...medPatch,
+              ...(competenciaDim ? { competencia: competenciaDim } : {}),
               ...(editableCamposFinancieros && (itemSel?.item_numero || registro.item_numero) && vlrUnitario != null && !Number.isNaN(Number(vlrUnitario))
                 ? { costo_directo: Math.round(cantTotal * Number(vlrUnitario)) }
                 : {}),
@@ -5598,8 +5622,12 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
                 value={competencia}
                 onChange={v => { setCompetencia(v); setItemSel(null); setItemBusqueda('') }}
                 disabled={!editableCamposFinancieros}
-                placeholder="— Todas —"
-                allowEmpty
+                placeholder={
+                  (itemSel?.item_numero || registro?.item_numero)
+                    ? '— Obligatoria —'
+                    : '— Todas —'
+                }
+                allowEmpty={!(itemSel?.item_numero || registro?.item_numero)}
                 opciones={competencias}
                 style={{ ...inpSt, opacity: editableCamposFinancieros ? 1 : 0.65 }}
               />
