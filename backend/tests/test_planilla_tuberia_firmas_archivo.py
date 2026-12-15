@@ -75,11 +75,11 @@ class TestPieFirmasYNombreArchivo(unittest.TestCase):
         self.assertEqual([lk["numero_reporte"] for lk in links], [128])
         self.assertEqual(
             nombre_archivo_planilla_tuberia(links, extension="xlsx"),
-            "planilla_tuberia_128.xlsx",
+            "planilla_tuberia_reporte_128.xlsx",
         )
         self.assertEqual(
             nombre_archivo_planilla_tuberia(links, extension="pdf"),
-            "planilla_tuberia_128.pdf",
+            "planilla_tuberia_reporte_128.pdf",
         )
         self.assertNotIn("6fa2ebee", nombre_archivo_planilla_tuberia(links, extension="xlsx"))
 
@@ -124,11 +124,11 @@ class TestPieFirmasYNombreArchivo(unittest.TestCase):
         )
         self.assertEqual(
             nombre_archivo_planilla_tuberia(links, extension="pdf"),
-            "planilla_tuberia_7.pdf",
+            "planilla_tuberia_reporte_7.pdf",
         )
         self.assertEqual(
             nombre_archivo_planilla_tuberia(links, extension="xlsx"),
-            "planilla_tuberia_7.xlsx",
+            "planilla_tuberia_reporte_7.xlsx",
         )
 
         html = html_pie_firmas_planilla(_ELABORO, "")
@@ -188,7 +188,7 @@ class TestPieFirmasYNombreArchivo(unittest.TestCase):
         ]
         self.assertEqual(
             nombre_archivo_planilla_tuberia(links, extension="xlsx", plantilla=True),
-            "planilla_tuberia_plantilla_12_15.xlsx",
+            "planilla_tuberia_plantilla_reporte_12_15.xlsx",
         )
 
     def test_la_ruta_usa_el_reporte_vigente_y_no_el_id(self):
