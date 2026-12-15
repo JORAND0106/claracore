@@ -139,12 +139,17 @@ export default function SalioMaterialPopup({
   const [savedSalida, setSavedSalida] = useState(null)
   const [porRevisarCount, setPorRevisarCount] = useState(0)
   const [historialRefresh, setHistorialRefresh] = useState(0)
+  const [sinRestricciones, setSinRestricciones] = useState(false)
 
-  const cards = useMemo(() => consolidarMaterialesDisponibles(lineas), [lineas])
+  const cards = useMemo(
+    () => consolidarMaterialesDisponibles(lineas, { includeAgotadas: sinRestricciones }),
+    [lineas, sinRestricciones],
+  )
   const cardsFiltradas = useMemo(() => filterMaterialCards(cards, search), [cards, search])
   const cantNum = Number(String(cantidad).replace(',', '.'))
   const saldoDisp = Number(lineaSel?.cantidad_disponible || 0)
   const superaStock = Boolean(lineaSel && Number.isFinite(cantNum) && cantNum > saldoDisp + 1e-9)
+  const superaStockBloquea = superaStock && !sinRestricciones
   const sinSector = !String(pkId || pkLabel || '').trim()
   const sinReceptor = !receptor?.id
   const motivosPrev = motivosSalidaPorRevisarPreview({ sinSector, sinReceptor })
@@ -152,6 +157,16 @@ export default function SalioMaterialPopup({
     () => consolidarPrefillInsumos(inmediata?.items || []),
     [inmediata],
   )
+
+  useEffect(() => {
+    let cancelled = false
+    api.getConfig()
+      .then((cfg) => {
+        if (!cancelled) setSinRestricciones(Boolean(cfg?.sin_restricciones_consistencia))
+      })
+      .catch(() => { /* sin flag */ })
+    return () => { cancelled = true }
+  }, [api])
 
   useEffect(() => {
     if (!prefillInmediata?.entradaId) return
@@ -320,7 +335,7 @@ export default function SalioMaterialPopup({
     lineaSel
     && Number.isFinite(cantNum)
     && cantNum > 0
-    && !superaStock,
+    && !superaStockBloquea,
   )
   const puedeConfirmarInmediata = Boolean(
     inmediata?.entradaId
@@ -904,19 +919,27 @@ export default function SalioMaterialPopup({
                     type="number"
                     min={0}
                     step="any"
-                    className={`cc-almacen-qty-cell${superaStock ? ' cc-almacen-qty-cell--error' : ''}`}
-                    aria-invalid={superaStock || undefined}
+                    className={`cc-almacen-qty-cell${superaStockBloquea ? ' cc-almacen-qty-cell--error' : ''}`}
+                    aria-invalid={superaStockBloquea || undefined}
                     style={{
                       ...inputGiant(ui),
-                      background: superaStock ? 'var(--cc-almacen-qty-error-bg)' : 'var(--cc-almacen-input-bg)',
-                      color: superaStock ? 'var(--cc-almacen-qty-error-text)' : 'var(--cc-almacen-text)',
-                      borderColor: superaStock ? 'var(--cc-almacen-qty-error-border)' : 'var(--cc-almacen-border)',
+                      background: superaStockBloquea ? 'var(--cc-almacen-qty-error-bg)' : 'var(--cc-almacen-input-bg)',
+                      color: superaStockBloquea ? 'var(--cc-almacen-qty-error-text)' : 'var(--cc-almacen-text)',
+                      borderColor: superaStockBloquea ? 'var(--cc-almacen-qty-error-border)' : 'var(--cc-almacen-border)',
                     }}
                     value={cantidad}
                     onChange={(e) => setCantidad(e.target.value)}
                     onFocus={(e) => e.target.select?.()}
                   />
-                  {superaStock && (
+                  {superaStock && sinRestricciones && (
+                    <span
+                      data-testid="salio-qty-warning"
+                      style={{ color: '#9a3412', fontWeight: 700, fontSize: 'var(--cc-sm)' }}
+                    >
+                      Supera el stock ({fmtCant(saldoDisp)}{lineaSel.unidad ? ` ${lineaSel.unidad}` : ''}). Se marcará Por regularizar.
+                    </span>
+                  )}
+                  {superaStockBloquea && (
                     <span
                       data-testid="salio-qty-error"
                       style={{ color: 'var(--cc-almacen-qty-error-text)', fontWeight: 700, fontSize: 'var(--cc-sm)' }}

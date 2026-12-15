@@ -68,6 +68,19 @@ export default function SalidasFiltrosModal({
       <FiltroCampo label="N.º salida">
         <input type="text" value={draft.numero_salida} onChange={(e) => set('numero_salida', e.target.value)} placeholder="Código o número…" style={inp} />
       </FiltroCampo>
+
+      <FiltroCampo label="Por regularizar">
+        <select
+          value={draft.por_regularizar || ''}
+          onChange={(e) => set('por_regularizar', e.target.value)}
+          style={inp}
+          data-testid="filtro-por-regularizar"
+        >
+          <option value="">Todas</option>
+          <option value="si">Solo por regularizar</option>
+          <option value="no">Sin marca</option>
+        </select>
+      </FiltroCampo>
     </AlmacenFiltrosModal>
   )
 }

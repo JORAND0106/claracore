@@ -59,4 +59,13 @@ describe('filtros entradas', () => {
       insumo: 'xyz-no-existe',
     }).length, 0)
   })
+
+  it('filtra por regularizar', () => {
+    const marcada = { ...base, id: 3, por_regularizar: true }
+    assert.equal(matchEntradaFiltros(marcada, { ...EMPTY_ENTRADAS_FILTROS, por_regularizar: 'si' }), true)
+    assert.equal(matchEntradaFiltros(base, { ...EMPTY_ENTRADAS_FILTROS, por_regularizar: 'si' }), false)
+    assert.equal(matchEntradaFiltros(marcada, { ...EMPTY_ENTRADAS_FILTROS, por_regularizar: 'no' }), false)
+    assert.equal(matchEntradaFiltros(base, { ...EMPTY_ENTRADAS_FILTROS, por_regularizar: 'no' }), true)
+    assert.equal(countEntradasFiltrosActivos({ ...EMPTY_ENTRADAS_FILTROS, por_regularizar: 'si' }), 1)
+  })
 })

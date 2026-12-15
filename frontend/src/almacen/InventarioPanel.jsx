@@ -116,6 +116,11 @@ function fmtMoneyOrDash(v, hideEco) {
   return fmtMoney(n)
 }
 
+function stockNegativoStyle(money, qty, verEconomicos) {
+  const n = Number(verEconomicos ? money : qty)
+  return Number.isFinite(n) && n < 0 ? { color: 'var(--cc-color-danger)' } : null
+}
+
 function fmtCantidadOValor(money, qty, verEconomicos) {
   if (!verEconomicos) return fmtCant(qty)
   return fmtMoneyOrDash(money, false)
@@ -735,7 +740,7 @@ function FragmentCapitulo({
         {verEconomicos && <td style={num}>—</td>}
         <td style={num}>{fmtCantidadOValor(cap.valor_entradas, cap.entradas, verEconomicos)}</td>
         <td style={num}>{fmtCantidadOValor(cap.valor_salidas, cap.salidas, verEconomicos)}</td>
-        <td style={{ ...num, fontWeight: 700 }}>
+        <td style={{ ...num, fontWeight: 700, ...stockNegativoStyle(cap.valor_stock ?? cap.stock, cap.saldo, verEconomicos) }}>
           {fmtCantidadOValor(cap.valor_stock ?? cap.stock, cap.saldo, verEconomicos)}
         </td>
         {verEconomicos && <td style={num}>{fmtMoneyOrDash(cap.saldo_por_consumir, hideEco)}</td>}
@@ -824,7 +829,7 @@ function FragmentItem({
         )}
         <td style={num}>{fmtCantidadOValor(it.valor_entradas, it.entradas, verEconomicos)}</td>
         <td style={num}>{fmtCantidadOValor(it.valor_salidas, it.salidas, verEconomicos)}</td>
-        <td style={{ ...num, fontWeight: 700 }}>
+        <td style={{ ...num, fontWeight: 700, ...stockNegativoStyle(it.valor_stock ?? it.stock, it.saldo, verEconomicos) }}>
           {fmtCantidadOValor(it.valor_stock ?? it.stock, it.saldo, verEconomicos)}
         </td>
         {verEconomicos && <td style={num}>{fmtMoneyOrDash(it.saldo_por_consumir, hideEco)}</td>}
@@ -953,7 +958,7 @@ function FragmentInsumo({
         <td style={num}>
           {ins.es_mo ? 'N/A' : fmtCantidadOValor(ins.valor_salidas, ins.salidas, verEconomicos)}
         </td>
-        <td style={{ ...num, fontWeight: 600 }}>
+        <td style={{ ...num, fontWeight: 600, ...(ins.es_mo ? null : stockNegativoStyle(ins.valor_stock ?? ins.stock, ins.saldo, verEconomicos)) }}>
           {ins.es_mo ? 'N/A' : fmtCantidadOValor(ins.valor_stock ?? ins.stock, ins.saldo, verEconomicos)}
         </td>
         {verEconomicos && (
@@ -997,7 +1002,7 @@ function FragmentInsumo({
             {verEconomicos && <td style={numOc}>—</td>}
             <td style={numOc}>{fmtCantidadOValor(oc.valor_entradas, oc.entradas, verEconomicos)}</td>
             <td style={numOc}>{fmtCantidadOValor(oc.valor_salidas, oc.salidas, verEconomicos)}</td>
-            <td style={numOc}>{fmtCantidadOValor(oc.valor_stock ?? oc.saldo, oc.saldo, verEconomicos)}</td>
+            <td style={{ ...numOc, ...stockNegativoStyle(oc.valor_stock ?? oc.saldo, oc.saldo, verEconomicos) }}>{fmtCantidadOValor(oc.valor_stock ?? oc.saldo, oc.saldo, verEconomicos)}</td>
             {verEconomicos && <td style={numOc}>—</td>}
           </tr>
         )

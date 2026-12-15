@@ -11,6 +11,7 @@ export const EMPTY_SALIDAS_FILTROS = {
   con_devolucion: '', // '' | 'si' | 'no'
   numero_salida: '',
   por_revisar: '', // '' | 'si' | 'no'
+  por_regularizar: '', // '' | 'si' | 'no'
   q: '', // búsqueda por palabra clave (historial popup)
 }
 
@@ -58,6 +59,12 @@ export function matchSalidaFiltros(row, filtros) {
     if (!row?.por_revisar) return false
   } else if (f.por_revisar === 'no') {
     if (row?.por_revisar) return false
+  }
+
+  if (f.por_regularizar === 'si') {
+    if (!row?.por_regularizar) return false
+  } else if (f.por_regularizar === 'no') {
+    if (row?.por_regularizar) return false
   }
 
   if (f.q) {

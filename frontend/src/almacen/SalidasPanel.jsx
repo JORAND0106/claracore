@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import CcConfirmModal from '../components/CcConfirmModal'
 import SalidaFormModal from './SalidaFormModal'
 import SalidasFiltrosModal from './SalidasFiltrosModal'
+import { COLOR_POR_REGULARIZAR, motivosPorRegularizarTexto } from './porRegularizarHelpers'
 import DevolucionesListModal from './DevolucionesListModal'
 import {
   countSalidasFiltrosActivos,
@@ -337,6 +338,25 @@ export default function SalidasPanel({
               ! Por revisar
             </button>
           )}
+          {puedeValidar && (
+            <button
+              type="button"
+              data-testid="salidas-filtro-por-regularizar"
+              style={{
+                ...ui.btnSecondary,
+                background: filtros.por_regularizar === 'si' ? COLOR_POR_REGULARIZAR : undefined,
+                color: filtros.por_regularizar === 'si' ? '#fff' : undefined,
+                fontWeight: 700,
+              }}
+              title="Solo salidas por regularizar"
+              onClick={() => setFiltros((f) => ({
+                ...f,
+                por_regularizar: f.por_regularizar === 'si' ? '' : 'si',
+              }))}
+            >
+              Por regularizar
+            </button>
+          )}
           <button
             type="button"
             style={ui.btnSecondary}
@@ -413,6 +433,24 @@ export default function SalidasPanel({
                     <td style={ui.td} data-label="N.º">{formatSalidaNumero(s)}</td>
                     <td style={ui.td} data-label="Fecha">{fmtFechaAlmacen(s.fecha_hora_salida) || '—'}</td>
                     <td style={{ ...ui.td, textAlign: 'center' }} data-label="!">
+                      {s.por_regularizar && (
+                        <span
+                          data-testid="salida-badge-por-regularizar"
+                          title={motivosPorRegularizarTexto(s) || 'Por regularizar'}
+                          style={{
+                            display: 'inline-block',
+                            background: COLOR_POR_REGULARIZAR,
+                            color: '#fff',
+                            borderRadius: 6,
+                            fontWeight: 800,
+                            fontSize: 11,
+                            padding: '2px 6px',
+                            marginRight: s.por_revisar ? 4 : 0,
+                          }}
+                        >
+                          REG
+                        </span>
+                      )}
                       {s.por_revisar ? (
                         <button
                           type="button"
@@ -433,7 +471,7 @@ export default function SalidasPanel({
                         >
                           !
                         </button>
-                      ) : '—'}
+                      ) : (s.por_regularizar ? null : '—')}
                     </td>
                     <td style={ui.td} data-label="PK-ID">{s.pk_id || '—'}</td>
                     <td style={ui.td} data-label="Material">{s.material_descripcion || '—'}</td>

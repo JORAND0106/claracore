@@ -138,7 +138,11 @@ def test_service_fuente_bloquea_supera_saldo():
     create = src.split("def create_entrada")[1].split("\ndef ")[0]
     assert "Máximo permitido" in create
     assert "consumida por completo" in create
-    assert "motivos.append(MOTIVO_SUPERA_SALDO" not in create
+    # Soft-path solo bajo sin_restricciones; el hard-block sigue presente.
+    assert "contrato_sin_restricciones" in create
+    assert 'raise ValueError(\n                            f"La cantidad ({qty}) supera el saldo pendiente' in create or (
+        "supera el saldo pendiente" in create and "sin_rest" in create
+    )
     audit = (ROOT / "sql" / "almacen_auditoria_saldos_excedidos.sql").read_text(encoding="utf-8")
     assert "exceso_sobre_oc" in audit
     assert "exceso_bruto_vs_recibido" in audit

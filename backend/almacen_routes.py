@@ -116,6 +116,9 @@ from almacen_service import (
     clear_salida_inmediata_pendiente,
     completar_revision_salida,
     count_salidas_por_revisar,
+    list_por_regularizar,
+    regularizar_entrada,
+    regularizar_salida,
     lookup_entrada_soporte_hash,
     lookup_entrada_por_numero_remision,
     list_entrada_soportes_galeria,
@@ -248,6 +251,7 @@ class ConfigUpdateBody(BaseModel):
     dias_alerta_vencimiento: int = Field(30, ge=1, le=365)
     alerta_saldo_amarillo_pct: float = Field(20, gt=0, le=100)
     alerta_saldo_rojo_pct: float = Field(5, gt=0, le=100)
+    sin_restricciones_consistencia: Optional[bool] = None
 
 
 class SolicitudItemBody(BaseModel):
@@ -488,7 +492,10 @@ def route_put_config(contrato_id: int, body: ConfigUpdateBody, current_user=Depe
     _check_contrato(current_user, contrato_id)
     require_permiso_almacen(current_user, "validar")
     try:
-        return update_config(contrato_id, _uid(current_user), body.model_dump())
+        payload = body.model_dump(exclude_none=True)
+        return update_config(
+            contrato_id, _uid(current_user), payload, current_user=current_user,
+        )
     except ValueError as exc:
         raise _http_value_error(exc) from exc
 
@@ -3156,8 +3163,12 @@ def route_download_disposicion(contrato_id: int, entrada_id: int, current_user=D
 
 
 class SalidaItemBody(BaseModel):
-    entrada_item_id: int
+    entrada_item_id: Optional[int] = None
     cantidad_salida: float = Field(..., gt=0)
+    material_descripcion: Optional[str] = None
+    unidad: Optional[str] = None
+    insumo_id: Optional[int] = None
+    presupuesto_id: Optional[int] = None
 
 
 class SalidaCreateBody(BaseModel):
@@ -3172,6 +3183,11 @@ class SalidaCreateBody(BaseModel):
     # Compat: una sola línea.
     entrada_item_id: Optional[int] = None
     cantidad_salida: Optional[float] = Field(None, gt=0)
+    # Salida sin entrada (solo con flag sin_restricciones_consistencia).
+    material_descripcion: Optional[str] = None
+    unidad: Optional[str] = None
+    insumo_id: Optional[int] = None
+    presupuesto_id: Optional[int] = None
     # Multi-línea: varias filas en un mismo registro.
     items: Optional[List[SalidaItemBody]] = None
     observaciones: Optional[str] = None
@@ -3207,6 +3223,64 @@ def route_count_salidas_por_revisar(contrato_id: int, current_user=Depends(get_c
     _check_contrato(current_user, contrato_id)
     require_lectura_entradas_salidas(current_user)
     return {"count": count_salidas_por_revisar(contrato_id)}
+
+
+@router.get("/{contrato_id}/por-regularizar")
+def route_list_por_regularizar(contrato_id: int, current_user=Depends(get_current_user)):
+    """Panel «Por regularizar». Exige Validar en Entradas y Salidas."""
+    _check_contrato(current_user, contrato_id)
+    require_permiso_entradas_salidas(current_user, "validar")
+    return list_por_regularizar(contrato_id)
+
+
+class RegularizarEntradaBody(BaseModel):
+    orden_compra_id: Optional[int] = None
+
+
+class RegularizarSalidaBody(BaseModel):
+    entrada_item_id: Optional[int] = None
+
+
+@router.post("/{contrato_id}/entradas/{entrada_id}/regularizar")
+def route_regularizar_entrada(
+    contrato_id: int,
+    entrada_id: int,
+    body: RegularizarEntradaBody,
+    current_user=Depends(get_current_user),
+):
+    _check_contrato(current_user, contrato_id)
+    require_permiso_entradas_salidas(current_user, "validar")
+    try:
+        return regularizar_entrada(
+            contrato_id,
+            entrada_id,
+            _uid(current_user),
+            body.model_dump(exclude_none=True),
+            current_user=current_user,
+        )
+    except ValueError as exc:
+        raise _http_value_error(exc) from exc
+
+
+@router.post("/{contrato_id}/salidas/{salida_id}/regularizar")
+def route_regularizar_salida(
+    contrato_id: int,
+    salida_id: int,
+    body: RegularizarSalidaBody,
+    current_user=Depends(get_current_user),
+):
+    _check_contrato(current_user, contrato_id)
+    require_permiso_entradas_salidas(current_user, "validar")
+    try:
+        return regularizar_salida(
+            contrato_id,
+            salida_id,
+            _uid(current_user),
+            body.model_dump(exclude_none=True),
+            current_user=current_user,
+        )
+    except ValueError as exc:
+        raise _http_value_error(exc) from exc
 
 
 @router.post("/{contrato_id}/salidas/{salida_id}/completar-revision")

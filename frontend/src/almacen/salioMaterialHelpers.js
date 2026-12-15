@@ -54,15 +54,17 @@ export function filterLineasDisponibles(lineas, query) {
 /**
  * Consolida líneas con saldo en una tarjeta por material (+ unidad).
  * Guarda `lineas` hijas ordenadas por saldo desc.
+ * Con `includeAgotadas` / `sinRestricciones` conserva líneas con saldo <= 0.
  */
-export function consolidarMaterialesDisponibles(lineas) {
+export function consolidarMaterialesDisponibles(lineas, opts = {}) {
+  const incluirAgotadas = Boolean(opts?.includeAgotadas || opts?.sinRestricciones)
   const map = new Map()
   for (const ln of Array.isArray(lineas) ? lineas : []) {
     const mat = String(ln.material_descripcion || '—').trim() || '—'
     const und = String(ln.unidad || '').trim()
     const key = `${foldSearchText(mat)}|${foldSearchText(und)}`
     const disp = Number(ln.cantidad_disponible) || 0
-    if (disp <= 0) continue
+    if (disp <= 0 && !incluirAgotadas) continue
     let card = map.get(key)
     if (!card) {
       card = {

@@ -459,6 +459,7 @@ def get_config(contrato_id: int) -> dict:
         "dias_alerta_vencimiento": 30,
         "alerta_saldo_amarillo_pct": 20,
         "alerta_saldo_rojo_pct": 5,
+        "sin_restricciones_consistencia": False,
     }
     if rows:
         out = {**base, **rows[0]}
@@ -466,16 +467,19 @@ def get_config(contrato_id: int) -> dict:
             out["alerta_saldo_amarillo_pct"] = 20
         if out.get("alerta_saldo_rojo_pct") is None:
             out["alerta_saldo_rojo_pct"] = 5
+        if out.get("sin_restricciones_consistencia") is None:
+            out["sin_restricciones_consistencia"] = False
         return out
     return base
 
 
-def update_config(contrato_id: int, user_id: int, body: dict) -> dict:
+def update_config(contrato_id: int, user_id: int, body: dict, current_user=None) -> dict:
     sb = _sb()
-    cot = int(body.get("cotizaciones_minimas", 3))
-    dias = int(body.get("dias_alerta_vencimiento", 30))
-    amarillo = float(body.get("alerta_saldo_amarillo_pct", 20))
-    rojo = float(body.get("alerta_saldo_rojo_pct", 5))
+    prev = get_config(contrato_id)
+    cot = int(body.get("cotizaciones_minimas", prev.get("cotizaciones_minimas", 3)))
+    dias = int(body.get("dias_alerta_vencimiento", prev.get("dias_alerta_vencimiento", 30)))
+    amarillo = float(body.get("alerta_saldo_amarillo_pct", prev.get("alerta_saldo_amarillo_pct", 20)))
+    rojo = float(body.get("alerta_saldo_rojo_pct", prev.get("alerta_saldo_rojo_pct", 5)))
     if cot < 1 or cot > 10:
         raise ValueError("cotizaciones_minimas debe estar entre 1 y 10.")
     if dias < 1 or dias > 365:
@@ -495,17 +499,66 @@ def update_config(contrato_id: int, user_id: int, body: dict) -> dict:
         "updated_at": _now_iso(),
         "updated_by": user_id,
     }
+    flag_cambio = None
+    if "sin_restricciones_consistencia" in body:
+        from almacen_sin_restricciones import (
+            contrato_sin_restricciones,
+            require_cambiar_sin_restricciones,
+        )
+        nuevo = bool(
+            body.get("sin_restricciones_consistencia")
+            if isinstance(body.get("sin_restricciones_consistencia"), bool)
+            else contrato_sin_restricciones(
+                {"sin_restricciones_consistencia": body.get("sin_restricciones_consistencia")}
+            )
+        )
+        prev_flag = contrato_sin_restricciones(prev)
+        if nuevo != prev_flag:
+            require_cambiar_sin_restricciones(current_user or {"id": user_id})
+            flag_cambio = (prev_flag, nuevo)
+        row["sin_restricciones_consistencia"] = nuevo
     try:
         sb.table("almacen_config").upsert(row, on_conflict="contrato_id").execute()
     except Exception as exc:
         col = _pgrst_unknown_column(exc)
-        if col in ("alerta_saldo_amarillo_pct", "alerta_saldo_rojo_pct"):
-            for k in ("alerta_saldo_amarillo_pct", "alerta_saldo_rojo_pct"):
+        droppable = (
+            "alerta_saldo_amarillo_pct",
+            "alerta_saldo_rojo_pct",
+            "sin_restricciones_consistencia",
+        )
+        if col in droppable:
+            for k in droppable:
+                if k == "sin_restricciones_consistencia" and k in row and col == k:
+                    raise ValueError(
+                        "Falta la migración de sin_restricciones_consistencia. "
+                        "Ejecute backend/sql/almacen_sin_restricciones_consistencia.sql."
+                    ) from exc
                 row.pop(k, None)
             sb.table("almacen_config").upsert(row, on_conflict="contrato_id").execute()
         else:
             raise
-    return get_config(contrato_id)
+    out = get_config(contrato_id)
+    if flag_cambio is not None:
+        try:
+            from almacen_audit import log_almacen
+            log_almacen(
+                current_user or {"id": user_id, "contrato_id": contrato_id},
+                "CONFIG_SIN_RESTRICCIONES",
+                "almacen_config",
+                contrato_id,
+                detalle={
+                    "contrato_id": contrato_id,
+                    "sin_restricciones_consistencia": flag_cambio[1],
+                    "registro": (
+                        "Activó" if flag_cambio[1] else "Desactivó"
+                    ) + " almacén sin restricciones de consistencia",
+                },
+                valor_anterior={"sin_restricciones_consistencia": flag_cambio[0]},
+                valor_nuevo={"sin_restricciones_consistencia": flag_cambio[1]},
+            )
+        except Exception as exc:
+            _log.warning("log config sin_restricciones: %s", exc)
+    return out
 
 
 def list_presupuesto_items(contrato_id: int) -> List[dict]:
@@ -9230,11 +9283,19 @@ def create_entrada(
         elif oc:
             items_oc = oc.get("items") or []
             if not any(_oc_item_saldos(it)["saldo_cantidad"] > 0.0001 for it in items_oc):
-                num = oc.get("numero_oc")
-                raise ValueError(
-                    f"La OC #{num if num is not None else oc_id} ya está consumida por completo. "
-                    "No admite más entradas."
+                from almacen_sin_restricciones import (
+                    MOTIVO_OC_CONSUMIDA as REG_OC_CONSUMIDA,
+                    contrato_sin_restricciones,
                 )
+                if contrato_sin_restricciones(get_config(contrato_id)):
+                    motivos.append(MOTIVO_OC_CONSUMIDA)
+                    motivos.append(REG_OC_CONSUMIDA)
+                else:
+                    num = oc.get("numero_oc")
+                    raise ValueError(
+                        f"La OC #{num if num is not None else oc_id} ya está consumida por completo. "
+                        "No admite más entradas."
+                    )
             body = _enriquecer_entrada_desde_oc(contrato_id, oc, lineas, body)
     else:
         if pk_id:
@@ -9546,16 +9607,31 @@ def create_entrada(
                 saldos = _oc_item_saldos(oci)
                 pendiente = saldos["saldo_cantidad"]
                 mat_lbl = (oci.get("material_descripcion") or "insumo").strip() or "insumo"
+                from almacen_sin_restricciones import (
+                    MOTIVO_SUPERA_SALDO_OC as REG_SUPERA_SALDO,
+                    contrato_sin_restricciones,
+                    patch_por_regularizar,
+                )
+                sin_rest = contrato_sin_restricciones(get_config(contrato_id))
+                regularizar_motivos: List[str] = []
                 if pendiente <= 0.0001:
-                    raise ValueError(
-                        f"La OC ya no tiene saldo pendiente para «{mat_lbl}». "
-                        "No se admiten más entradas sobre esta línea."
-                    )
-                if qty > pendiente + 0.0001:
-                    raise ValueError(
-                        f"La cantidad ({qty}) supera el saldo pendiente de la OC "
-                        f"para «{mat_lbl}» ({pendiente}). Máximo permitido: {pendiente}."
-                    )
+                    if sin_rest:
+                        motivos.append(MOTIVO_SUPERA_SALDO)
+                        regularizar_motivos.append(REG_SUPERA_SALDO)
+                    else:
+                        raise ValueError(
+                            f"La OC ya no tiene saldo pendiente para «{mat_lbl}». "
+                            "No se admiten más entradas sobre esta línea."
+                        )
+                elif qty > pendiente + 0.0001:
+                    if sin_rest:
+                        motivos.append(MOTIVO_SUPERA_SALDO)
+                        regularizar_motivos.append(REG_SUPERA_SALDO)
+                    else:
+                        raise ValueError(
+                            f"La cantidad ({qty}) supera el saldo pendiente de la OC "
+                            f"para «{mat_lbl}» ({pendiente}). Máximo permitido: {pendiente}."
+                        )
                 valor_linea = producto(qty, oci.get("valor_unitario"))
                 ei_row = {
                     "entrada_id": entrada_id,
@@ -9577,45 +9653,70 @@ def create_entrada(
                     })
 
                 # Actualización condicionada: evita que dos recepciones concurrentes
-                # sumen por encima de la cantidad de la OC.
+                # sumen por encima de la cantidad de la OC (salvo sin restricciones).
                 cant_oc = _to_float(oci.get("cantidad"))
                 new_rec = _to_float(oci.get("cantidad_recibida")) + qty
                 new_val_rec = float(a_decimal(oci.get("valor_recibido")) + a_decimal(valor_linea))
-                cap_recibida = round(cant_oc - qty + 0.0001, 4)
-                upd = (
+                q_upd = (
                     sb.table("almacen_orden_compra_item")
                     .update({
                         "cantidad_recibida": new_rec,
                         "valor_recibido": new_val_rec,
                     })
                     .eq("id", oci_id)
-                    .lte("cantidad_recibida", cap_recibida)
-                    .execute()
                 )
+                if not sin_rest:
+                    cap_recibida = round(cant_oc - qty + 0.0001, 4)
+                    q_upd = q_upd.lte("cantidad_recibida", cap_recibida)
+                upd = q_upd.execute()
                 if not (upd.data or []):
-                    # Releer saldo actual para mensaje claro (carrera o dato obsoleto).
-                    fresh = (
-                        sb.table("almacen_orden_compra_item")
-                        .select("cantidad, cantidad_recibida, material_descripcion")
-                        .eq("id", oci_id)
-                        .limit(1)
-                        .execute()
-                        .data
-                        or []
-                    )
-                    if fresh:
-                        fs = _oc_item_saldos(fresh[0])
+                    if sin_rest:
+                        # Reintento sin tope (carrera benigna bajo excepción).
+                        sb.table("almacen_orden_compra_item").update({
+                            "cantidad_recibida": new_rec,
+                            "valor_recibido": new_val_rec,
+                        }).eq("id", oci_id).execute()
+                    else:
+                        fresh = (
+                            sb.table("almacen_orden_compra_item")
+                            .select("cantidad, cantidad_recibida, material_descripcion")
+                            .eq("id", oci_id)
+                            .limit(1)
+                            .execute()
+                            .data
+                            or []
+                        )
+                        if fresh:
+                            fs = _oc_item_saldos(fresh[0])
+                            raise ValueError(
+                                f"El saldo de la OC para «{mat_lbl}» cambió al registrar "
+                                f"(disponible ahora: {fs['saldo_cantidad']}). "
+                                "Ajuste la cantidad e intente de nuevo."
+                            )
                         raise ValueError(
-                            f"El saldo de la OC para «{mat_lbl}» cambió al registrar "
-                            f"(disponible ahora: {fs['saldo_cantidad']}). "
+                            f"No se pudo reservar saldo de la OC para «{mat_lbl}». "
                             "Ajuste la cantidad e intente de nuevo."
                         )
-                    raise ValueError(
-                        f"No se pudo reservar saldo de la OC para «{mat_lbl}». "
-                        "Ajuste la cantidad e intente de nuevo."
-                    )
                 oci["cantidad_recibida"] = new_rec
                 oci["valor_recibido"] = new_val_rec
+                if regularizar_motivos:
+                    reg_patch = patch_por_regularizar(regularizar_motivos)
+                    try:
+                        sb.table("almacen_entrada").update(reg_patch).eq("id", entrada_id).execute()
+                        entrada_row.update(reg_patch)
+                        from almacen_sin_restricciones import notificar_por_regularizar
+                        notificar_por_regularizar(
+                            sb, contrato_id,
+                            user_id=user_id,
+                            entidad_tipo="entrada",
+                            entidad_id=int(entrada_id),
+                            codigo=codigo_entrada,
+                            material=mat_lbl,
+                            cantidad=qty,
+                            motivos=regularizar_motivos,
+                        )
+                    except Exception as exc:
+                        _log.warning("por_regularizar entrada %s: %s", entrada_id, exc)
 
                 if primera_oci is None:
                     primera_cantidad = qty
@@ -9718,8 +9819,60 @@ def create_entrada(
             if not _pgrst_unknown_column(exc):
                 _log.warning("No se pudo actualizar por_revisar entrada %s: %s", entrada_id, exc)
 
+    # Entrada sin OC bajo sin_restricciones → también «Por regularizar».
+    if MOTIVO_SIN_OC in motivos and not entrada_row.get("por_regularizar"):
+        try:
+            from almacen_sin_restricciones import (
+                MOTIVO_ENTRADA_SIN_OC,
+                contrato_sin_restricciones,
+                patch_por_regularizar,
+                notificar_por_regularizar,
+            )
+            if contrato_sin_restricciones(get_config(contrato_id)):
+                reg_sin_oc = patch_por_regularizar([MOTIVO_ENTRADA_SIN_OC])
+                sb.table("almacen_entrada").update(reg_sin_oc).eq("id", entrada_id).execute()
+                entrada_row.update(reg_sin_oc)
+                mat_lbl = (
+                    (primera_oci or {}).get("material_descripcion")
+                    or (created_items[0].get("material_descripcion") if created_items else None)
+                    or "—"
+                )
+                notificar_por_regularizar(
+                    sb, contrato_id,
+                    user_id=user_id,
+                    entidad_tipo="entrada",
+                    entidad_id=int(entrada_id),
+                    codigo=codigo_entrada,
+                    material=mat_lbl,
+                    cantidad=primera_cantidad or None,
+                    motivos=[MOTIVO_ENTRADA_SIN_OC],
+                )
+        except Exception as exc:
+            _log.warning("por_regularizar entrada sin OC %s: %s", entrada_id, exc)
+
     if oc_id:
         _actualizar_estado_oc(sb, oc_id)
+
+    try:
+        from almacen_sin_restricciones import (
+            avisar_salidas_regularizables,
+            contrato_sin_restricciones,
+        )
+        if contrato_sin_restricciones(get_config(contrato_id)):
+            mat_aviso = (
+                (primera_oci or {}).get("material_descripcion")
+                or (created_items[0].get("material_descripcion") if created_items else None)
+                or ""
+            )
+            if mat_aviso:
+                avisar_salidas_regularizables(
+                    sb, contrato_id,
+                    user_id=user_id,
+                    material=mat_aviso,
+                    entrada_codigo=codigo_entrada,
+                )
+    except Exception as exc:
+        _log.warning("avisar regularizables entrada %s: %s", entrada_id, exc)
 
     pdf_generando = False
     if primera_oci is not None and tipo in ("disposicion", "recibo"):
@@ -11426,12 +11579,14 @@ def _enriquecer_entrada_item_opcion(
     ent: dict,
     it: dict,
     salidas_map: Dict[int, float],
+    *,
+    incluir_agotadas: bool = False,
 ) -> Optional[dict]:
     ei_id = int(it["id"])
     recibida = _cantidad_recibida_entrada_item(sb, ei_id)
     despachada = salidas_map.get(ei_id, 0.0)
     disponible = _disponible_entrada_item(recibida, despachada)
-    if disponible <= 0:
+    if disponible <= 0 and not incluir_agotadas:
         return None
 
     oci_id = it.get("orden_compra_item_id")
@@ -11532,9 +11687,12 @@ def _entradas_disponibles_base(contrato_id: int, pk_id: Optional[str] = None) ->
     """
     Líneas de entrada con saldo despachable.
     Si pk_id se indica, filtra por ubicación efectiva; si no, todas las del contrato.
+    Con sin_restricciones_consistencia incluye líneas agotadas (disponible ≤ 0).
     """
     sb = _sb()
     pk_query = _norm_pk_id(pk_id) if pk_id is not None else ""
+    from almacen_sin_restricciones import contrato_sin_restricciones
+    incluir_agotadas = contrato_sin_restricciones(get_config(contrato_id))
 
     entradas = (
         sb.table("almacen_entrada")
@@ -11570,13 +11728,16 @@ def _entradas_disponibles_base(contrato_id: int, pk_id: Optional[str] = None) ->
         if pk_query and not _pk_id_coincide(pk_eff, pk_query):
             continue
         ent = ent_by_id.get(int(it["entrada_id"]), {})
-        opc = _enriquecer_entrada_item_opcion(sb, contrato_id, ent, it, salidas_map)
+        opc = _enriquecer_entrada_item_opcion(
+            sb, contrato_id, ent, it, salidas_map, incluir_agotadas=incluir_agotadas,
+        )
         if opc:
             opc["pk_id"] = pk_eff
             opc["tramo"] = ubic.get("tramo")
             opc["costado"] = ubic.get("costado")
             opc["abscisa_inicial"] = ubic.get("abscisa_inicial")
             opc["abscisa_final"] = ubic.get("abscisa_final")
+            opc["stock_agotado"] = _to_float(opc.get("cantidad_disponible")) <= 0
             out.append(opc)
     out.sort(key=lambda x: (
         -(int(x.get("numero_entrada") or 0)),
@@ -11774,7 +11935,11 @@ def _generar_pdf_salida(
 
 
 def _normalize_salida_items(body: dict) -> List[dict]:
-    """Acepta items[] o el par legado entrada_item_id + cantidad_salida."""
+    """Acepta items[] o el par legado entrada_item_id + cantidad_salida.
+
+    Sin entrada_item_id (salida huérfana) se permite en el normalizador;
+    _create_salida_single exige el flag sin_restricciones_consistencia.
+    """
     raw = body.get("items")
     if raw is not None:
         if not isinstance(raw, list) or not raw:
@@ -11784,28 +11949,44 @@ def _normalize_salida_items(body: dict) -> List[dict]:
         for i, it in enumerate(raw, start=1):
             if not isinstance(it, dict):
                 raise ValueError(f"Línea #{i}: formato inválido.")
-            eid = it.get("entrada_item_id")
-            if not eid:
-                raise ValueError(f"Línea #{i}: seleccione la entrada de material.")
-            eid = int(eid)
+            eid_raw = it.get("entrada_item_id")
+            qty = _to_float(it.get("cantidad_salida"))
+            if qty <= 0:
+                raise ValueError(f"Línea #{i}: indique una cantidad de salida mayor a cero.")
+            if eid_raw in (None, "", 0):
+                mat = (it.get("material_descripcion") or body.get("material_descripcion") or "").strip()
+                out.append({
+                    "entrada_item_id": None,
+                    "cantidad_salida": qty,
+                    "material_descripcion": mat or None,
+                    "unidad": (it.get("unidad") or body.get("unidad") or "").strip() or None,
+                    "insumo_id": it.get("insumo_id") or body.get("insumo_id"),
+                    "presupuesto_id": it.get("presupuesto_id") or body.get("presupuesto_id"),
+                })
+                continue
+            eid = int(eid_raw)
             if eid in seen:
                 raise ValueError(
                     f"Línea #{i}: la misma entrada no puede repetirse en el mismo registro. "
                     "Combine las cantidades en una sola fila."
                 )
             seen.add(eid)
-            qty = _to_float(it.get("cantidad_salida"))
-            if qty <= 0:
-                raise ValueError(f"Línea #{i}: indique una cantidad de salida mayor a cero.")
             out.append({"entrada_item_id": eid, "cantidad_salida": qty})
         return out
 
     entrada_item_id = body.get("entrada_item_id")
-    if not entrada_item_id:
-        raise ValueError("Seleccione la entrada de material a despachar.")
     qty = _to_float(body.get("cantidad_salida"))
     if qty <= 0:
         raise ValueError("Indique una cantidad de salida mayor a cero.")
+    if entrada_item_id in (None, "", 0):
+        return [{
+            "entrada_item_id": None,
+            "cantidad_salida": qty,
+            "material_descripcion": (body.get("material_descripcion") or "").strip() or None,
+            "unidad": (body.get("unidad") or "").strip() or None,
+            "insumo_id": body.get("insumo_id"),
+            "presupuesto_id": body.get("presupuesto_id"),
+        }]
     return [{"entrada_item_id": int(entrada_item_id), "cantidad_salida": qty}]
 
 
@@ -11848,8 +12029,17 @@ def create_salida(contrato_id: int, user_id: int, body: dict) -> dict:
     for it in items:
         single = dict(body)
         single.pop("items", None)
-        single["entrada_item_id"] = it["entrada_item_id"]
+        single["entrada_item_id"] = it.get("entrada_item_id")
         single["cantidad_salida"] = it["cantidad_salida"]
+        if it.get("entrada_item_id") is None:
+            if it.get("material_descripcion"):
+                single["material_descripcion"] = it["material_descripcion"]
+            if it.get("unidad"):
+                single["unidad"] = it["unidad"]
+            if it.get("insumo_id") not in (None, "", 0):
+                single["insumo_id"] = it["insumo_id"]
+            if it.get("presupuesto_id") not in (None, "", 0):
+                single["presupuesto_id"] = it["presupuesto_id"]
         row = _create_salida_single(contrato_id, user_id, single)
         created.append(row)
         if row.get("entrada_id"):
@@ -11870,19 +12060,230 @@ def create_salida(contrato_id: int, user_id: int, body: dict) -> dict:
     return primaria
 
 
+def _create_salida_orphana(contrato_id: int, user_id: int, body: dict) -> dict:
+    """Salida sin entrada_item_id (solo con flag sin_restricciones_consistencia)."""
+    from almacen_salida_por_revisar import (
+        MOTIVO_SIN_RECEPTOR,
+        MOTIVO_SIN_SECTOR,
+        patch_por_revisar,
+    )
+    from almacen_retroactivo import (
+        assert_fecha_hecho_salida,
+        patch_retroactivo_columns,
+        resolver_flags_retroactivo_create,
+    )
+    from almacen_sin_restricciones import (
+        MOTIVO_SALIDA_SIN_ENTRADA,
+        patch_por_regularizar,
+        notificar_por_regularizar,
+    )
+
+    sb = _sb()
+    qty = _to_float(body.get("cantidad_salida"))
+    if qty <= 0:
+        raise ValueError("Indique una cantidad de salida mayor a cero.")
+    material = (body.get("material_descripcion") or "").strip()
+    if not material:
+        raise ValueError(
+            "Para una salida sin entrada previa indique el material (descripción)."
+        )
+    unidad = (body.get("unidad") or "UND").strip() or "UND"
+    insumo_id = int(body["insumo_id"]) if body.get("insumo_id") not in (None, "", 0) else None
+    presupuesto_id = (
+        int(body["presupuesto_id"]) if body.get("presupuesto_id") not in (None, "", 0) else None
+    )
+    pk_id = _norm_pk_id(body.get("pk_id")) or None
+    receptor_id = body.get("receptor_usuario_id")
+    receptor = None
+    if receptor_id not in (None, "", 0):
+        receptor = _validar_receptor_obra(sb, contrato_id, int(receptor_id))
+        receptor_id = int(receptor_id)
+    else:
+        receptor_id = None
+
+    es_retro, fecha_aprox = resolver_flags_retroactivo_create(
+        sb, contrato_id, user_id, body, current_user=body.get("_current_user"),
+    )
+    if es_retro:
+        raw_fh = (body.get("fecha_hora_salida") or "").strip()
+        if not raw_fh:
+            raise ValueError("En modo Retroactivo la fecha y hora del hecho son obligatorias.")
+        fecha_hora = normalize_fecha_hora_bogota_to_utc_iso(raw_fh)
+        assert_fecha_hecho_salida(sb, contrato_id, fecha_hora)
+    else:
+        fecha_hora = normalize_fecha_hora_bogota_to_utc_iso("")
+        fecha_aprox = False
+
+    motivos: List[str] = []
+    if not pk_id:
+        motivos.append(MOTIVO_SIN_SECTOR)
+    if not receptor_id:
+        motivos.append(MOTIVO_SIN_RECEPTOR)
+    por_rev = patch_por_revisar(motivos)
+    reg_patch = patch_por_regularizar([MOTIVO_SALIDA_SIN_ENTRADA])
+
+    numero_salida = _next_consecutivo(contrato_id, "almacen_salida", "numero_salida")
+    codigo_salida = _format_codigo_salida(contrato_id, numero_salida)
+    salida_row = {
+        "contrato_id": contrato_id,
+        "numero_salida": numero_salida,
+        "codigo": codigo_salida,
+        "fecha_hora_salida": fecha_hora,
+        "receptor_usuario_id": receptor_id,
+        "pk_id": pk_id,
+        "pk_id_id": int(body["pk_id_id"]) if body.get("pk_id_id") else None,
+        "tramo": (body.get("tramo") or "").strip() or None,
+        "costado": (body.get("costado") or "").strip() or None,
+        "abscisa_inicial": (body.get("abscisa_inicial") or "").strip() or None,
+        "abscisa_final": (body.get("abscisa_final") or "").strip() or None,
+        "entrada_item_id": None,
+        "cantidad_salida": qty,
+        "observaciones": (body.get("observaciones") or "").strip() or None,
+        "created_by": user_id,
+        "material_descripcion": material,
+        "unidad": unidad,
+        "insumo_id": insumo_id,
+        "presupuesto_id": presupuesto_id,
+        "por_revisar": por_rev["por_revisar"],
+        "por_revisar_motivos": por_rev["por_revisar_motivos"],
+        "por_regularizar": reg_patch["por_regularizar"],
+        "por_regularizar_motivos": reg_patch["por_regularizar_motivos"],
+    }
+    salida_row = patch_retroactivo_columns(salida_row, es_retro=es_retro, fecha_aprox=fecha_aprox)
+    try:
+        ins = sb.table("almacen_salida").insert(salida_row).execute().data
+    except Exception as exc:
+        col = _pgrst_unknown_column(exc)
+        droppable = (
+            "por_revisar", "por_revisar_motivos",
+            "por_regularizar", "por_regularizar_motivos",
+            "es_retroactivo", "fecha_aproximada",
+            "retroactivo_validado_at", "retroactivo_validado_por",
+            "material_descripcion", "unidad", "insumo_id", "presupuesto_id",
+        )
+        if col in ("por_regularizar", "por_regularizar_motivos", "material_descripcion"):
+            raise ValueError(
+                "Falta la migración de sin restricciones / por regularizar. "
+                "Ejecute backend/sql/almacen_sin_restricciones_consistencia.sql."
+            ) from exc
+        if col in droppable:
+            for k in droppable:
+                salida_row.pop(k, None)
+            if receptor_id is None:
+                raise ValueError("Indique quién recibe el material en obra.") from exc
+            if not pk_id:
+                raise ValueError("Seleccione la ubicación (PK-ID) en el mapa.") from exc
+            ins = sb.table("almacen_salida").insert(salida_row).execute().data
+        else:
+            raise
+    if not ins:
+        raise ValueError("No se pudo registrar la salida.")
+    salida_id = int(ins[0]["id"])
+
+    if presupuesto_id:
+        try:
+            sb.table("almacen_movimiento").insert({
+                "contrato_id": contrato_id,
+                "presupuesto_id": int(presupuesto_id),
+                "material_descripcion": material,
+                "unidad": unidad,
+                "tipo": "salida",
+                "cantidad": qty,
+                "entrada_item_id": None,
+                "referencia_tipo": "salida",
+                "referencia_id": salida_id,
+                "created_by": user_id,
+            }).execute()
+            _upsert_inventario(contrato_id, int(presupuesto_id), material, unidad, -qty, 0)
+        except Exception as exc:
+            _log.warning("movimiento salida huérfana %s: %s", salida_id, exc)
+
+    desp_names = _map_usuario_nombres(sb, [user_id])
+    despachador = desp_names.get(int(user_id), "—")
+    desp_firma = None
+    desp_rows = sb.table("usuarios").select("firma_imagen_url").eq("id", user_id).limit(1).execute().data or []
+    if desp_rows:
+        desp_firma = desp_rows[0].get("firma_imagen_url")
+    receptor_nombre = (receptor or {}).get("label") or "—"
+    receptor_firma = (receptor or {}).get("firma_imagen_url")
+    pdf_ctx = {
+        "numero_oc": None,
+        "insumo_label": material,
+        "presupuesto_label": "—",
+        "unidad": unidad,
+        "receptor_nombre": receptor_nombre,
+        "receptor_firma": receptor_firma,
+        "despachador_nombre": despachador,
+        "despachador_firma": desp_firma,
+    }
+
+    def _pdf_salida_background() -> None:
+        try:
+            _generar_pdf_salida(contrato_id, salida_id, {**salida_row, "id": salida_id}, pdf_ctx)
+        except Exception as exc:
+            _log.warning("PDF salida huérfana %s: %s", salida_id, exc)
+
+    threading.Thread(target=_pdf_salida_background, daemon=True).start()
+
+    try:
+        notificar_por_regularizar(
+            sb, contrato_id,
+            user_id=user_id,
+            entidad_tipo="salida",
+            entidad_id=int(salida_id),
+            codigo=codigo_salida or f"Sal-{numero_salida}",
+            material=material,
+            cantidad=qty,
+            motivos=[MOTIVO_SALIDA_SIN_ENTRADA],
+        )
+    except Exception as exc:
+        _log.warning("notify salida huérfana %s: %s", salida_id, exc)
+
+    _invalidar_graficos_inventario(contrato_id)
+    return {
+        **salida_row,
+        "id": salida_id,
+        "entrada_id": None,
+        "codigo_entrada": None,
+        "receptor_nombre": receptor_nombre if receptor_id else None,
+        "despachador_nombre": despachador,
+        "material_descripcion": material,
+        "unidad": unidad,
+        "insumo_label": material,
+        "presupuesto_label": "—",
+        "numero_oc": None,
+        "cantidad_disponible_restante": None,
+        "alerta_proximidad_consumo": None,
+        "pdf_generando": True,
+        "tiene_pdf_salida": False,
+        "por_revisar": por_rev["por_revisar"],
+        "por_revisar_motivos": por_rev["por_revisar_motivos"],
+        "por_regularizar": True,
+        "por_regularizar_motivos": reg_patch["por_regularizar_motivos"],
+    }
+
+
 def _create_salida_single(contrato_id: int, user_id: int, body: dict) -> dict:
     from almacen_salida_por_revisar import (
         MOTIVO_SIN_RECEPTOR,
         MOTIVO_SIN_SECTOR,
         patch_por_revisar,
     )
+    from almacen_sin_restricciones import (
+        MOTIVO_SUPERA_RECIBIDO,
+        contrato_sin_restricciones,
+        patch_por_regularizar,
+    )
 
     sb = _sb()
     pk_id = _norm_pk_id(body.get("pk_id")) or None
 
     entrada_item_id = body.get("entrada_item_id")
-    if not entrada_item_id:
-        raise ValueError("Seleccione la entrada de material a despachar.")
+    sin_rest = contrato_sin_restricciones(get_config(contrato_id))
+    if entrada_item_id in (None, "", 0):
+        if not sin_rest:
+            raise ValueError("Seleccione la entrada de material a despachar.")
+        return _create_salida_orphana(contrato_id, user_id, body)
     entrada_item_id = int(entrada_item_id)
 
     qty = _to_float(body.get("cantidad_salida"))
@@ -11941,6 +12342,7 @@ def _create_salida_single(contrato_id: int, user_id: int, body: dict) -> dict:
     recibida = _cantidad_recibida_entrada_item(sb, entrada_item_id)
     despachada = salidas_map.get(entrada_item_id, 0.0)
     disponible = _disponible_entrada_item(recibida, despachada)
+    regularizar_motivos: List[str] = []
 
     if es_retro:
         raw_fh = (body.get("fecha_hora_salida") or "").strip()
@@ -11948,29 +12350,38 @@ def _create_salida_single(contrato_id: int, user_id: int, body: dict) -> dict:
             raise ValueError("En modo Retroactivo la fecha y hora del hecho son obligatorias.")
         fecha_hora = normalize_fecha_hora_bogota_to_utc_iso(raw_fh)
         dt_hecho = assert_fecha_hecho_salida(sb, contrato_id, fecha_hora)
-        # Stock a la fecha del hecho (permite capturar en desorden respecto al reloj actual).
-        assert_salida_coherente_con_entrada(
-            sb,
-            ent,
-            fecha_hora_salida=dt_hecho,
-            cantidad=qty,
-            entrada_item_id=entrada_item_id,
-            cantidad_recibida=recibida,
-        )
-        # Tope global: nunca superar lo recibido menos lo ya despachado neto.
-        if qty > disponible + 1e-9:
-            raise ValueError(
-                f"La cantidad a despachar ({qty}) supera el disponible actual ({disponible}) "
-                f"de esta entrada. Máximo permitido: {disponible}."
+        try:
+            assert_salida_coherente_con_entrada(
+                sb,
+                ent,
+                fecha_hora_salida=dt_hecho,
+                cantidad=qty,
+                entrada_item_id=entrada_item_id,
+                cantidad_recibida=recibida,
             )
+        except ValueError:
+            if not sin_rest:
+                raise
+            regularizar_motivos.append(MOTIVO_SUPERA_RECIBIDO)
+        if qty > disponible + 1e-9:
+            if sin_rest:
+                regularizar_motivos.append(MOTIVO_SUPERA_RECIBIDO)
+            else:
+                raise ValueError(
+                    f"La cantidad a despachar ({qty}) supera el disponible actual ({disponible}) "
+                    f"de esta entrada. Máximo permitido: {disponible}."
+                )
     else:
         fecha_hora = normalize_fecha_hora_bogota_to_utc_iso("")
         fecha_aprox = False
         if qty > disponible + 1e-9:
-            raise ValueError(
-                f"La cantidad a despachar ({qty}) supera el disponible para salida ({disponible}) "
-                f"de esta entrada. Máximo permitido: {disponible}."
-            )
+            if sin_rest:
+                regularizar_motivos.append(MOTIVO_SUPERA_RECIBIDO)
+            else:
+                raise ValueError(
+                    f"La cantidad a despachar ({qty}) supera el disponible para salida ({disponible}) "
+                    f"de esta entrada. Máximo permitido: {disponible}."
+                )
 
     motivos: List[str] = []
     if not pk_id:
@@ -11978,6 +12389,7 @@ def _create_salida_single(contrato_id: int, user_id: int, body: dict) -> dict:
     if not receptor_id:
         motivos.append(MOTIVO_SIN_RECEPTOR)
     por_rev = patch_por_revisar(motivos)
+    reg_patch = patch_por_regularizar(regularizar_motivos)
 
     numero_salida = _next_consecutivo(contrato_id, "almacen_salida", "numero_salida")
     codigo_salida = _format_codigo_salida(contrato_id, numero_salida)
@@ -12000,6 +12412,8 @@ def _create_salida_single(contrato_id: int, user_id: int, body: dict) -> dict:
         "created_by": user_id,
         "por_revisar": por_rev["por_revisar"],
         "por_revisar_motivos": por_rev["por_revisar_motivos"],
+        "por_regularizar": reg_patch["por_regularizar"],
+        "por_regularizar_motivos": reg_patch["por_regularizar_motivos"],
     }
     salida_row = patch_retroactivo_columns(salida_row, es_retro=es_retro, fecha_aprox=fecha_aprox)
     try:
@@ -12012,13 +12426,19 @@ def _create_salida_single(contrato_id: int, user_id: int, body: dict) -> dict:
             "retroactivo_validado_at",
             "retroactivo_validado_por",
         )
+        reg_cols = ("por_regularizar", "por_regularizar_motivos")
         if col in retro_cols and es_retro:
             raise ValueError(
                 "Falta la migración de modo Retroactivo en la base de datos. "
                 "Ejecute backend/sql/almacen_modo_retroactivo.sql y NOTIFY pgrst, 'reload schema'."
             ) from exc
-        if col in ("por_revisar", "por_revisar_motivos", *retro_cols):
-            for k in ("por_revisar", "por_revisar_motivos", *retro_cols):
+        if col in reg_cols and reg_patch["por_regularizar"]:
+            raise ValueError(
+                "Falta la migración de sin restricciones / por regularizar. "
+                "Ejecute backend/sql/almacen_sin_restricciones_consistencia.sql."
+            ) from exc
+        if col in ("por_revisar", "por_revisar_motivos", *retro_cols, *reg_cols):
+            for k in ("por_revisar", "por_revisar_motivos", *retro_cols, *reg_cols):
                 salida_row.pop(k, None)
             if receptor_id is None:
                 raise ValueError(
@@ -12042,6 +12462,8 @@ def _create_salida_single(contrato_id: int, user_id: int, body: dict) -> dict:
     salida_id = int(ins[0]["id"])
     salida_row["por_revisar"] = por_rev["por_revisar"]
     salida_row["por_revisar_motivos"] = por_rev["por_revisar_motivos"]
+    salida_row["por_regularizar"] = reg_patch["por_regularizar"]
+    salida_row["por_regularizar_motivos"] = reg_patch["por_regularizar_motivos"]
 
     material = "—"
     unidad = "UND"
@@ -12162,6 +12584,22 @@ def _create_salida_single(contrato_id: int, user_id: int, body: dict) -> dict:
     disponible_restante = _disponible_entrada_item(recibida, despachada + qty)
     alerta_proximidad = _alerta_proximidad_consumo(recibida, disponible_restante)
 
+    if regularizar_motivos:
+        try:
+            from almacen_sin_restricciones import notificar_por_regularizar
+            notificar_por_regularizar(
+                sb, contrato_id,
+                user_id=user_id,
+                entidad_tipo="salida",
+                entidad_id=int(salida_id),
+                codigo=codigo_salida or f"Sal-{numero_salida}",
+                material=material,
+                cantidad=qty,
+                motivos=regularizar_motivos,
+            )
+        except Exception as exc:
+            _log.warning("por_regularizar salida %s: %s", salida_id, exc)
+
     _invalidar_graficos_inventario(contrato_id)
     return {
         **salida_row,
@@ -12181,6 +12619,8 @@ def _create_salida_single(contrato_id: int, user_id: int, body: dict) -> dict:
         "tiene_pdf_salida": False,
         "por_revisar": por_rev["por_revisar"],
         "por_revisar_motivos": por_rev["por_revisar_motivos"],
+        "por_regularizar": reg_patch["por_regularizar"],
+        "por_regularizar_motivos": reg_patch["por_regularizar_motivos"],
     }
 
 
@@ -12193,6 +12633,7 @@ def list_salidas(contrato_id: int) -> List[dict]:
         "observaciones, receptor_usuario_id, created_by, created_at, "
         "salida_pdf_blob_path, salida_pdf_nombre, salida_pdf_mime, "
         "por_revisar, por_revisar_motivos, "
+        "por_regularizar, por_regularizar_motivos, material_descripcion, unidad, "
         "es_retroactivo, fecha_aproximada, retroactivo_validado_at, retroactivo_validado_por"
     )
     try:
@@ -12209,6 +12650,7 @@ def list_salidas(contrato_id: int) -> List[dict]:
         col = _pgrst_unknown_column(exc)
         if col in (
             "por_revisar", "por_revisar_motivos",
+            "por_regularizar", "por_regularizar_motivos", "material_descripcion", "unidad",
             "es_retroactivo", "fecha_aproximada",
             "retroactivo_validado_at", "retroactivo_validado_por",
         ):
@@ -12253,6 +12695,259 @@ def count_salidas_por_revisar(contrato_id: int) -> int:
         if col in ("por_revisar", "por_revisar_motivos"):
             return 0
         raise
+
+
+def list_por_regularizar(contrato_id: int) -> dict:
+    """Panel de pendientes «Por regularizar» (entradas + salidas)."""
+    sb = _sb()
+    entradas: List[dict] = []
+    salidas: List[dict] = []
+    try:
+        entradas = (
+            sb.table("almacen_entrada")
+            .select(
+                "id, codigo, numero_entrada, fecha_entrada, proveedor_id, proveedor_nombre_texto, "
+                "orden_compra_id, por_regularizar, por_regularizar_motivos, created_at, created_by"
+            )
+            .eq("contrato_id", contrato_id)
+            .eq("por_regularizar", True)
+            .order("created_at", desc=True)
+            .execute()
+            .data
+            or []
+        )
+    except Exception as exc:
+        if not _pgrst_unknown_column(exc):
+            _log.warning("list_por_regularizar entradas: %s", exc)
+    try:
+        salidas = (
+            sb.table("almacen_salida")
+            .select(
+                "id, codigo, numero_salida, fecha_hora_salida, entrada_item_id, cantidad_salida, "
+                "material_descripcion, unidad, por_regularizar, por_regularizar_motivos, "
+                "created_at, created_by"
+            )
+            .eq("contrato_id", contrato_id)
+            .eq("por_regularizar", True)
+            .order("created_at", desc=True)
+            .execute()
+            .data
+            or []
+        )
+    except Exception as exc:
+        if not _pgrst_unknown_column(exc):
+            _log.warning("list_por_regularizar salidas: %s", exc)
+
+    def _motivos_lower(row: dict) -> str:
+        return (row.get("por_regularizar_motivos") or "").lower()
+
+    contadores = {
+        "salidas_sin_entrada": sum(
+            1 for s in salidas if "sin entrada" in _motivos_lower(s)
+        ),
+        "salidas_supera_recibido": sum(
+            1 for s in salidas if "supera lo recibido" in _motivos_lower(s)
+        ),
+        "entradas_sin_oc": sum(
+            1 for e in entradas if "sin oc" in _motivos_lower(e) or "sin orden" in _motivos_lower(e)
+        ),
+        "entradas_supera_saldo": sum(
+            1 for e in entradas if "saldo" in _motivos_lower(e)
+        ),
+        "total_entradas": len(entradas),
+        "total_salidas": len(salidas),
+        "total": len(entradas) + len(salidas),
+    }
+    return {
+        "contadores": contadores,
+        "entradas": entradas,
+        "salidas": salidas,
+    }
+
+
+def regularizar_entrada(
+    contrato_id: int,
+    entrada_id: int,
+    user_id: int,
+    body: Optional[dict] = None,
+    current_user=None,
+) -> dict:
+    """Asocia OC faltante / limpia marca «Por regularizar» en una entrada."""
+    body = body or {}
+    sb = _sb()
+    rows = (
+        sb.table("almacen_entrada")
+        .select("*")
+        .eq("id", int(entrada_id))
+        .eq("contrato_id", int(contrato_id))
+        .limit(1)
+        .execute()
+        .data
+        or []
+    )
+    if not rows:
+        raise ValueError("Entrada no encontrada.")
+    ent = rows[0]
+    if not ent.get("por_regularizar"):
+        return get_entrada(contrato_id, entrada_id, incluir_movimientos=False)
+
+    patch: Dict[str, Any] = {
+        "por_regularizar": False,
+        "por_regularizar_motivos": None,
+        "regularizado_at": _now_iso(),
+        "regularizado_por": int(user_id),
+    }
+    oc_id = body.get("orden_compra_id")
+    if oc_id not in (None, "", 0):
+        oc_id = int(oc_id)
+        oc = get_orden_compra(contrato_id, oc_id)
+        if not oc:
+            raise ValueError("Orden de compra no encontrada.")
+        patch["orden_compra_id"] = oc_id
+        if oc.get("proveedor_id") and not ent.get("proveedor_id"):
+            patch["proveedor_id"] = oc["proveedor_id"]
+
+    try:
+        sb.table("almacen_entrada").update(patch).eq("id", int(entrada_id)).execute()
+    except Exception as exc:
+        col = _pgrst_unknown_column(exc)
+        if col in ("por_regularizar", "por_regularizar_motivos", "regularizado_at", "regularizado_por"):
+            raise ValueError(
+                "Falta la migración de por regularizar. "
+                "Ejecute backend/sql/almacen_sin_restricciones_consistencia.sql."
+            ) from exc
+        raise
+
+    try:
+        from almacen_audit import log_almacen
+        log_almacen(
+            current_user or {"id": user_id, "contrato_id": contrato_id},
+            "REGULARIZAR_ENTRADA",
+            "entrada",
+            entrada_id,
+            detalle={
+                "codigo": ent.get("codigo") or ent.get("numero_entrada"),
+                "orden_compra_id": patch.get("orden_compra_id"),
+                "motivos_previos": ent.get("por_regularizar_motivos"),
+            },
+            valor_anterior={
+                "por_regularizar": True,
+                "por_regularizar_motivos": ent.get("por_regularizar_motivos"),
+            },
+            valor_nuevo={"por_regularizar": False},
+        )
+    except Exception as exc:
+        _log.warning("log regularizar entrada: %s", exc)
+
+    return get_entrada(contrato_id, entrada_id, incluir_movimientos=False)
+
+
+def regularizar_salida(
+    contrato_id: int,
+    salida_id: int,
+    user_id: int,
+    body: Optional[dict] = None,
+    current_user=None,
+) -> dict:
+    """Asocia entrada_item_id a una salida huérfana / limpia «Por regularizar».
+
+    No crea movimiento adicional: el stock ya se descontó al registrar la salida.
+    Solo enlaza la FK para que el disponible de la entrada refleje el consumo.
+    """
+    body = body or {}
+    sb = _sb()
+    rows = (
+        sb.table("almacen_salida")
+        .select("*")
+        .eq("id", int(salida_id))
+        .eq("contrato_id", int(contrato_id))
+        .limit(1)
+        .execute()
+        .data
+        or []
+    )
+    if not rows:
+        raise ValueError("Salida no encontrada.")
+    sal = rows[0]
+    if not sal.get("por_regularizar"):
+        return get_salida(contrato_id, salida_id)
+
+    patch: Dict[str, Any] = {
+        "por_regularizar": False,
+        "por_regularizar_motivos": None,
+        "regularizado_at": _now_iso(),
+        "regularizado_por": int(user_id),
+    }
+    ei_id = body.get("entrada_item_id")
+    if ei_id not in (None, "", 0):
+        ei_id = int(ei_id)
+        ei_rows = (
+            sb.table("almacen_entrada_item")
+            .select("id, entrada_id")
+            .eq("id", ei_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if not ei_rows:
+            raise ValueError("La línea de entrada no existe.")
+        ent_ok = (
+            sb.table("almacen_entrada")
+            .select("id")
+            .eq("id", int(ei_rows[0]["entrada_id"]))
+            .eq("contrato_id", int(contrato_id))
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if not ent_ok:
+            raise ValueError("La entrada no pertenece a este contrato.")
+        patch["entrada_item_id"] = ei_id
+    elif not sal.get("entrada_item_id"):
+        # Salida sin entrada: exigir asociación para regularizar.
+        raise ValueError(
+            "Indique la línea de entrada (entrada_item_id) para asociar esta salida."
+        )
+
+    try:
+        sb.table("almacen_salida").update(patch).eq("id", int(salida_id)).execute()
+    except Exception as exc:
+        col = _pgrst_unknown_column(exc)
+        if col in ("por_regularizar", "por_regularizar_motivos", "regularizado_at", "regularizado_por"):
+            raise ValueError(
+                "Falta la migración de por regularizar. "
+                "Ejecute backend/sql/almacen_sin_restricciones_consistencia.sql."
+            ) from exc
+        raise
+
+    try:
+        from almacen_audit import log_almacen
+        log_almacen(
+            current_user or {"id": user_id, "contrato_id": contrato_id},
+            "REGULARIZAR_SALIDA",
+            "salida",
+            salida_id,
+            detalle={
+                "codigo": sal.get("codigo") or sal.get("numero_salida"),
+                "entrada_item_id": patch.get("entrada_item_id") or sal.get("entrada_item_id"),
+                "motivos_previos": sal.get("por_regularizar_motivos"),
+                "sin_movimiento_extra": True,
+            },
+            valor_anterior={
+                "por_regularizar": True,
+                "entrada_item_id": sal.get("entrada_item_id"),
+            },
+            valor_nuevo={
+                "por_regularizar": False,
+                "entrada_item_id": patch.get("entrada_item_id") or sal.get("entrada_item_id"),
+            },
+        )
+    except Exception as exc:
+        _log.warning("log regularizar salida: %s", exc)
+
+    return get_salida(contrato_id, salida_id)
 
 
 def completar_revision_salida(

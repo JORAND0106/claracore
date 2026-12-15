@@ -16,6 +16,10 @@ import {
   useAlmacenCompact,
   useAlmacenTheme,
 } from './almacenShared'
+import {
+  COLOR_POR_REGULARIZAR,
+  motivosPorRegularizarTexto,
+} from './porRegularizarHelpers'
 
 const TIPO_LABEL = {
   disposicion: 'Disposición',
@@ -238,6 +242,24 @@ export default function EntradaDetalleModal({
                     {s.codigo || (s.numero_salida != null ? `Sal-${s.numero_salida}` : `#${s.id || s.salida_id}`)}
                   </span>
                 ))}
+              </div>
+            )}
+            {ent.por_regularizar && (
+              <div
+                data-testid="entrada-por-regularizar-banner"
+                style={{
+                  marginBottom: 12,
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: '#ffedd5',
+                  border: `1px solid ${COLOR_POR_REGULARIZAR}`,
+                  color: '#7c2d12',
+                  fontWeight: 700,
+                }}
+              >
+                <span style={{ marginRight: 8 }}>!</span>
+                Por regularizar
+                {motivosPorRegularizarTexto(ent) ? ` · ${motivosPorRegularizarTexto(ent)}` : ''}
               </div>
             )}
             {(ent.por_revisar || ent.alerta_silenciosa_codigo) && (

@@ -356,8 +356,16 @@ def _render_copia_html(
     numero = salida.get("codigo") or salida.get("numero_salida") or "—"
     fecha_hora = _fmt_fecha_hora(salida.get("fecha_hora_salida"))
     from almacen_retroactivo import leyenda_pdf_retroactivo
+    from almacen_sin_restricciones import leyenda_pdf_por_regularizar
     leyenda_retro = leyenda_pdf_retroactivo(salida)
-    retro_row = _row("Nota:", _esc(leyenda_retro)) if leyenda_retro else ""
+    leyenda_reg = leyenda_pdf_por_regularizar(salida)
+    notas = []
+    if leyenda_reg:
+        notas.append(leyenda_reg)
+    if leyenda_retro:
+        notas.append(leyenda_retro)
+    nota_txt = " · ".join(notas) if notas else ""
+    retro_row = _row("Nota:", _esc(nota_txt)) if nota_txt else ""
 
     firmas = (
         f'<div class="firmas-stack">'

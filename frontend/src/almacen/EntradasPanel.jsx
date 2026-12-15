@@ -7,6 +7,12 @@ import EntradaRegistroTablet from './EntradaRegistroTablet'
 import SalioMaterialPopup from './SalioMaterialPopup'
 import { buildPrefillSalidaInmediata } from './salidaInmediataHelpers'
 import EntradasFiltrosModal from './EntradasFiltrosModal'
+import PorRegularizarPanel from './PorRegularizarPanel'
+import {
+  COLOR_POR_REGULARIZAR,
+  COLOR_POR_REGULARIZAR_TEXTO,
+  motivosPorRegularizarTexto,
+} from './porRegularizarHelpers'
 import {
   countEntradasFiltrosActivos,
   EMPTY_ENTRADAS_FILTROS,
@@ -118,10 +124,19 @@ export default function EntradasPanel({
   const [pendientesRetro, setPendientesRetro] = useState(0)
   const [seleccionRetro, setSeleccionRetro] = useState(() => new Set())
   const [fechaHechoPersistida, setFechaHechoPersistida] = useState('')
+  const [cfg, setCfg] = useState(null)
+  const [cfgConfirmar, setCfgConfirmar] = useState(null)
+  const [cfgBusy, setCfgBusy] = useState(false)
+  const [porRegularizarOpen, setPorRegularizarOpen] = useState(false)
   const userId = permisos?.userId
   const contratoId = permisos?.contratoId
   const puedeEntrada = puedeRegistrarEntradaAlmacen(permisos)
     || (modoRegistro === MODO_RETROACTIVO && Boolean(permisos?.editar) && Boolean(retroEstado?.puede_usar_modo))
+
+  const puedeValidarEntsal = Boolean(permisos?.validar)
+  const puedeToggleSinRestricciones = puedeValidarEntsal
+    && Boolean(permisos?.esContratistaGerencial || permisos?.esDesarrollador)
+  const sinRestricciones = Boolean(cfg?.sin_restricciones_consistencia)
 
   const listaFiltrada = useMemo(
     () => filterEntradasLista(lista, filtros),
@@ -146,6 +161,35 @@ export default function EntradasPanel({
         .catch(() => setPendientesRetro(0))
     }
   }, [api, puedeRevisar, userId, contratoId])
+
+  const reloadCfg = useCallback(() => {
+    api.getConfig().then(setCfg).catch(() => setCfg(null))
+  }, [api])
+
+  useEffect(() => { reloadCfg() }, [reloadCfg])
+
+  const aplicarSinRestricciones = async () => {
+    if (!cfgConfirmar || !cfg) return
+    setCfgBusy(true)
+    setError('')
+    try {
+      const next = await api.updateConfig({
+        cotizaciones_minimas: Number(cfg.cotizaciones_minimas) || 3,
+        dias_alerta_vencimiento: Number(cfg.dias_alerta_vencimiento) || 30,
+        alerta_saldo_amarillo_pct: Number(cfg.alerta_saldo_amarillo_pct) || 20,
+        alerta_saldo_rojo_pct: Number(cfg.alerta_saldo_rojo_pct) || 5,
+        sin_restricciones_consistencia: cfgConfirmar.valor,
+      })
+      setCfg((prev) => ({ ...(prev || cfg), ...(next || {}), sin_restricciones_consistencia: cfgConfirmar.valor }))
+      setCfgConfirmar(null)
+      await reload()
+    } catch (err) {
+      setError(err.message || 'No se pudo actualizar la configuración')
+      setCfgConfirmar(null)
+    } finally {
+      setCfgBusy(false)
+    }
+  }
 
   const solicitarEliminar = (e, entrada) => {
     e.stopPropagation()
@@ -241,6 +285,36 @@ export default function EntradasPanel({
               ! Por revisar
             </button>
           )}
+          {puedeValidarEntsal && (
+            <button
+              type="button"
+              data-testid="filtro-rapido-por-regularizar"
+              style={{
+                ...ui.btnSecondary,
+                background: filtros.por_regularizar === 'si' ? COLOR_POR_REGULARIZAR : undefined,
+                color: filtros.por_regularizar === 'si' ? '#fff' : undefined,
+                fontWeight: 700,
+              }}
+              title="Solo entradas por regularizar"
+              onClick={() => setFiltros((f) => ({
+                ...f,
+                por_regularizar: f.por_regularizar === 'si' ? '' : 'si',
+              }))}
+            >
+              Por regularizar
+            </button>
+          )}
+          {puedeValidarEntsal && (
+            <button
+              type="button"
+              data-testid="por-regularizar-abrir"
+              style={ui.btnSecondary}
+              onClick={() => setPorRegularizarOpen(true)}
+              title="Ver y regularizar movimientos marcados"
+            >
+              Regularizar…
+            </button>
+          )}
           <button
             type="button"
             style={ui.btnSecondary}
@@ -276,6 +350,21 @@ export default function EntradasPanel({
       </div>
 
       {error && <div style={{ color: '#dc2626', marginBottom: 12 }}>{error}</div>}
+
+      {puedeToggleSinRestricciones && cfg && (
+        <label
+          data-testid="config-sin-restricciones"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 12, fontWeight: 600, cursor: 'pointer' }}
+        >
+          <input
+            type="checkbox"
+            checked={sinRestricciones}
+            disabled={cfgBusy}
+            onChange={(ev) => setCfgConfirmar({ valor: ev.target.checked })}
+          />
+          Sin restricciones de consistencia
+        </label>
+      )}
 
       <RetroactivoModoBar
         estado={retroEstado}
@@ -514,6 +603,27 @@ export default function EntradasPanel({
                       data-label="Por revisar"
                       title={e.por_revisar_motivos || e.alerta_silenciosa_detalle || ''}
                     >
+                      {e.por_regularizar && (
+                        <span
+                          data-testid="entrada-badge-por-regularizar"
+                          title={motivosPorRegularizarTexto(e) || 'Por regularizar'}
+                          style={{
+                            display: 'inline-flex',
+                            padding: '0 6px',
+                            height: 22,
+                            marginRight: (e.por_revisar || e.alerta_silenciosa_codigo) ? 4 : 0,
+                            borderRadius: 999,
+                            background: COLOR_POR_REGULARIZAR,
+                            color: '#fff',
+                            fontWeight: 800,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 11,
+                          }}
+                        >
+                          REG
+                        </span>
+                      )}
                       {(e.por_revisar || e.alerta_silenciosa_codigo) ? (
                         <span style={{
                           display: 'inline-flex',
@@ -530,7 +640,7 @@ export default function EntradasPanel({
                         >
                           !
                         </span>
-                      ) : '—'}
+                      ) : (e.por_regularizar ? null : '—')}
                     </td>
                     {verAlertas && (
                       <td style={{ ...tdAlert, textAlign: 'center', color: '#d97706' }} data-label="Alerta" title={e.alerta_silenciosa_detalle || ''}>
@@ -621,6 +731,38 @@ export default function EntradasPanel({
             setFiltrosOpen(false)
           }}
         />
+      )}
+
+      {porRegularizarOpen && (
+        <PorRegularizarPanel
+          api={api}
+          ui={ui}
+          theme={t}
+          puedeRegularizar={puedeValidarEntsal}
+          onClose={() => setPorRegularizarOpen(false)}
+          onChanged={() => {
+            invalidateSalidasCache(permisos?.contratoId)
+            reload()
+            onSalidaMutated?.()
+          }}
+        />
+      )}
+
+      {cfgConfirmar && (
+        <CcConfirmModal
+          theme={t}
+          tipo="warn"
+          titulo="Sin restricciones de consistencia"
+          confirmar={cfgConfirmar.valor ? 'Activar' : 'Desactivar'}
+          cancelar="Cancelar"
+          procesando={cfgBusy}
+          onCancel={() => { if (!cfgBusy) setCfgConfirmar(null) }}
+          onConfirm={aplicarSinRestricciones}
+        >
+          {cfgConfirmar.valor
+            ? 'Se permitirá registrar entradas y salidas que superen saldos o stock; quedarán marcadas «Por regularizar». ¿Activar?'
+            : 'Se volverán a aplicar las validaciones de saldo y stock en entradas y salidas. ¿Desactivar?'}
+        </CcConfirmModal>
       )}
 
       {despachadorOpen && (
