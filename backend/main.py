@@ -3339,24 +3339,75 @@ _VM_COBRADO_NIVEL_COL = {i: f"cobrado_nivel{i}" for i in range(1, 7)}
 _VM_NR_NIVEL_COL = {i: f"no_revisado_nivel{i}" for i in range(3, 7)}
 
 
-def _sicoe_enlace_soporte_tiene_urls(raw) -> bool:
-    """True si `enlace_soporte` (JSON array, string suelto o lista) tiene al menos una URL no vacía."""
+def _sicoe_parse_enlaces_soporte(raw) -> list:
+    """Lista de URLs desde `enlace_soporte` (JSON array, string suelto o lista)."""
     if raw is None:
-        return False
+        return []
     if isinstance(raw, (list, tuple)):
-        return any(str(x).strip() for x in raw)
+        return [str(x) for x in raw if str(x).strip()]
     s = str(raw).strip()
     if not s or s in ("[]", "null", "None"):
-        return False
+        return []
     try:
         parsed = json.loads(s)
     except (TypeError, ValueError, json.JSONDecodeError):
-        return True
+        return [s]
     if isinstance(parsed, list):
-        return any(str(x).strip() for x in parsed)
-    if parsed is None:
+        return [str(x) for x in parsed if str(x).strip()]
+    if parsed is None or parsed == "":
+        return []
+    return [str(parsed)]
+
+
+def _sicoe_enlace_soporte_tiene_urls(raw) -> bool:
+    """True si `enlace_soporte` (JSON array, string suelto o lista) tiene al menos una URL no vacía."""
+    return bool(_sicoe_parse_enlaces_soporte(raw))
+
+
+def _sicoe_urls_enlace_equivalentes(a, b) -> bool:
+    return str(a or "").strip().lower() == str(b or "").strip().lower()
+
+
+def _sicoe_url_enlace_es_valida(url: str) -> bool:
+    s = str(url or "").strip()
+    if not s:
         return False
-    return bool(str(parsed).strip())
+    try:
+        from urllib.parse import urlparse
+        p = urlparse(s)
+        return bool(p.scheme and p.netloc)
+    except Exception:
+        return False
+
+
+def _sicoe_append_enlace_soporte(raw, url_nueva: str) -> dict:
+    """
+    Agrega un link a la biblioteca sin reemplazar ni duplicar.
+    Retorna {enlaces, enlace_raw, added, ya_existe}.
+    """
+    url = str(url_nueva or "").strip()
+    prev = _sicoe_parse_enlaces_soporte(raw)
+    if not url:
+        return {
+            "enlaces": prev,
+            "enlace_raw": json.dumps(prev, ensure_ascii=False) if prev else None,
+            "added": False,
+            "ya_existe": False,
+        }
+    if any(_sicoe_urls_enlace_equivalentes(u, url) for u in prev):
+        return {
+            "enlaces": prev,
+            "enlace_raw": json.dumps(prev, ensure_ascii=False) if prev else None,
+            "added": False,
+            "ya_existe": True,
+        }
+    enlaces = prev + [url]
+    return {
+        "enlaces": enlaces,
+        "enlace_raw": json.dumps(enlaces, ensure_ascii=False),
+        "added": True,
+        "ya_existe": False,
+    }
 
 
 def _sicoe_reporte_geojson_tiene_dibujo(dg) -> bool:
@@ -30455,6 +30506,141 @@ def actualizar_reporte(contrato_id: int, reporte_id: int, body: ReporteCreate, c
         pass
     return out
 
+
+class EnlaceSoporteMasivoBody(BaseModel):
+    """Asignar el mismo link de Biblioteca de soportes a varios reportes."""
+    reporte_ids: List[int]
+    url: str
+
+
+@app.post("/sicoe-obra/{contrato_id}/reportes/enlace-soporte-masivo")
+def asignar_enlace_soporte_masivo(
+    contrato_id: int,
+    body: EnlaceSoporteMasivoBody,
+    current_user=Depends(get_current_user),
+):
+    """
+    Agrega `url` a la Biblioteca de soportes de cada reporte (append, sin reemplazar).
+    Si el reporte ya tiene el mismo link, no se duplica.
+    """
+    url = str(body.url or "").strip()
+    if not _sicoe_url_enlace_es_valida(url):
+        raise HTTPException(status_code=400, detail="Ingresa una URL válida (debe comenzar con https://)")
+    ids = []
+    seen = set()
+    for raw_id in body.reporte_ids or []:
+        try:
+            rid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if rid in seen:
+            continue
+        seen.add(rid)
+        ids.append(rid)
+    if not ids:
+        raise HTTPException(status_code=400, detail="Seleccione al menos un reporte")
+    if len(ids) > 200:
+        raise HTTPException(status_code=400, detail="Máximo 200 reportes por operación")
+
+    agregados = []
+    ya_tenian = []
+    fallidos = []
+    uid = int(current_user.get("sub") or current_user.get("id", 0) or 0)
+
+    for rid in ids:
+        try:
+            def _prev(rep_id=rid):
+                return (
+                    supabase.table("so_reportes")
+                    .select("id, numero_reporte, enlace_soporte, contrato_id")
+                    .eq("id", rep_id)
+                    .eq("contrato_id", contrato_id)
+                    .limit(1)
+                    .execute()
+                    .data
+                )
+            rows = supabase_execute(_prev) or []
+            if not rows:
+                fallidos.append({
+                    "id": rid,
+                    "numero_reporte": None,
+                    "motivo": "Reporte no encontrado en el contrato",
+                })
+                continue
+            prev = rows[0]
+            num = prev.get("numero_reporte")
+            patch = _sicoe_append_enlace_soporte(prev.get("enlace_soporte"), url)
+            if patch["ya_existe"]:
+                ya_tenian.append({"id": rid, "numero_reporte": num})
+                continue
+            if not patch["added"]:
+                fallidos.append({
+                    "id": rid,
+                    "numero_reporte": num,
+                    "motivo": "No se pudo preparar el link",
+                })
+                continue
+
+            def _upd(rep_id=rid, enlace_raw=patch["enlace_raw"], user_id=uid):
+                return (
+                    supabase.table("so_reportes")
+                    .update({
+                        "enlace_soporte": enlace_raw,
+                        "updated_at": "now()",
+                        "modificado_por": user_id,
+                    })
+                    .eq("id", rep_id)
+                    .eq("contrato_id", contrato_id)
+                    .execute()
+                    .data
+                )
+            updated = supabase_execute(_upd) or []
+            if not updated:
+                fallidos.append({
+                    "id": rid,
+                    "numero_reporte": num,
+                    "motivo": "No se pudo guardar el link",
+                })
+                continue
+            out = updated[0]
+            agregados.append({
+                "id": rid,
+                "numero_reporte": out.get("numero_reporte") or num,
+                "enlace_soporte": out.get("enlace_soporte") or patch["enlace_raw"],
+                "tiene_enlace_soporte": True,
+            })
+            try:
+                u_log = _audit_user_contrato(current_user, contrato_id)
+                registrar_log(
+                    u_log,
+                    "EDITAR",
+                    "SICOE",
+                    "reporte",
+                    str(rid),
+                    {
+                        "numero_reporte": out.get("numero_reporte") or num,
+                        "accion": "enlace_soporte_masivo",
+                    },
+                    valor_anterior=_so_reporte_audit_snapshot(prev),
+                    valor_nuevo=_so_reporte_audit_snapshot(out),
+                )
+            except Exception:
+                pass
+        except HTTPException:
+            raise
+        except Exception as exc:
+            fallidos.append({
+                "id": rid,
+                "numero_reporte": None,
+                "motivo": str(exc)[:200] or "Error al actualizar",
+            })
+
+    return {
+        "agregados": agregados,
+        "ya_tenian": ya_tenian,
+        "fallidos": fallidos,
+        "url": url,
+    }
 
 
 def _sicoe_persistir_hallazgos_lista(contrato_id: int, hallazgos: list, current_user=None) -> list:
