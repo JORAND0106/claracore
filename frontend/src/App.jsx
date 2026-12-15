@@ -205,6 +205,12 @@ import {
   SICOE_MASIVO_REPORTE_MAX,
 } from './modules/sicoe-obra/sicoeMasivoReporteHelpers.js'
 import {
+  parseEnlacesSoporteReporte,
+  sicoeTieneEnlaceSoporte,
+  sicoeUrlEnlaceEsValida,
+  sicoeMensajeResultadoEnlaceMasivo,
+} from './modules/sicoe-obra/sicoeEnlaceSoporteHelpers.js'
+import {
   sicoeAppendFSicoeToSearchParams,
   sicoeBundleFromAppState,
   sicoeBundleTieneCriteriosUsuario,
@@ -467,23 +473,6 @@ function _sicoeFeaturePkId(f) {
   const p = f?.properties
   if (!p) return ''
   return String(p.PK_ID ?? p.pk_id ?? p.Layer ?? p.layer ?? p.Name ?? '').trim()
-}
-
-/** Misma semántica que en portada SICOE: `enlace_soporte` JSON array o string suelto. */
-function parseEnlacesSoporteReporte(raw) {
-  if (raw == null || raw === '') return []
-  try {
-    const p = JSON.parse(raw)
-    if (Array.isArray(p)) return p.map(String).filter(Boolean)
-    return [String(p)]
-  } catch {
-    return [String(raw)]
-  }
-}
-
-/** True si la biblioteca de soportes (cabecera o raw) tiene al menos un enlace. */
-function sicoeTieneEnlaceSoporte(raw) {
-  return parseEnlacesSoporteReporte(raw).length > 0
 }
 
 /**
@@ -11554,9 +11543,13 @@ function ModuloSicoeObra({
 
   const perm = permisoReporteCantidades(usuario, contrato_id)
   const puedeEliminarReporteCantidades = esUsuarioDesarrollador(usuario) || !!(perm?.eliminar)
-  const [borradoresSelIds, setBorradoresSelIds] = useState(() => new Set())
+  const [reportesSelIds, setReportesSelIds] = useState(() => new Set())
   const [confirmEliminarBorradores, setConfirmEliminarBorradores] = useState(null)
   const [eliminandoBorradores, setEliminandoBorradores] = useState(false)
+  const [modalEnlaceSoporteMasivo, setModalEnlaceSoporteMasivo] = useState(null)
+  // { open, url, aplicando, errorUrl }
+  const [avisoEnlaceSoporteMasivo, setAvisoEnlaceSoporteMasivo] = useState(null)
+  // { title, message }
   const nivelInfo = determinarNivelValidacion(usuario, contrato_id, nivelesContrato)
   const estadosReporteFiltro = useMemo(
     () => sicoeEstadosReporteFiltro(usuario, nivelInfo, contrato_id),
@@ -11921,6 +11914,7 @@ function ModuloSicoeObra({
     if (!tieneParametrosBusquedaSicoe(nuevosFiltros, capas)) {
       if (nuevoOffset === 0) {
         setReportes([])
+        setReportesSelIds(new Set())
         setHayMas(false)
         setOffsetActual(0)
         setBusquedaRealizada(false)
@@ -11938,8 +11932,12 @@ function ModuloSicoeObra({
       const { reportes: lista, hay_mas } = await buscarReportesOffline(
         contrato_id, filtrosOff, nuevoOffset, 50, capas, capasOpEff
       )
-      if (nuevoOffset === 0) setReportesConPlanillaTopo(lista)
-      else setReportesConPlanillaTopo(prev => [...prev, ...lista])
+      if (nuevoOffset === 0) {
+        setReportesSelIds(new Set())
+        setReportesConPlanillaTopo(lista)
+      } else {
+        setReportesConPlanillaTopo(prev => [...prev, ...lista])
+      }
       setHayMas(hay_mas)
       setOffsetActual(nuevoOffset + 50)
       setBusquedaRealizada(true)
@@ -12017,6 +12015,7 @@ function ModuloSicoeObra({
       if (!seqVigente) return null
       setErrorGrillaBusqueda(null)
       if (nuevoOffset === 0) {
+        setReportesSelIds(new Set())
         setReportesConPlanillaTopo(lista)
       } else {
         setReportesConPlanillaTopo((prev) => [...prev, ...lista])
@@ -13778,13 +13777,17 @@ function ModuloSicoeObra({
     })),
     [reportesMostrados, usuario, puedeEliminarReporteCantidades],
   )
+  const reportesSelLista = useMemo(
+    () => reportesMostrados.filter((r) => reportesSelIds.has(r.id)),
+    [reportesMostrados, reportesSelIds],
+  )
   const borradoresSelLista = useMemo(
-    () => borradoresEliminables.filter((r) => borradoresSelIds.has(r.id)),
-    [borradoresEliminables, borradoresSelIds],
+    () => borradoresEliminables.filter((r) => reportesSelIds.has(r.id)),
+    [borradoresEliminables, reportesSelIds],
   )
 
-  const toggleBorradorSel = useCallback((id, on) => {
-    setBorradoresSelIds((prev) => {
+  const toggleReporteSel = useCallback((id, on) => {
+    setReportesSelIds((prev) => {
       const next = new Set(prev)
       if (on) next.add(id)
       else next.delete(id)
@@ -13792,14 +13795,97 @@ function ModuloSicoeObra({
     })
   }, [])
 
-  const toggleTodosBorradoresSel = useCallback(() => {
-    setBorradoresSelIds((prev) => {
-      if (borradoresEliminables.length === 0) return prev
-      const allOn = borradoresEliminables.every((r) => prev.has(r.id))
+  const toggleTodosReportesSel = useCallback(() => {
+    setReportesSelIds((prev) => {
+      if (reportesMostrados.length === 0) return prev
+      const allOn = reportesMostrados.every((r) => prev.has(r.id))
       if (allOn) return new Set()
-      return new Set(borradoresEliminables.map((r) => r.id))
+      return new Set(reportesMostrados.map((r) => r.id))
     })
-  }, [borradoresEliminables])
+  }, [reportesMostrados])
+
+  const abrirModalEnlaceSoporteMasivo = useCallback(() => {
+    if (!reportesSelLista.length || !isOnline) return
+    setModalEnlaceSoporteMasivo({ open: true, url: '', aplicando: false, errorUrl: '' })
+  }, [reportesSelLista.length, isOnline])
+
+  const aplicarEnlaceSoporteMasivo = useCallback(async () => {
+    const modal = modalEnlaceSoporteMasivo
+    if (!modal?.open || modal.aplicando || !contrato_id) return
+    const url = String(modal.url || '').trim()
+    if (!sicoeUrlEnlaceEsValida(url)) {
+      setModalEnlaceSoporteMasivo((prev) => prev && ({
+        ...prev,
+        errorUrl: 'Ingresa una URL válida (debe comenzar con https://)',
+      }))
+      return
+    }
+    const targets = reportesSelLista.slice()
+    if (!targets.length) return
+    setModalEnlaceSoporteMasivo((prev) => prev && ({ ...prev, aplicando: true, errorUrl: '' }))
+    try {
+      const res = await fetch(
+        `${API_URL}/sicoe-obra/${contrato_id}/reportes/enlace-soporte-masivo`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${getToken()}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            reporte_ids: targets.map((r) => r.id),
+            url,
+          }),
+        },
+      )
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const motivo = typeof data?.detail === 'string' && data.detail.trim()
+          ? data.detail.trim()
+          : `No se pudo agregar el link (${res.status}).`
+        setModalEnlaceSoporteMasivo(null)
+        setAvisoEnlaceSoporteMasivo({
+          title: 'No se pudo agregar el link',
+          message: motivo,
+        })
+        return
+      }
+      const agregados = Array.isArray(data.agregados) ? data.agregados : []
+      const yaTenian = Array.isArray(data.ya_tenian) ? data.ya_tenian : []
+      const fallidos = Array.isArray(data.fallidos) ? data.fallidos : []
+      if (agregados.length) {
+        const byId = new Map(agregados.map((a) => [a.id, a]))
+        setReportes((prev) => prev.map((r) => {
+          const a = byId.get(r.id)
+          if (!a) return r
+          return {
+            ...r,
+            enlace_soporte: a.enlace_soporte != null ? a.enlace_soporte : r.enlace_soporte,
+            tiene_enlace_soporte: true,
+          }
+        }))
+        setReportesSelIds(new Set())
+      }
+      setModalEnlaceSoporteMasivo(null)
+      setAvisoEnlaceSoporteMasivo({
+        title: fallidos.length && !agregados.length && !yaTenian.length
+          ? 'No se pudo agregar el link'
+          : 'Link de soportes',
+        message: sicoeMensajeResultadoEnlaceMasivo({ agregados, yaTenian, fallidos }),
+      })
+    } catch (e) {
+      setModalEnlaceSoporteMasivo(null)
+      setAvisoEnlaceSoporteMasivo({
+        title: 'No se pudo agregar el link',
+        message: e?.message || 'Error de red',
+      })
+    }
+  }, [
+    modalEnlaceSoporteMasivo,
+    contrato_id,
+    reportesSelLista,
+    API_URL,
+  ])
 
   const ejecutarEliminarBorradores = useCallback(async (lista) => {
     const targets = (lista || []).filter((r) => sicoeEsBorradorReporte(r))
@@ -13831,7 +13917,7 @@ function ModuloSicoeObra({
         })
       }
       setReportes((prev) => prev.filter((r) => !okIds.has(r.id)))
-      setBorradoresSelIds(new Set())
+      setReportesSelIds(new Set())
       setConfirmEliminarBorradores(null)
       if (okIds.size && typeof refrescarMatrizValidacionDashboard === 'function') {
         try { refrescarMatrizValidacionDashboard() } catch { /* noop */ }
@@ -15791,31 +15877,67 @@ function ModuloSicoeObra({
             </span>
           </div>
         )}
-        {/* Header grid — sticky (desktop) */}
-        {borradoresEliminables.length > 0 && (
+        {/* Acciones sobre selección (link soportes / eliminar borradores) */}
+        {(reportesSelLista.length > 0 || borradoresEliminables.length > 0) && (
           <div style={{
             display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
             padding: '8px 16px', borderBottom: `1px solid ${t.border}`,
             background: t.bg, fontSize: 'var(--cc-sm)', color: t.textMuted,
           }}>
             <span style={{ fontWeight: 600 }}>
-              {borradoresEliminables.length} borrador(es) eliminable(s)
-              {borradoresSelLista.length > 0 ? ` · ${borradoresSelLista.length} seleccionado(s)` : ''}
+              {reportesSelLista.length > 0
+                ? `${reportesSelLista.length} reporte(s) seleccionado(s)`
+                : `${borradoresEliminables.length} borrador(es) eliminable(s)`}
+              {borradoresEliminables.length > 0 && reportesSelLista.length > 0
+                ? ` · ${borradoresEliminables.length} borrador(es) eliminable(s)`
+                : ''}
             </span>
-            <button
-              type="button"
-              disabled={borradoresSelLista.length === 0 || eliminandoBorradores}
-              onClick={() => setConfirmEliminarBorradores(borradoresSelLista)}
-              title="Eliminar borradores seleccionados"
-              style={{
-                background: borradoresSelLista.length ? '#B91C1C' : t.border,
-                color: '#fff', border: 'none', borderRadius: 8,
-                padding: '6px 12px', fontWeight: 700, cursor: borradoresSelLista.length ? 'pointer' : 'not-allowed',
-                opacity: eliminandoBorradores ? 0.65 : 1,
-              }}
-            >
-              🗑️ Eliminar seleccionados
-            </button>
+            {reportesSelLista.length > 0 && (
+              <button
+                type="button"
+                data-testid="sicoe-enlace-soportes-masivo-btn"
+                disabled={!isOnline}
+                onClick={abrirModalEnlaceSoporteMasivo}
+                title={isOnline
+                  ? 'Agregar link de soportes a los reportes seleccionados'
+                  : 'Disponible con conexión'}
+                aria-label="Agregar link de soportes a los seleccionados"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: sicoeCompact ? 44 : 36,
+                  height: sicoeCompact ? 44 : 36,
+                  background: isOnline ? `${t.primary}18` : t.border,
+                  color: isOnline ? t.primary : t.textMuted,
+                  border: `1px solid ${isOnline ? `${t.primary}55` : t.border}`,
+                  borderRadius: 8,
+                  cursor: isOnline ? 'pointer' : 'not-allowed',
+                  opacity: isOnline ? 1 : 0.65,
+                  padding: 0,
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21.44 11.05l-8.49 8.49a5.25 5.25 0 01-7.42-7.42l9.19-9.19a3.5 3.5 0 014.95 4.95l-9.2 9.19a1.75 1.75 0 01-2.47-2.47l8.49-8.48" />
+                </svg>
+              </button>
+            )}
+            {borradoresEliminables.length > 0 && (
+              <button
+                type="button"
+                disabled={borradoresSelLista.length === 0 || eliminandoBorradores}
+                onClick={() => setConfirmEliminarBorradores(borradoresSelLista)}
+                title="Eliminar borradores seleccionados"
+                style={{
+                  background: borradoresSelLista.length ? '#B91C1C' : t.border,
+                  color: '#fff', border: 'none', borderRadius: 8,
+                  padding: '6px 12px', fontWeight: 700, cursor: borradoresSelLista.length ? 'pointer' : 'not-allowed',
+                  opacity: eliminandoBorradores ? 0.65 : 1,
+                }}
+              >
+                🗑️ Eliminar seleccionados
+              </button>
+            )}
           </div>
         )}
         <div className="cc-sicoe-reportes-grid" style={{
@@ -15825,13 +15947,13 @@ function ModuloSicoeObra({
           padding:'10px 16px', borderBottom:`1px solid ${t.border}`,
           fontSize:'var(--cc-label)', fontWeight:'700', color:t.textMuted, letterSpacing:'0.5px',
           position:'sticky', top:0, zIndex:9, background:t.bgCard, borderRadius:'12px 12px 0 0' }}>
-          <div title="Seleccionar borradores">
-            {borradoresEliminables.length > 0 ? (
+          <div title="Seleccionar reportes">
+            {reportesMostrados.length > 0 ? (
               <input
                 type="checkbox"
-                checked={borradoresEliminables.length > 0 && borradoresEliminables.every((r) => borradoresSelIds.has(r.id))}
-                onChange={toggleTodosBorradoresSel}
-                aria-label="Seleccionar todos los borradores"
+                checked={reportesMostrados.length > 0 && reportesMostrados.every((r) => reportesSelIds.has(r.id))}
+                onChange={toggleTodosReportesSel}
+                aria-label="Seleccionar todos los reportes"
                 onClick={(e) => e.stopPropagation()}
               />
             ) : null}
@@ -16018,14 +16140,12 @@ function ModuloSicoeObra({
             onMouseEnter={e => { e.currentTarget.style.background = sinDibujo ? sinDibujoCols.backgroundHover : t.bg }}
             onMouseLeave={e => { e.currentTarget.style.background = sinDibujo ? sinDibujoCols.background : 'transparent' }}>
             <div onClick={(e) => e.stopPropagation()} style={{ display:'flex', alignItems:'center' }}>
-              {sicoePuedeEliminarBorrador(usuario, rep, { permisoEliminar: puedeEliminarReporteCantidades }) ? (
-                <input
-                  type="checkbox"
-                  checked={borradoresSelIds.has(rep.id)}
-                  onChange={(e) => toggleBorradorSel(rep.id, e.target.checked)}
-                  aria-label={`Seleccionar borrador #${rep.numero_reporte}`}
-                />
-              ) : null}
+              <input
+                type="checkbox"
+                checked={reportesSelIds.has(rep.id)}
+                onChange={(e) => toggleReporteSel(rep.id, e.target.checked)}
+                aria-label={`Seleccionar reporte #${rep.numero_reporte}`}
+              />
             </div>
             <div style={{ fontWeight:'700', color:t.primary, display:'flex', alignItems:'center', gap:4, minWidth:0 }}>
               <span>#{rep.numero_reporte}</span>
@@ -16192,15 +16312,13 @@ function ModuloSicoeObra({
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'flex-start' }}>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 800, color: t.primary, fontSize: 'var(--cc-md)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      {sicoePuedeEliminarBorrador(usuario, rep, { permisoEliminar: puedeEliminarReporteCantidades }) && (
-                        <input
-                          type="checkbox"
-                          checked={borradoresSelIds.has(rep.id)}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => toggleBorradorSel(rep.id, e.target.checked)}
-                          aria-label={`Seleccionar borrador #${rep.numero_reporte}`}
-                        />
-                      )}
+                      <input
+                        type="checkbox"
+                        checked={reportesSelIds.has(rep.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => toggleReporteSel(rep.id, e.target.checked)}
+                        aria-label={`Seleccionar reporte #${rep.numero_reporte}`}
+                      />
                       <span>#{rep.numero_reporte}</span>
                       <SicoeIconoSoporteAdjunto
                         tiene={!!rep.tiene_enlace_soporte || sicoeTieneEnlaceSoporte(rep.enlace_soporte)}
@@ -16297,6 +16415,166 @@ function ModuloSicoeObra({
           </p>
         </CcConfirmModal>
       )}
+
+      {modalEnlaceSoporteMasivo?.open && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9600,
+            background: t.overlay || 'rgba(0,0,0,0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={() => {
+            if (!modalEnlaceSoporteMasivo.aplicando) setModalEnlaceSoporteMasivo(null)
+          }}
+          role="presentation"
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 440,
+              background: t.bgCard,
+              border: `1px solid ${t.border}`,
+              borderRadius: 16,
+              boxShadow: '0 20px 60px rgba(0,0,0,0.4)',
+              overflow: 'hidden',
+            }}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sicoe-enlace-soportes-masivo-title"
+            data-testid="sicoe-enlace-soportes-masivo-modal"
+          >
+            <CcModalBrandHeader theme={t} />
+            <div style={{ padding: '14px 18px', borderBottom: `1px solid ${t.border}`, display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'flex-start' }}>
+              <div>
+                <div id="sicoe-enlace-soportes-masivo-title" style={{ fontSize: 'var(--cc-md)', fontWeight: 900, color: t.text }}>
+                  Link de soportes
+                </div>
+                <div style={{ fontSize: 'var(--cc-caption)', color: t.textMuted, marginTop: 4 }}>
+                  Se agregará a {reportesSelLista.length} reporte{reportesSelLista.length === 1 ? '' : 's'} seleccionado{reportesSelLista.length === 1 ? '' : 's'}
+                  {' '}(sin reemplazar ni duplicar los que ya tengan).
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={modalEnlaceSoporteMasivo.aplicando}
+                onClick={() => setModalEnlaceSoporteMasivo(null)}
+                aria-label="Cerrar"
+                style={{ background: 'transparent', border: 'none', fontSize: 22, color: t.textMuted, cursor: modalEnlaceSoporteMasivo.aplicando ? 'not-allowed' : 'pointer' }}
+              >
+                ✕
+              </button>
+            </div>
+            <div style={{ padding: '16px 18px 8px' }}>
+              <label style={{ display: 'block', fontSize: 'var(--cc-label)', fontWeight: 700, color: t.textMuted, marginBottom: 6 }}>
+                URL del repositorio
+              </label>
+              <input
+                type="url"
+                value={modalEnlaceSoporteMasivo.url || ''}
+                disabled={modalEnlaceSoporteMasivo.aplicando}
+                autoFocus
+                placeholder="https://drive.google.com/..."
+                onChange={(e) => {
+                  const v = e.target.value
+                  setModalEnlaceSoporteMasivo((prev) => prev && ({
+                    ...prev,
+                    url: v,
+                    errorUrl: v && !sicoeUrlEnlaceEsValida(v)
+                      ? 'Ingresa una URL válida (debe comenzar con https://)'
+                      : '',
+                  }))
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !modalEnlaceSoporteMasivo.aplicando) {
+                    e.preventDefault()
+                    void aplicarEnlaceSoporteMasivo()
+                  }
+                }}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  background: t.bg,
+                  border: `1px solid ${
+                    modalEnlaceSoporteMasivo.errorUrl
+                      ? '#EF4444'
+                      : (modalEnlaceSoporteMasivo.url && sicoeUrlEnlaceEsValida(modalEnlaceSoporteMasivo.url) ? '#10B981' : t.border)
+                  }`,
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  color: t.text,
+                  fontSize: 'var(--cc-sm)',
+                }}
+              />
+              {modalEnlaceSoporteMasivo.errorUrl ? (
+                <div style={{ fontSize: 'var(--cc-label)', color: '#EF4444', marginTop: 6 }}>
+                  ⚠️ {modalEnlaceSoporteMasivo.errorUrl}
+                </div>
+              ) : null}
+            </div>
+            <div style={{ padding: '12px 18px 18px', display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                disabled={modalEnlaceSoporteMasivo.aplicando}
+                onClick={() => setModalEnlaceSoporteMasivo(null)}
+                style={{
+                  background: t.bg,
+                  border: `1px solid ${t.border}`,
+                  borderRadius: 8,
+                  padding: '9px 16px',
+                  color: t.textMuted,
+                  cursor: modalEnlaceSoporteMasivo.aplicando ? 'not-allowed' : 'pointer',
+                  fontWeight: 600,
+                  fontSize: 'var(--cc-sm)',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                data-testid="sicoe-enlace-soportes-masivo-confirmar"
+                disabled={
+                  modalEnlaceSoporteMasivo.aplicando
+                  || !sicoeUrlEnlaceEsValida(modalEnlaceSoporteMasivo.url)
+                }
+                onClick={() => { void aplicarEnlaceSoporteMasivo() }}
+                style={{
+                  background: t.primary,
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '9px 16px',
+                  fontWeight: 700,
+                  fontSize: 'var(--cc-sm)',
+                  cursor:
+                    modalEnlaceSoporteMasivo.aplicando || !sicoeUrlEnlaceEsValida(modalEnlaceSoporteMasivo.url)
+                      ? 'not-allowed'
+                      : 'pointer',
+                  opacity:
+                    modalEnlaceSoporteMasivo.aplicando || !sicoeUrlEnlaceEsValida(modalEnlaceSoporteMasivo.url)
+                      ? 0.55
+                      : 1,
+                }}
+              >
+                {modalEnlaceSoporteMasivo.aplicando ? 'Agregando…' : 'Agregar link'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <SicoeMensajeModal
+        open={!!avisoEnlaceSoporteMasivo}
+        onClose={() => setAvisoEnlaceSoporteMasivo(null)}
+        t={t}
+        title={avisoEnlaceSoporteMasivo?.title || 'Link de soportes'}
+        message={avisoEnlaceSoporteMasivo?.message || ''}
+      />
 
       {/* ── Modal Configurar Semanas Iniciales ── */}
       {modalIniciarSem && (
