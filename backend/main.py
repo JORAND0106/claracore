@@ -34695,9 +34695,11 @@ def sicoe_cantidades_por_item(
 
     # Select liviano para consolidada / CPI (sin historiales de gráfico/foto: no se
     # usan en esta vista y en contratos grandes hinchan la respuesta hasta cortarla).
+    # es_varilla / diametro / peso: necesarios para columnas y Cant Total = L×Peso×C.
     cols = (
         "id,reporte_id,numero_registro,capitulo,item_numero,item_descripcion,unidad,"
-        "competencia,longitud,ancho,espesor,cantidad,cantidad_total,observacion,"
+        "competencia,longitud,ancho,espesor,cantidad,cantidad_total,"
+        "es_varilla,diametro_varilla,peso_kg_m,observacion,"
         "foto_url,foto_numero,grafico_url,grafico_numero,"
         "tramo,infraestructura,calzada,margen,abs_inicio,abs_final,nodo_ini,nodo_fin,"
         "pk_id_id,civ,ubicacion,coord_lat,coord_lng,bloqueado,acta_rpo_id,semana_id,"

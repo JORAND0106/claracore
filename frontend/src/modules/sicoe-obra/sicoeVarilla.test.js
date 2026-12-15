@@ -70,12 +70,48 @@ describe('sicoeVarilla', () => {
     assert.equal(sicoeKgPendienteRecaptura({ unidad: 'Kg', es_varilla: false }), false)
   })
 
-  it('headers y celdas: Ancho = kg/m (3 dp)', () => {
+  it('headers y celdas varilla: Diámetro + Peso (3 dp)', () => {
     const vars = [{ es_varilla: true, diametro_varilla: '1/2', peso_kg_m: 0.99, ancho: null }]
     assert.equal(sicoeHeadersMedicion(vars).modo, 'varilla')
-    assert.equal(sicoeHeadersMedicion(vars).col2, 'Ancho')
+    assert.equal(sicoeHeadersMedicion(vars).col2, 'Diámetro')
+    assert.equal(sicoeHeadersMedicion(vars).col3, 'Peso')
     const cel = sicoeMedicionCeldasDisplay(vars[0])
-    assert.equal(cel.col2, '0.994')
-    assert.equal(cel.col3, '—')
+    assert.equal(cel.col2, 'Ø 1/2')
+    assert.equal(cel.col3, '0.994')
+  })
+
+  it('caso captura reporte 90: L×Peso×C con Ø 1/2 (no L×C)', () => {
+    // #606: 2,05 × 0,994 × 4 = 8,15 (pantalla sin peso mostraba 8,20)
+    assert.equal(
+      calcularCantidadRegistro({
+        es_varilla: true,
+        longitud: 2.05,
+        diametro_varilla: '1/2',
+        peso_kg_m: 0.99,
+        cantidad: 4,
+        unidad: 'kg',
+      }),
+      8.15,
+    )
+    assert.equal(
+      calcularCantidadRegistro({
+        es_varilla: true,
+        longitud: 7,
+        diametro_varilla: '1/2',
+        peso_kg_m: 0.99,
+        cantidad: 9,
+        unidad: 'kg',
+      }),
+      62.62,
+    )
+    assert.notEqual(
+      calcularCantidadRegistro({
+        es_varilla: false,
+        longitud: 2.05,
+        cantidad: 4,
+        unidad: 'kg',
+      }),
+      8.15,
+    )
   })
 })

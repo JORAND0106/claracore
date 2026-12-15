@@ -18,7 +18,7 @@ import {
   textoTramoTooltip,
 } from './sicoeCantidadesGrillaHelpers'
 import { pastelDeEstadoValidacion, estadoNivelRegistro } from './sicoeReporteItemsTablaHelpers'
-import { sicoeMedicionCeldasDisplay } from './sicoeVarilla.js'
+import { sicoeHeadersMedicion, sicoeMedicionCeldasDisplay } from './sicoeVarilla.js'
 import { excelRound, formatearCantidadTotal } from './sicoeCantidadRedondeo.js'
 
 function fmtNum(v, dig = 2) {
@@ -457,6 +457,7 @@ export default function SicoeCantidadesPorItemVista({
   const colCount = (modo === 'analisis' ? 1 : 0) + 13 + (verEco ? 1 : 0)
 
   const headers = useMemo(() => {
+    const hdrMed = sicoeHeadersMedicion(filas)
     const base = []
     if (modo === 'analisis') base.push('Alertas')
     base.push(
@@ -465,16 +466,16 @@ export default function SicoeCantidadesPorItemVista({
       'Ítem & Descripción',
       'Tramo',
       'Abs Inicio & Fin',
-      'Long',
-      'Ancho/Ø',
-      'Esp./kg/m',
-      'Cantidad',
-      'Cant. Total',
+      hdrMed.long,
+      hdrMed.col2,
+      hdrMed.col3,
+      hdrMed.cant,
+      hdrMed.cantTot,
     )
     if (verEco) base.push('Costo Directo')
     base.push('Observación', 'Foto', 'Gráfico', 'Estado')
     return base
-  }, [modo, verEco])
+  }, [modo, verEco, filas])
 
   const sheetGrid = t.sheetGridBorder || SHEET_CELL_BORDER
   const sheetTh = {

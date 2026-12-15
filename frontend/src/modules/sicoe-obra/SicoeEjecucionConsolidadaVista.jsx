@@ -10,7 +10,7 @@ import {
   pastelDeEstadoValidacion,
   estadoNivelRegistro,
 } from './sicoeReporteItemsTablaHelpers.js'
-import { sicoeMedicionCeldasDisplay } from './sicoeVarilla.js'
+import { sicoeHeadersMedicion, sicoeMedicionCeldasDisplay } from './sicoeVarilla.js'
 import { excelRound, formatearCantidadTotal, formatearDimension } from './sicoeCantidadRedondeo.js'
 import {
   SICOE_EJEC_MODOS_AGRUPACION,
@@ -1446,6 +1446,7 @@ function SubtablaRegistros({
     () => (registros || []).map((r) => r.id).filter((id) => id != null),
     [registros],
   )
+  const hdrMed = useMemo(() => sicoeHeadersMedicion(registros), [registros])
 
   useEffect(() => {
     setSeleccion((prev) => {
@@ -1637,11 +1638,21 @@ function SubtablaRegistros({
             <th style={{ ...th, textAlign: 'left' }}>Registro</th>
             <th style={{ ...th, textAlign: 'left', whiteSpace: 'nowrap' }}>Abscisas</th>
             <th style={{ ...th, textAlign: 'left', whiteSpace: 'nowrap' }}>Costado</th>
-            <th style={{ ...th, textAlign: 'right' }}>Long</th>
-            <th style={{ ...th, textAlign: 'right' }} title="Ancho o Diámetro Ø (varilla)">Ancho</th>
-            <th style={{ ...th, textAlign: 'right' }} title="Espesor o Peso kg/m (varilla)">Espesor</th>
-            <th style={{ ...th, textAlign: 'right' }}>Cantidad</th>
-            <th style={{ ...th, textAlign: 'right' }}>Cant Total</th>
+            <th style={{ ...th, textAlign: 'right' }}>{hdrMed.long}</th>
+            <th
+              style={{ ...th, textAlign: 'right' }}
+              title={hdrMed.modo === 'varilla' ? 'Diámetro Ø' : hdrMed.modo === 'mixto' ? 'Ancho o Diámetro Ø' : 'Ancho'}
+            >
+              {hdrMed.col2}
+            </th>
+            <th
+              style={{ ...th, textAlign: 'right' }}
+              title={hdrMed.modo === 'varilla' ? 'Peso kg/m' : hdrMed.modo === 'mixto' ? 'Espesor o Peso kg/m' : 'Espesor'}
+            >
+              {hdrMed.col3}
+            </th>
+            <th style={{ ...th, textAlign: 'right' }}>{hdrMed.cant}</th>
+            <th style={{ ...th, textAlign: 'right' }}>{hdrMed.cantTot}</th>
             {verEco && <th style={{ ...th, textAlign: 'right' }}>Costo Directo</th>}
             <th style={{ ...th, textAlign: 'left', minWidth: 96, maxWidth: 180 }}>Observación</th>
             <th style={thVal} title="Botones de validación">Val.</th>
