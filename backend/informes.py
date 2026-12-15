@@ -3149,6 +3149,77 @@ def _asegurar_snapshot_con_hash_actual(
         )
 
 
+_FIRMA_SLOTS_CFG = ("elaboro", "elaboro2", "reviso", "reviso2", "aprobo")
+
+
+def _ccd_slot_tiene_firma_vigente(
+    contrato_id: int,
+    formato_codigo: str,
+    slot: str,
+    *,
+    corte_id: Optional[int] = None,
+    contexto_tipo: Optional[str] = None,
+    contexto_id: Optional[int] = None,
+) -> bool:
+    """True si el slot tiene imagen registrada y el contenido no invalidó las firmas."""
+    reg: Optional[Dict[str, Any]] = None
+    if corte_id is not None:
+        reg = _ccd_firma_registro_get(corte_id, formato_codigo, slot)
+    elif contexto_tipo and contexto_id is not None:
+        reg = _ccd_firma_registro_contexto_get(
+            contrato_id, contexto_tipo, contexto_id, formato_codigo, slot
+        )
+    if not reg or not reg.get("firma_imagen_url"):
+        return False
+    if _firma_contenido_modificado(
+        contrato_id,
+        formato_codigo,
+        corte_id=corte_id,
+        contexto_tipo=contexto_tipo,
+        contexto_id=contexto_id,
+    ):
+        return False
+    return True
+
+
+def _fusionar_firma_cfg_asignacion_vigente(
+    cfg_snap: Dict[str, Any],
+    cfg_lib: Dict[str, Any],
+    *,
+    contrato_id: int,
+    formato_codigo: str,
+    corte_id: Optional[int] = None,
+    contexto_tipo: Optional[str] = None,
+    contexto_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Snapshot + Biblioteca:
+    - Slot con firma vigente → conserva nombre/cargo/usuario del snapshot (quien firmó
+      se muestra con marca; el snapshot fija el rol sellado).
+    - Slot pendiente o invalidado → nombre/cargo/usuario de la Biblioteca CCD vigente.
+    """
+    out = dict(cfg_snap or {})
+    lib = cfg_lib or {}
+    out["estilo_pdf"] = lib.get("estilo_pdf", {})
+    for slot in _FIRMA_SLOTS_CFG:
+        if _ccd_slot_tiene_firma_vigente(
+            contrato_id,
+            formato_codigo,
+            slot,
+            corte_id=corte_id,
+            contexto_tipo=contexto_tipo,
+            contexto_id=contexto_id,
+        ):
+            continue
+        for suf in ("nombre", "cargo", "usuario_id"):
+            key = f"{slot}_{suf}"
+            if suf == "usuario_id":
+                out[key] = _opt_usuario_id(lib.get(key))
+            else:
+                out[key] = str(lib.get(key) or "").strip()
+    return out
+
+
 def _get_firma_cfg_para_documento(
     contrato_id: int,
     formato_codigo: str,
@@ -3158,13 +3229,14 @@ def _get_firma_cfg_para_documento(
     contexto_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    Devuelve la configuración de firmantes para un documento:
-    - Si existe snapshot inmutable → lo usa (prioridad absoluta).
-    - Si no existe → usa la biblioteca actual (_get_ccd_firma_config).
-    Así los documentos firmados conservan sus firmantes originales.
+    Configuración de firmantes para un documento:
+    - Sin snapshot → Biblioteca CCD vigente.
+    - Con snapshot → firmas vigentes conservan el snapshot; roles pendientes o
+      invalidados toman la asignación vigente de la Biblioteca CCD.
+    Así un cambio de firmante en Biblioteca se ve en la siguiente generación del PDF
+    en los roles aún abiertos, sin reutilizar nombres viejos del snapshot.
 
-    FO-IDU-EO-04-V2: no usa snapshot por acta. La memoria de cálculo sigue la biblioteca
-    mientras se ajustan firmantes; el registro de imagen por slot queda en ccd_firma_registro.
+    FO-IDU-EO-04-V2: siempre biblioteca (sin snapshot por acta).
     """
     if formato_codigo == CODIGO_FORMATO_IDU_FO_EO_04_V2:
         return _get_ccd_firma_config(contrato_id, formato_codigo)
@@ -3174,14 +3246,20 @@ def _get_firma_cfg_para_documento(
     elif contexto_tipo and contexto_id is not None:
         snap = _snapshot_key_contexto(contrato_id, formato_codigo, contexto_tipo, contexto_id)
 
+    cfg_lib = _get_ccd_firma_config(contrato_id, formato_codigo)
     if snap:
         cfg_snap = _snapshot_to_firma_cfg(snap)
-        # Complementar con estilo_pdf y otros campos no-snapshot desde la biblioteca
-        cfg_lib = _get_ccd_firma_config(contrato_id, formato_codigo)
-        cfg_snap["estilo_pdf"] = cfg_lib.get("estilo_pdf", {})
-        return cfg_snap
+        return _fusionar_firma_cfg_asignacion_vigente(
+            cfg_snap,
+            cfg_lib,
+            contrato_id=contrato_id,
+            formato_codigo=formato_codigo,
+            corte_id=corte_id,
+            contexto_tipo=contexto_tipo,
+            contexto_id=contexto_id,
+        )
 
-    return _get_ccd_firma_config(contrato_id, formato_codigo)
+    return cfg_lib
 
 
 @router.post("/{contrato_id}/ccd/corte/{corte_id}/registrar-firma/{formato_codigo}")
