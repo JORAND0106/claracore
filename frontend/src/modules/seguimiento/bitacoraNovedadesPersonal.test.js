@@ -88,6 +88,7 @@ describe('bitacoraNovedadesPersonal', () => {
     const presencia = readFileSync(join(dir, 'BitacoraPresenciaExportModal.jsx'), 'utf8')
     assert.match(panel, /bitacora-novedad-add-btn/)
     assert.match(panel, /Novedades de personal/)
+    assert.match(panel, /\+ Agregar novedad/)
     assert.match(editor, /novedades_personal/)
     assert.match(editor, /novedadesPersonal=\{novedadesPersonal\}/)
     assert.match(editor, /setNovedadesPersonal\(\[\]\)/)
