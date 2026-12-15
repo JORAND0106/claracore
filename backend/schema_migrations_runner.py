@@ -60,6 +60,8 @@ CRITICAL_MIGRATIONS = (
     "20261129180000_so_esquemas_durables.sql",
     # Catálogo de áreas de descuento de tubería por contrato.
     "20261201010000_contrato_areas_descuento_tuberia.sql",
+    # Bitácora: novedades de personal (ausentismo/permisos) sin horario.
+    "20261215010000_bitacora_novedades_personal.sql",
 )
 
 _ENSURE_TABLE_SQL = """
