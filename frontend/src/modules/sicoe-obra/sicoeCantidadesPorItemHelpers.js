@@ -2,6 +2,7 @@
  * Helpers puros — vista Cantidades por Ítem (solapes / vacíos / espesor atípico).
  * Ámbito de comparación: Capítulo + Ítem + Tramo + Infraestructura.
  */
+import { redondearCantidad, redondearCostoDirecto } from '../../utils/plataformaRedondeo.js'
 
 export function parseAbsNum(v) {
   if (v == null || v === '') return null
@@ -321,12 +322,12 @@ export function resolverModoCantidadesPorItem({ busquedaActiva, payload }) {
   return 'vacio'
 }
 
-/** Costo directo de línea: round(round(cant,2) × VU_listado, 0). */
+/** Costo directo de línea: ROUND0 comercial(ROUND2 comercial(cant) × VU_listado). */
 export function costoDirectoDesdeListado(cantidadTotal, vuListado) {
-  const q = Math.round((Number(cantidadTotal) || 0) * 100) / 100
+  const q = redondearCantidad(cantidadTotal)
   const vu = Number(vuListado) || 0
   if (!q || !vu) return 0
-  return Math.round(q * vu)
+  return redondearCostoDirecto(q, vu) ?? 0
 }
 
 /** VU efectivo de una fila (preferir el de la propia fila). */

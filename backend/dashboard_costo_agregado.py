@@ -1,7 +1,7 @@
 """
 Agregación monetaria del dashboard:
-  1. Cantidad → round(, 2) decimales antes de cualquier cálculo.
-  2. Costo directo → round(cantidad × V.U., 0) pesos enteros.
+  1. Cantidad → redondeo comercial a 2 dp (regla única plataforma).
+  2. Costo directo → ROUND0 comercial(cantidad × V.U.).
 
 No modifica costo_directo por fila almacenado; solo totales agregados (ítem, capítulo, acta, contrato).
 """
@@ -16,8 +16,10 @@ CANTIDAD_DASHBOARD_DP = 2
 
 
 def cantidad_dashboard(cant: float) -> float:
-    """Cantidad normalizada para dashboard: redondeo a 2 decimales."""
-    return float(round(float(cant or 0), CANTIDAD_DASHBOARD_DP))
+    """Cantidad normalizada para dashboard: redondeo comercial a 2 decimales."""
+    from plataforma_redondeo import excel_round
+
+    return float(excel_round(cant or 0, CANTIDAD_DASHBOARD_DP))
 
 
 def cantidad_dashboard_sum(rows: List[dict], *, field: str = "cant_total") -> float:
@@ -157,11 +159,14 @@ def ppto_rows_with_resolved_vu(
 
 
 def costo_agregado_cant_vu(cant: float, vu: float) -> float:
-    """round(cantidad_dashboard(cant) × V.U., 0) — cantidad a 2 dp, costo a 0 dp."""
+    """ROUND0 comercial(cantidad_dashboard(cant) × V.U.)."""
+    from plataforma_redondeo import redondear_costo_directo
+
     q = cantidad_dashboard(cant)
     if not q or not vu:
         return 0.0
-    return float(round(q * float(vu), 0))
+    out = redondear_costo_directo(q, vu)
+    return float(out if out is not None else 0.0)
 
 
 def drill_item_costo_total(

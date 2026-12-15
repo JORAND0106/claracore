@@ -4,7 +4,7 @@
  */
 import {
   calcularCantidadConRedondeo,
-  redondearCantidadTotalDinamico,
+  calcularCantidadVarillaConRedondeo,
   redondearDimension,
 } from './sicoeCantidadRedondeo.js'
 
@@ -106,18 +106,7 @@ function _toFactor(v) {
 
 /** Longitud × Peso × Cantidad con dims/peso redondeados + regla de cantidad. */
 export function calcularCantidadVarilla(longitud, pesoKgM, cantidad, unidad) {
-  if (_empty(longitud) && _empty(pesoKgM) && _empty(cantidad)) return 0
-  const lv = redondearDimension(longitud, unidad)
-  const pv = (() => {
-    const n = typeof pesoKgM === 'number' ? pesoKgM : parseFloat(String(pesoKgM ?? '').replace(',', '.'))
-    if (!Number.isFinite(n)) return _empty(pesoKgM) ? 1 : NaN
-    return Math.round(n * 1000) / 1000
-  })()
-  const cv = redondearDimension(cantidad, unidad)
-  const L = lv == null ? (_empty(longitud) ? 1 : NaN) : lv
-  const C = cv == null ? (_empty(cantidad) ? 1 : NaN) : cv
-  if ([L, pv, C].some((n) => Number.isNaN(n))) return 0
-  return redondearCantidadTotalDinamico(L * pv * C, unidad)
+  return calcularCantidadVarillaConRedondeo(longitud, pesoKgM, cantidad, unidad)
 }
 
 /**

@@ -279,7 +279,12 @@ import {
   sicoeActaLabel,
   sicoeNivelAsignaActaRpo,
 } from './modules/sicoe-obra/sicoeActaRevalidacion'
-import { formatearCantidadTotal, formatearDimension, redondearDimension } from './modules/sicoe-obra/sicoeCantidadRedondeo.js'
+import {
+  formatearCantidadTotal,
+  formatearDimension,
+  redondearCostoDirecto,
+  redondearDimension,
+} from './modules/sicoe-obra/sicoeCantidadRedondeo.js'
 import SicoeCamposMedicion from './modules/sicoe-obra/SicoeCamposMedicion.jsx'
 import SicoeAreasDescuentoTuberiaPanel from './modules/sicoe-obra/SicoeAreasDescuentoTuberiaPanel.jsx'
 import SicoeDescuentoTuberiaPicker from './modules/sicoe-obra/SicoeDescuentoTuberiaPicker.jsx'
@@ -4059,7 +4064,7 @@ function HojaRegistro({ t, usuario, API_URL, contrato_id, reporte, registro, pue
     ? -Math.abs(Number(cantTotalRaw))
     : cantTotalRaw
   const vlrUnitario = itemSel?.precio_unitario ?? registro.vlr_unitario ?? 0
-  const costoDirecto = Math.round(cantTotal * vlrUnitario)
+  const costoDirecto = redondearCostoDirecto(cantTotal, vlrUnitario) ?? 0
 
   // Popup cuadro de aceros al pasar a unidad Kg (solo si aún no pertenece a un cuadro).
   useEffect(() => {

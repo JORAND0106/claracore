@@ -21,7 +21,7 @@ def _norm_rev(v):
 def test_cantidad_dashboard_dos_decimales():
     assert cantidad_dashboard(12.654) == 12.65
     assert cantidad_dashboard(0.291) == 0.29
-    assert cantidad_dashboard(12.655) == 12.65  # banker's rounding
+    assert cantidad_dashboard(12.655) == 12.66  # comercial HALF_UP (no banker)
 
 
 def test_cantidad_dashboard_sum_por_fila():
@@ -30,10 +30,12 @@ def test_cantidad_dashboard_sum_por_fila():
 
 
 def test_costo_agregado_usa_cantidad_a_dos_decimales():
+    from plataforma_redondeo import redondear_costo_directo
+
     vu = 624_089.0
     # 12.654 → 12.65 antes de multiplicar
-    assert costo_agregado_cant_vu(12.654, vu) == round(12.65 * vu, 0)
-    assert costo_agregado_cant_vu(12.654, vu) != round(12.654 * vu, 0)
+    assert costo_agregado_cant_vu(12.654, vu) == redondear_costo_directo(12.65, vu)
+    assert costo_agregado_cant_vu(12.654, vu) != redondear_costo_directo(12.654, vu)
 
 
 def test_ppto_costo_por_estado_cantidad_dos_decimales():

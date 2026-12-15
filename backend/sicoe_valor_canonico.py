@@ -67,16 +67,25 @@ def _sf(n: Any, default: float = 0.0) -> float:
 
 
 def round_cant(n: Any) -> float:
-    return float(round(_sf(n), 2))
+    """Cantidad a 2 dp comerciales (regla única plataforma)."""
+    from plataforma_redondeo import redondear_cantidad
+
+    return float(redondear_cantidad(n, None))
 
 
 def round_valor(n: Any) -> float:
-    return float(round(_sf(n), 0))
+    """Pesos enteros con redondeo comercial HALF_UP."""
+    from plataforma_redondeo import excel_round
+
+    return float(excel_round(n, 0))
 
 
 def valor_cant_vu(cantidad: Any, vlr_unitario: Any) -> float:
-    """ROUND0(ROUND(cant, 2) × VU) — regla única plataforma / PDF / Excel."""
-    return round_valor(round_cant(cantidad) * _sf(vlr_unitario))
+    """ROUND0 comercial(ROUND2 comercial(cant) × VU) — regla única plataforma / PDF / Excel."""
+    from plataforma_redondeo import redondear_costo_directo
+
+    out = redondear_costo_directo(round_cant(cantidad), vlr_unitario)
+    return float(out if out is not None else 0.0)
 
 
 def norm_item(s: Any) -> str:

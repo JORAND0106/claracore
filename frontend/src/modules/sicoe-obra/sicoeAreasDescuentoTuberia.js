@@ -1,29 +1,19 @@
 /**
  * Catálogo de áreas de descuento de tubería (cliente).
  * Área = floor(π·r² [/2]) a 2 dp; filtro mínimo 0,01.
+ * Floor delega en la regla única de plataforma.
  */
+import {
+  floorArea2dec,
+  floorAreaFiltro2dec,
+} from '../../utils/plataformaRedondeo.js'
+
+export { floorArea2dec, floorAreaFiltro2dec }
 
 function _toNum(v) {
   if (v === '' || v == null) return NaN
   const n = typeof v === 'number' ? v : parseFloat(String(v).replace(',', '.'))
   return Number.isFinite(n) ? n : NaN
-}
-
-/** Floor decimal a 2 dp (evita sesgo float). */
-export function floorArea2dec(valor) {
-  const n = _toNum(valor)
-  if (!Number.isFinite(n)) return 0
-  // Misma idea que backend Decimal ROUND_FLOOR
-  const scaled = n * 100
-  const floored = Math.floor(scaled + 1e-9)
-  return floored / 100
-}
-
-export function floorAreaFiltro2dec(valor) {
-  const floored = floorArea2dec(valor)
-  const raw = _toNum(valor)
-  if (Number.isFinite(raw) && raw > 0 && floored <= 0) return 0.01
-  return floored
 }
 
 export function calcularAreaDescuentoCliente(radioExteriorM, tipo, { esFiltro = false } = {}) {

@@ -32,6 +32,11 @@ def test_producto_dims_ya_redondeadas():
     assert calcular_cantidad_con_redondeo(2, 0.809, 3, None, "M3") == 4.86
 
 
+def test_producto_1_9_x_0_25_x_3_comercial_1_43():
+    """Caso ticket: float binario 1,42499… no debe ganar al Decimal exacto."""
+    assert calcular_cantidad_con_redondeo(1.9, 0.25, 3, None) == 1.43
+
+
 def test_entero_y_dos_decimales():
     assert calcular_cantidad_con_redondeo(2, 3, 4, 1, "M3") == 24.0
     assert redondear_cantidad_total_dinamico(1.567, "M2") == 1.57

@@ -106,7 +106,8 @@ describe('sicoeCreadorEdicionDimensional', () => {
       nivel2_estado: 'Aprobado',
     }, [1, 2, 3]), 2)
     const fmt = sicoeFormatearAlertaCantidad(base, [1, 2, 3])
-    assert.equal(fmt.texto, 'Cantidad anterior: 10.00 → Cantidad actual: 20.00')
+    // Enteros sin decimales (regla única de presentación).
+    assert.equal(fmt.texto, 'Cantidad anterior: 10 → Cantidad actual: 20')
     assert.equal(fmt.nivelMaxPrevio, 2)
   })
 
@@ -127,7 +128,8 @@ describe('sicoeCreadorEdicionDimensional', () => {
 
   it('solo cambio de cantidad total es significativo', () => {
     assert.equal(sicoeCalcCantidadTotal(2, 3, 4, 1), 24)
-    assert.equal(sicoeCalcCantidadTotal(0.25, 0.015, null, null), 0.004)
+    // 0.015 → dim 0.02; 0.25×0.02 = 0.005 → ROUND 2dp = 0.01
+    assert.equal(sicoeCalcCantidadTotal(0.25, 0.015, null, null), 0.01)
     assert.equal(sicoeCantidadCambioSignificativo(10, 10), false)
     assert.equal(sicoeCantidadCambioSignificativo(10, 12), true)
     assert.equal(sicoeCantidadCambioSignificativo(0.003, 0.004), true)
