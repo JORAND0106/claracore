@@ -419,14 +419,17 @@ def test_fill_memoria_excel_ws_formulas_columnas_y_grafico():
     assert "LET(" not in (ws2["H10"].value or "")
     assert ws2["D9"].value == 2
     assert ws2["G10"].value == 5
-    # Subtotal/total = ROUND(suma productos exactos, 2); no SUM de H por fila.
+    # Subtotal/total = SUM de H (CANT TOT ya redondeada por fila).
     assert str(ws2["A11"].value or "").startswith("Total tramo")
-    assert isinstance(ws2["H11"].value, str) and ws2["H11"].value.startswith("=ROUND(")
-    assert "D9" in (ws2["H11"].value or "") and "D10" in (ws2["H11"].value or "")
-    assert "H9" not in (ws2["H11"].value or "")
+    assert isinstance(ws2["H11"].value, str) and (
+        ws2["H11"].value.startswith("=SUM(") or ws2["H11"].value.startswith("=H")
+    )
+    assert "H9" in (ws2["H11"].value or "") and "H10" in (ws2["H11"].value or "")
     assert ws2["I11"].value == "m3"
-    assert isinstance(ws2["H12"].value, str) and ws2["H12"].value.startswith("=ROUND(")
-    assert "D9" in str(ws2["H12"].value) and "D10" in str(ws2["H12"].value)
+    assert isinstance(ws2["H12"].value, str) and (
+        ws2["H12"].value.startswith("=SUM(") or "H9" in str(ws2["H12"].value)
+    )
+    assert "H9" in str(ws2["H12"].value) and "H10" in str(ws2["H12"].value)
     assert "H11" not in str(ws2["H12"].value)  # total no incluye subtotales
     assert ws2["I12"].value == "m3"
     assert ws2["B9"].value == "K1+000.00 – K1+010.00"

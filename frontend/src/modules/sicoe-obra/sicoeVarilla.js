@@ -1,6 +1,7 @@
 /**
  * Esquema de medición varilla (Kg) — NTC 2289 pesos kg/m.
- * Tabla fija de plataforma; Cant Total = Longitud × Peso × Cantidad (redondeo SICOE).
+ * Tabla fija de plataforma; Cant Total = Longitud × Ancho(kg/m) × Cantidad (redondeo SICOE).
+ * El peso por metro se guarda en el campo Ancho (y se refleja en peso_kg_m).
  */
 import {
   calcularCantidadConRedondeo,
@@ -113,11 +114,24 @@ export function calcularCantidadVarilla(longitud, pesoKgM, cantidad, unidad) {
  * Calcula Cant Total según esquema del registro.
  * @param {{ es_varilla?: boolean|null, longitud?: any, ancho?: any, espesor?: any, cantidad?: any, peso_kg_m?: any, diametro_varilla?: any, unidad?: any }} opts
  */
+/** Peso kg/m visible: Ancho → catálogo Ø → peso_kg_m (evita 0.99 truncado). */
+export function sicoePesoFactorVarilla({ ancho, peso_kg_m, diametro_varilla } = {}) {
+  if (!_empty(ancho)) {
+    const n = typeof ancho === 'number' ? ancho : parseFloat(String(ancho).replace(',', '.'))
+    if (Number.isFinite(n)) return n
+  }
+  const cat = sicoePesoKgMPorDiametro(diametro_varilla)
+  if (cat != null) return cat
+  if (!_empty(peso_kg_m)) {
+    const n = typeof peso_kg_m === 'number' ? peso_kg_m : parseFloat(String(peso_kg_m).replace(',', '.'))
+    if (Number.isFinite(n)) return n
+  }
+  return null
+}
+
 export function calcularCantidadRegistro(opts = {}) {
   if (opts.es_varilla === true) {
-    // Preferir tabla NTC (3 dp) por diámetro; fallback a peso guardado.
-    let peso = sicoePesoKgMPorDiametro(opts.diametro_varilla)
-    if (_empty(peso)) peso = opts.peso_kg_m
+    const peso = sicoePesoFactorVarilla(opts)
     return calcularCantidadVarilla(opts.longitud, peso, opts.cantidad, opts.unidad)
   }
   return calcularCantidadConRedondeo(
@@ -143,8 +157,8 @@ export function sicoeHeadersMedicion(regs) {
   if (soloVarilla) {
     return {
       long: 'Long',
-      col2: 'Ø',
-      col3: 'kg/m',
+      col2: 'Ancho',
+      col3: 'Espesor',
       cant: 'Cantidad',
       cantTot: 'Cant. Total',
       modo: 'varilla',
@@ -152,8 +166,8 @@ export function sicoeHeadersMedicion(regs) {
   }
   return {
     long: 'Long',
-    col2: 'Ancho/Ø',
-    col3: 'Esp./kg/m',
+    col2: 'Ancho',
+    col3: 'Espesor',
     cant: 'Cantidad',
     cantTot: 'Cant. Total',
     modo: 'mixto',
@@ -163,13 +177,10 @@ export function sicoeHeadersMedicion(regs) {
 /** Valores de celda col2/col3 según esquema del registro. */
 export function sicoeMedicionCeldasDisplay(reg) {
   if (sicoeEsVarillaRegistro(reg)) {
-    const pesoTabla = sicoePesoKgMPorDiametro(reg.diametro_varilla)
-    const peso = pesoTabla != null
-      ? pesoTabla
-      : (reg.peso_kg_m != null && reg.peso_kg_m !== '' ? Number(reg.peso_kg_m) : null)
+    const peso = sicoePesoFactorVarilla(reg)
     return {
-      col2: sicoeFmtDiametroDisplay(reg.diametro_varilla),
-      col3: peso != null && Number.isFinite(peso) ? sicoeFmtPesoKgM(peso) : '—',
+      col2: peso != null && Number.isFinite(peso) ? sicoeFmtPesoKgM(peso) : '—',
+      col3: '—',
       esVarilla: true,
     }
   }

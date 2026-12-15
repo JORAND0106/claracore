@@ -1,6 +1,6 @@
 /**
- * Campos de medición SICOE: estándar (L|A|E|C) o varilla (L|Ø|Peso|C)
- * cuando unidad = Kg.
+ * Campos de medición SICOE: estándar (L|A|E|C) o varilla (L|Ø|Ancho kg/m|C)
+ * cuando unidad = Kg. El peso por metro se guarda en Ancho.
  */
 import {
   SICOE_VARILLA_DIAMETROS,
@@ -61,17 +61,20 @@ export default function SicoeCamposMedicion({
     showPendienteBanner || sicoeKgPendienteRecaptura(registro || { unidad, es_varilla: esVarilla })
   )
   const modoVarilla = esKg && esVarilla === true
-  const peso = modoVarilla ? (sicoePesoKgMPorDiametro(diametroVarilla) ?? '') : ''
+  const pesoCatalogo = modoVarilla ? (sicoePesoKgMPorDiametro(diametroVarilla) ?? '') : ''
+  const pesoAncho = modoVarilla
+    ? (pesoCatalogo !== '' ? pesoCatalogo : (ancho === '' || ancho == null ? '' : Number(ancho)))
+    : ''
   const cantTotal = cantTotalOverride != null
     ? cantTotalOverride
     : calcularCantidadRegistro({
       es_varilla: modoVarilla ? true : false,
       longitud,
-      ancho,
-      espesor,
+      ancho: modoVarilla ? (pesoAncho === '' ? null : pesoAncho) : ancho,
+      espesor: modoVarilla ? null : espesor,
       cantidad,
       diametro_varilla: diametroVarilla,
-      peso_kg_m: peso === '' ? null : peso,
+      peso_kg_m: modoVarilla ? (pesoAncho === '' ? null : pesoAncho) : null,
     })
 
   const inpSt = {
@@ -95,10 +98,12 @@ export default function SicoeCamposMedicion({
   const elegir = (val) => {
     onEsVarillaChange?.(val)
     if (val === true) {
+      const p = sicoePesoKgMPorDiametro(diametroVarilla)
       set({
         es_varilla: true,
-        ancho: null,
+        ancho: p,
         espesor: null,
+        peso_kg_m: p,
         diametro_varilla: diametroVarilla || '',
       })
     } else {
@@ -196,7 +201,16 @@ export default function SicoeCamposMedicion({
                     <input
                       list="sicoe-varilla-diametros"
                       value={diametroVarilla ?? ''}
-                      onChange={(e) => set({ diametro_varilla: e.target.value })}
+                      onChange={(e) => {
+                        const d = e.target.value
+                        const p = sicoePesoKgMPorDiametro(d)
+                        set({
+                          diametro_varilla: d,
+                          ancho: p,
+                          espesor: null,
+                          peso_kg_m: p,
+                        })
+                      }}
                       placeholder="p. ej. 3/8"
                       style={{
                         ...inpSt,
@@ -211,13 +225,13 @@ export default function SicoeCamposMedicion({
                     </datalist>
                   </div>
                   <div>
-                    <label style={labSt}>Peso (kg/m)</label>
+                    <label style={labSt}>Ancho (kg/m)</label>
                     <input
-                      value={peso === '' ? '' : Number(peso).toFixed(3)}
+                      value={pesoAncho === '' ? '' : Number(pesoAncho).toFixed(3)}
                       readOnly
                       disabled
                       style={{ ...inpSt, opacity: 0.85, fontFamily: 'ui-monospace, Consolas, monospace' }}
-                      title="Autocalculado NTC 2289 (3 decimales)"
+                      title="Peso NTC 2289 guardado en Ancho (3 decimales)"
                     />
                   </div>
                   <div>
@@ -290,7 +304,7 @@ export default function SicoeCamposMedicion({
               {modoVarilla ? (
                 <>
                   <Ro t={t} label="Diámetro Ø" valor={sicoeFmtDiametroDisplay(diametroVarilla, { empty: null })} />
-                  <Ro t={t} label="Peso (kg/m)" valor={peso === '' ? null : Number(peso).toFixed(3)} />
+                  <Ro t={t} label="Ancho (kg/m)" valor={pesoAncho === '' ? null : Number(pesoAncho).toFixed(3)} />
                   <Ro t={t} label="Cantidad" valor={formatearDimension(cantidad, { locale: false, empty: null })} />
                 </>
               ) : (
@@ -319,7 +333,7 @@ export default function SicoeCamposMedicion({
 
       {modoVarilla && (
         <div style={{ fontSize: 'var(--cc-caption)', color: t.textMuted }}>
-          Cant. Total = Longitud × Peso (kg/m) × Cantidad · pesos NTC 2289
+          Cant. Total = Longitud × Ancho (kg/m) × Cantidad · pesos NTC 2289
         </div>
       )}
     </div>

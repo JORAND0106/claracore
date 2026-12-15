@@ -65,17 +65,20 @@ describe('fmtCantidadConDimensiones', () => {
     assert.ok(s.includes('×'))
   })
 
-  it('varilla usa Ø y kg/m', () => {
+  it('varilla usa Long × Ancho × Cant', () => {
     const s = fmtCantidadConDimensiones({
       es_varilla: true,
       longitud: 12,
       diametro_varilla: '1/2',
+      ancho: 0.994,
       peso_kg_m: 0.99,
       cantidad: 10,
-      cantidad_total: 118.8,
+      cantidad_total: 119.28,
     })
-    assert.match(s, /Ø/)
-    assert.match(s, /kg\/m/)
+    assert.match(s, /12/)
+    assert.match(s, /0[,.]994/)
+    assert.match(s, /10/)
+    assert.ok(s.includes('×'))
   })
 })
 

@@ -2,7 +2,11 @@
  * Formato de cantidad con dimensiones (A × B × C [= × D] = total) o varilla.
  */
 import { formatearCantidadTotal, formatearDimension } from './sicoeCantidadRedondeo.js'
-import { sicoeEsVarillaRegistro, sicoeFmtDiametroDisplay } from './sicoeVarilla.js'
+import {
+  sicoeEsVarillaRegistro,
+  sicoeFmtPesoKgM,
+  sicoePesoFactorVarilla,
+} from './sicoeVarilla.js'
 
 function empty(v) {
   return v === '' || v === null || v === undefined
@@ -22,7 +26,7 @@ function fmtTotal(v) {
 /**
  * Texto compacto para celda de cantidad en comparativa.
  * Estándar: A × B × C = total  |  A × B × C × D = total (si hay cantidad)
- * Varilla: L × Ø × kg/m × C = total (campos propios)
+ * Varilla: L × Ancho(kg/m) × C = total
  */
 export function fmtCantidadConDimensiones(reg) {
   if (!reg) return '—'
@@ -32,10 +36,10 @@ export function fmtCantidadConDimensiones(reg) {
     const parts = []
     const L = fmtPart(reg.longitud)
     if (L) parts.push(L)
-    const diam = sicoeFmtDiametroDisplay(reg.diametro_varilla, { empty: '' })
-    if (diam) parts.push(diam)
-    const peso = fmtPart(reg.peso_kg_m)
-    if (peso) parts.push(`${peso} kg/m`)
+    const peso = sicoePesoFactorVarilla(reg)
+    if (peso != null && Number.isFinite(Number(peso))) {
+      parts.push(sicoeFmtPesoKgM(peso, { empty: null }) || String(peso))
+    }
     const cant = fmtPart(reg.cantidad)
     if (cant) parts.push(cant)
     if (!parts.length) return total

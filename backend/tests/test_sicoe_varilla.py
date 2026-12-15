@@ -60,9 +60,20 @@ def test_preparar_varilla_ok():
     assert err is None
     assert out["diametro_varilla"] == "1/2"
     assert out["peso_kg_m"] == 0.994
-    assert out["ancho"] is None
+    assert out["ancho"] == 0.994  # peso kg/m visible en Ancho
     assert out["espesor"] is None
     assert out["cantidad_total"] == sicoe_calcular_cantidad_varilla(6, 0.994, 4)
+
+
+def test_calculo_usa_ancho_como_peso():
+    assert sicoe_calcular_cantidad_registro(
+        es_varilla=True,
+        longitud=2.05,
+        ancho=0.994,
+        cantidad=4,
+        diametro_varilla="1/2",
+        peso_kg_m=0.99,  # truncado en BD; Ancho manda
+    ) == 8.15
 
 
 def test_preparar_varilla_diametro_invalido():

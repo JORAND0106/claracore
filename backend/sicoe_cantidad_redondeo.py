@@ -94,12 +94,29 @@ def _unidad_registro(registro: dict) -> Any:
     return r.get("unidad") or r.get("und") or r.get("unidad_item")
 
 
+def _peso_factor_varilla_registro(r: dict) -> Any:
+    """Ancho (kg/m) preferido; fallback peso_kg_m / catálogo Ø."""
+    try:
+        from sicoe_varilla import sicoe_peso_factor_varilla
+
+        return sicoe_peso_factor_varilla(
+            ancho=r.get("ancho"),
+            peso_kg_m=r.get("peso_kg_m"),
+            diametro_varilla=r.get("diametro_varilla"),
+        )
+    except Exception:
+        if not _is_empty(r.get("ancho")):
+            return r.get("ancho")
+        return r.get("peso_kg_m")
+
+
 def registro_tiene_dims_producto(registro: dict, *, es_varilla: Optional[bool] = None) -> bool:
     r = registro or {}
     if _es_varilla_registro(r, es_varilla):
+        peso = _peso_factor_varilla_registro(r)
         return not (
             _is_empty(r.get("longitud"))
-            and _is_empty(r.get("peso_kg_m"))
+            and _is_empty(peso)
             and _is_empty(r.get("cantidad"))
         )
     return not (
@@ -117,17 +134,18 @@ def cantidad_producto_dims_redondeadas(
     r = registro or {}
     unidad = _unidad_registro(r)
     if _es_varilla_registro(r, es_varilla):
+        peso = _peso_factor_varilla_registro(r)
         if (
             _is_empty(r.get("longitud"))
-            and _is_empty(r.get("peso_kg_m"))
+            and _is_empty(peso)
             and _is_empty(r.get("cantidad"))
         ):
             return 0.0
         lv = to_decimal(redondear_dimension(r.get("longitud"), unidad) if not _is_empty(r.get("longitud")) else 1)
-        if _is_empty(r.get("peso_kg_m")):
+        if _is_empty(peso):
             pv = Decimal("1")
         else:
-            pv = to_decimal(redondear_peso_kg_m(r.get("peso_kg_m")))
+            pv = to_decimal(redondear_peso_kg_m(peso))
         cv = to_decimal(redondear_dimension(r.get("cantidad"), unidad) if not _is_empty(r.get("cantidad")) else 1)
         if None in (lv, pv, cv):
             return 0.0
@@ -218,8 +236,9 @@ def cantidad_total_como_excel(registro: dict, *, es_varilla: Optional[bool] = No
     r = registro or {}
     unidad = _unidad_registro(r)
     if _es_varilla_registro(r, es_varilla):
+        peso = _peso_factor_varilla_registro(r)
         return calcular_cantidad_varilla_con_redondeo(
-            r.get("longitud"), r.get("peso_kg_m"), r.get("cantidad"), unidad
+            r.get("longitud"), peso, r.get("cantidad"), unidad
         )
     return calcular_cantidad_con_redondeo(
         r.get("longitud"), r.get("ancho"), r.get("espesor"), r.get("cantidad"), unidad
@@ -262,8 +281,9 @@ def excel_formula_redondeo_producto(
 def excel_expr_producto_exacto(row: int, *, es_varilla: bool = False) -> str:
     d, e, f, g = f"D{row}", f"E{row}", f"F{row}", f"G{row}"
     if es_varilla:
-        prod = f'IF({d}="",1,{d})*IF({f}="",1,{f})*IF({g}="",1,{g})'
-        empty = f'AND({d}="",{f}="",{g}="")'
+        # Long × Ancho(kg/m) × Cant — Espesor (F) no entra.
+        prod = f'IF({d}="",1,{d})*IF({e}="",1,{e})*IF({g}="",1,{g})'
+        empty = f'AND({d}="",{e}="",{g}="")'
     else:
         prod = f'IF({d}="",1,{d})*IF({e}="",1,{e})*IF({f}="",1,{f})*IF({g}="",1,{g})'
         empty = f'AND({d}="",{e}="",{f}="",{g}="")'
@@ -275,8 +295,9 @@ def excel_formula_cantidad_total(
 ) -> str:
     d, e, f, g = f"D{row}", f"E{row}", f"F{row}", f"G{row}"
     if es_varilla:
-        prod = f'IF({d}="",1,{d})*IF({f}="",1,{f})*IF({g}="",1,{g})'
-        empty = f'AND({d}="",{f}="",{g}="")'
+        # Long × Ancho(kg/m) × Cant — mismo producto visible que SicoeObra/PDF.
+        prod = f'IF({d}="",1,{d})*IF({e}="",1,{e})*IF({g}="",1,{g})'
+        empty = f'AND({d}="",{e}="",{g}="")'
     else:
         prod = f'IF({d}="",1,{d})*IF({e}="",1,{e})*IF({f}="",1,{f})*IF({g}="",1,{g})'
         empty = f'AND({d}="",{e}="",{f}="",{g}="")'

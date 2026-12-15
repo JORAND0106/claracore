@@ -66,6 +66,8 @@ CRITICAL_MIGRATIONS = (
     "20261215120000_almacen_sin_restricciones_consistencia.sql",
     # Respaldo cantidad_total/costo_directo antes de regla Excel única.
     "20261215140000_so_registros_backup_regla_excel.sql",
+    # Varilla KG: Ancho = kg/m (3 dp) + respaldo ancho_backup_varilla_kg.
+    "20261215180000_so_registros_varilla_ancho_kg_m.sql",
 )
 
 _ENSURE_TABLE_SQL = """
