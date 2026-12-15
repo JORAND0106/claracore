@@ -2404,6 +2404,7 @@ export default function BitacoraEntradaEditor({
         usoIndex={preopModalIdx ?? -1}
         fecha={fecha}
         disabled={!editable}
+        contratoMeta={contratoMeta}
         onSave={({ preoperacional, preoperacionales, usoIndex }) => {
           if (usoIndex == null || usoIndex < 0) return
           setUsos((rows) => rows.map((r, i) => (
