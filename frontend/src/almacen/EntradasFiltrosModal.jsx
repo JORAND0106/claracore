@@ -90,6 +90,19 @@ export default function EntradasFiltrosModal({
           <option value="no">Sin marca</option>
         </select>
       </FiltroCampo>
+
+      <FiltroCampo label="Por regularizar">
+        <select
+          value={draft.por_regularizar || ''}
+          onChange={(e) => set('por_regularizar', e.target.value)}
+          style={inp}
+          data-testid="filtro-por-regularizar"
+        >
+          <option value="">Todas</option>
+          <option value="si">Solo por regularizar</option>
+          <option value="no">Sin marca</option>
+        </select>
+      </FiltroCampo>
     </AlmacenFiltrosModal>
   )
 }

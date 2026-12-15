@@ -227,6 +227,7 @@ export default function EntradaRegistroTablet({
   const [confirmDup, setConfirmDup] = useState(null)
   const [umbralAmarillo, setUmbralAmarillo] = useState(DEFAULT_UMBRAL_AMARILLO)
   const [umbralRojo, setUmbralRojo] = useState(DEFAULT_UMBRAL_ROJO)
+  const [sinRestricciones, setSinRestricciones] = useState(false)
 
   const puedeCrear = Boolean(permisos?.crear)
   const remisionBloqueada = Boolean(remisionDupHint)
@@ -345,6 +346,7 @@ export default function EntradaRegistroTablet({
     api.getConfig()
       .then((cfg) => {
         if (cancelled || !cfg) return
+        setSinRestricciones(Boolean(cfg.sin_restricciones_consistencia))
         const a = Number(cfg.alerta_saldo_amarillo_pct)
         const r = Number(cfg.alerta_saldo_rojo_pct)
         if (Number.isFinite(a) && a > 0) setUmbralAmarillo(a)
@@ -729,7 +731,7 @@ export default function EntradaRegistroTablet({
     && numeroRemisionListo
     && !remisionBloqueada
     && placaOk
-    && !superaSaldo
+    && !(superaSaldo && !sinRestricciones)
     && (hayLineasOc || hayCantidadSinOc),
   )
 
@@ -791,7 +793,7 @@ export default function EntradaRegistroTablet({
       focusNumeroRemision()
       return
     }
-    if (superaSaldo) {
+    if (superaSaldo && !sinRestricciones) {
       setError('Hay cantidades mayores al saldo de la OC. Corríjalas para continuar.')
       return
     }
@@ -1840,9 +1842,11 @@ export default function EntradaRegistroTablet({
               {superaSaldo && (
                 <div
                   data-testid="entrada-tablet-supera-saldo"
-                  style={{ ...estiloAvisoAlmacen(contraste, 'danger'), fontWeight: 700, fontSize: '0.85rem', flexShrink: 0 }}
+                  style={{ ...estiloAvisoAlmacen(contraste, sinRestricciones ? 'warn' : 'danger'), fontWeight: 700, fontSize: '0.85rem', flexShrink: 0 }}
                 >
-                  Cantidad mayor al saldo de la OC.
+                  {sinRestricciones
+                    ? 'Cantidad mayor al saldo de la OC. Se marcará Por regularizar.'
+                    : 'Cantidad mayor al saldo de la OC.'}
                 </div>
               )}
               {!llegadaDomicilio && vehiculoNuevo && placaValida(placa) && (
@@ -2308,7 +2312,7 @@ export default function EntradaRegistroTablet({
                   || !fotosCompletas
                   || !numeroRemisionListo
                   || remisionBloqueada
-                  || superaSaldo
+                  || (superaSaldo && !sinRestricciones)
                   || (preguntaSalidaVisible && usaDeUnaVez == null)
                 }
                 onClick={() => { void guardar() }}

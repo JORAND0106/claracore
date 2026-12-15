@@ -28,6 +28,17 @@ describe('salioMaterialHelpers', () => {
     assert.ok(cards.every((c) => c.material_descripcion !== 'Cemento'))
   })
 
+  it('con includeAgotadas conserva líneas con saldo <= 0', () => {
+    const lineas = [
+      { entrada_item_id: 1, material_descripcion: 'Arena', unidad: 'm³', cantidad_disponible: 10 },
+      { entrada_item_id: 3, material_descripcion: 'Cemento', unidad: 'kg', cantidad_disponible: 0, stock_agotado: true },
+    ]
+    assert.equal(consolidarMaterialesDisponibles(lineas).length, 1)
+    const cards = consolidarMaterialesDisponibles(lineas, { includeAgotadas: true })
+    assert.equal(cards.length, 2)
+    assert.equal(consolidarMaterialesDisponibles(lineas, { sinRestricciones: true }).length, 2)
+  })
+
   it('filtra por línea específica en búsqueda', () => {
     const cards = consolidarMaterialesDisponibles([
       { entrada_item_id: 1, material_descripcion: 'Arena lavada', unidad: 'm³', cantidad_disponible: 10, pk_id: '120', numero_entrada: 3 },

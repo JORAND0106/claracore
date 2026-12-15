@@ -596,6 +596,23 @@ export function createAlmacenApi(contratoId, tokenOrGetter) {
     listEntradas: () =>
       fetch(`${base}/entradas`, { headers: authHeaders() }).then(parseJsonList),
 
+    listPorRegularizar: () =>
+      fetch(`${base}/por-regularizar`, { headers: authHeaders() }).then(parseJson),
+
+    regularizarEntrada: (entradaId, body = {}) =>
+      fetch(`${base}/entradas/${entradaId}/regularizar`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(body || {}),
+      }).then(parseJson),
+
+    regularizarSalida: (salidaId, body = {}) =>
+      fetch(`${base}/salidas/${salidaId}/regularizar`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(body || {}),
+      }).then(parseJson),
+
     listOcsPendientesEntrada: async () => {
       const data = await fetchJson(`${base}/entradas/ocs-pendientes`, { headers: authHeaders() })
       if (Array.isArray(data)) {

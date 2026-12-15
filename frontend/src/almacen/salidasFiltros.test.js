@@ -76,4 +76,16 @@ describe('filtros salidas', () => {
       q: 'asfalto',
     }), false)
   })
+
+  it('filtra por regularizar', () => {
+    assert.equal(matchSalidaFiltros({ ...base, por_regularizar: true }, {
+      ...EMPTY_SALIDAS_FILTROS,
+      por_regularizar: 'si',
+    }), true)
+    assert.equal(matchSalidaFiltros(base, { ...EMPTY_SALIDAS_FILTROS, por_regularizar: 'si' }), false)
+    assert.equal(matchSalidaFiltros({ ...base, por_regularizar: true }, {
+      ...EMPTY_SALIDAS_FILTROS,
+      por_regularizar: 'no',
+    }), false)
+  })
 })

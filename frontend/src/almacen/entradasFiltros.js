@@ -12,6 +12,7 @@ export const EMPTY_ENTRADAS_FILTROS = {
   pk_id: '',
   alerta_saldo: '', // '' | normal | naranja | rojo
   por_revisar: '', // '' | si | no
+  por_regularizar: '', // '' | si | no
   retroactivo_pendiente: '', // '' | si | no
 }
 
@@ -67,6 +68,12 @@ export function matchEntradaFiltros(row, filtros) {
     if (!row?.por_revisar && !row?.alerta_silenciosa_codigo) return false
   } else if (f.por_revisar === 'no') {
     if (row?.por_revisar || row?.alerta_silenciosa_codigo) return false
+  }
+
+  if (f.por_regularizar === 'si') {
+    if (!row?.por_regularizar) return false
+  } else if (f.por_regularizar === 'no') {
+    if (row?.por_regularizar) return false
   }
 
   if (f.retroactivo_pendiente === 'si') {

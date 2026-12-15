@@ -373,7 +373,9 @@ def _render_copia_html(
         entrada.get("created_at"), entrada.get("fecha_entrada"), es_retroactivo=es_retro,
     )
     from almacen_retroactivo import leyenda_pdf_retroactivo
+    from almacen_sin_restricciones import leyenda_pdf_por_regularizar
     leyenda_retro = leyenda_pdf_retroactivo(entrada)
+    leyenda_reg = leyenda_pdf_por_regularizar(entrada)
     insumos_html = _lineas_insumos_html(
         lineas,
         insumo_label=insumo_label,
@@ -400,7 +402,13 @@ def _render_copia_html(
         ubic_rows += _row("Abscisas:", f"{_esc(abs_ini or '—')} -&gt; {_esc(abs_fin or '—')}")
 
     corte = "" if is_last else '<div class="cut-mark">- - - corte - - -</div>'
-    retro_row = _row("Nota:", _esc(leyenda_retro)) if leyenda_retro else ""
+    notas = []
+    if leyenda_reg:
+        notas.append(leyenda_reg)
+    if leyenda_retro:
+        notas.append(leyenda_retro)
+    nota_txt = " · ".join(notas) if notas else ""
+    retro_row = _row("Nota:", _esc(nota_txt)) if nota_txt else ""
 
     return f"""
 <div class="{block_cls}">
