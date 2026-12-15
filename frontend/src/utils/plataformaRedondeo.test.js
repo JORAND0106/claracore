@@ -5,6 +5,7 @@ import {
   calcularCantidadVarillaConRedondeo,
   excelRound,
   floorArea2dec,
+  formatearCantidadTotal,
   redondearCantidad,
   redondearCostoDirecto,
   redondearPesoKgM,
@@ -49,5 +50,27 @@ describe('regla única plataforma — casos fijos', () => {
   it('costo directo un solo redondeo comercial', () => {
     assert.equal(redondearCostoDirecto(1.43, 1000), 1430)
     assert.equal(excelRound(2.5, 0), 3)
+  })
+
+  it('casos obligatorios HALF_UP (PDF=Excel)', () => {
+    const casos = [
+      [3.525, 2, 3.53],
+      [-3.525, 2, -3.53],
+      [4.935, 2, 4.94],
+      [0.345, 2, 0.35],
+      [0.015, 2, 0.02],
+      [2.675, 2, 2.68],
+      [1.005, 2, 1.01],
+      [0.0045, 3, 0.005],
+      [125.1, 2, 125.1],
+      [84, 2, 84],
+    ]
+    for (const [v, n, exp] of casos) {
+      assert.equal(excelRound(v, n), exp, String(v))
+      assert.equal(excelRound(String(v), n), exp, `str ${v}`)
+    }
+    assert.equal(formatearCantidadTotal('3.525', { locale: false, siempre2Decimales: true }), '3.53')
+    assert.equal(formatearCantidadTotal('4.935', { locale: false, siempre2Decimales: true }), '4.94')
+    assert.equal(formatearCantidadTotal(84, { locale: false }), '84')
   })
 })
