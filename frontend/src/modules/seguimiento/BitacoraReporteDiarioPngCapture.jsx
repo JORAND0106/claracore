@@ -15,6 +15,7 @@ const BitacoraReporteDiarioPngCapture = forwardRef(function BitacoraReporteDiari
   {
     fecha,
     asistencia = [],
+    novedadesPersonal = [],
     eventos = [],
     rrhhCatalogo = [],
     contratoMeta = {},
@@ -33,15 +34,16 @@ const BitacoraReporteDiarioPngCapture = forwardRef(function BitacoraReporteDiari
   const payload = useMemo(
     () => buildBitacoraPngPayload({
       asistencia,
+      novedadesPersonal,
       eventos,
       rrhhCatalogo,
       fecha,
       contratoMeta,
     }),
-    [asistencia, eventos, rrhhCatalogo, fecha, contratoMeta],
+    [asistencia, novedadesPersonal, eventos, rrhhCatalogo, fecha, contratoMeta],
   )
 
-  const { personal, eventosRows, fechaFmt, numero, contratista } = payload
+  const { personal, novedadesRows, eventosRows, fechaFmt, numero, contratista } = payload
 
   return (
     <div
@@ -225,7 +227,76 @@ const BitacoraReporteDiarioPngCapture = forwardRef(function BitacoraReporteDiari
         </div>
       )}
 
-      {/* —— 2. Eventos del día —— */}
+      {/* —— 2. Novedades de personal —— */}
+      <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 8, color: text }}>
+        Novedades de personal
+      </div>
+      {(novedadesRows || []).length ? (
+        <table style={{
+          width: '100%',
+          borderCollapse: 'collapse',
+          fontSize: 11,
+          marginBottom: 18,
+          background: surface,
+        }}
+        >
+          <thead>
+            <tr>
+              {['Nombre', 'Cargo', 'Empresa', 'Novedad', 'Observación'].map((h) => (
+                <th
+                  key={h}
+                  style={{
+                    textAlign: 'left',
+                    padding: '8px 10px',
+                    border: `1.5px solid ${border}`,
+                    background: headerBg,
+                    color: muted,
+                    fontWeight: 800,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {novedadesRows.map((r, i) => (
+              <tr key={`${r.nombre}-${i}`} style={{ background: i % 2 ? '#f8fafc' : surface }}>
+                {[r.nombre, r.cargo, r.empresa, r.novedad, r.observacion].map((val, ci) => (
+                  <td
+                    key={ci}
+                    style={{
+                      padding: '7px 10px',
+                      border: `1px solid ${border}`,
+                      color: text,
+                      fontWeight: ci === 0 || ci === 3 ? 700 : 400,
+                      verticalAlign: 'top',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {val}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <div style={{
+          marginBottom: 18,
+          padding: '10px 12px',
+          border: `1px dashed ${border}`,
+          color: muted,
+          fontSize: 12,
+          background: surface,
+        }}
+        >
+          Sin novedades de personal
+        </div>
+      )}
+
+      {/* —— 3. Eventos del día —— */}
       <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 8, color: text }}>
         Eventos del día
       </div>

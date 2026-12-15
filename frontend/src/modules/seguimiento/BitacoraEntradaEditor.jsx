@@ -14,8 +14,16 @@ import EquipoCatalogSelect from './EquipoCatalogSelect'
 import MaterialTipoCatalogSelect from './MaterialTipoCatalogSelect'
 import NombreRrhhAutocomplete from './NombreRrhhAutocomplete'
 import PersonalAsistenciaPanel from './PersonalAsistenciaPanel'
+import PersonalNovedadesPanel from './PersonalNovedadesPanel'
 import BitacoraReportePersonalModal from './BitacoraReportePersonalModal'
 import BitacoraReporteDiarioPngCapture from './BitacoraReporteDiarioPngCapture'
+import {
+  MSG_DUPLICADO_NOVEDAD,
+  MSG_OTRO_OBLIGATORIO,
+  novedadesFromEntrada,
+  novedadesParaPayload,
+  personaEnLista,
+} from './bitacoraNovedadesPersonal'
 import {
   nombreArchivoBitacoraPng,
   optsCapturaBitacoraPng,
@@ -275,6 +283,8 @@ export default function BitacoraEntradaEditor({
     return mergePersonalPlantilla(personalPlantillaVacia(), prev)
   })
   const [asistencia, setAsistencia] = useState(() => asistenciaFromEntrada(entrada))
+  const [novedadesPersonal, setNovedadesPersonal] = useState(() => novedadesFromEntrada(entrada))
+  const [novedadAddOpen, setNovedadAddOpen] = useState(false)
   const [personalManual, setPersonalManual] = useState(() => (
     recoverPersonalManual(entrada?.personal, entrada?.asistencia_colaboradores)
   ))
@@ -689,6 +699,19 @@ export default function BitacoraEntradaEditor({
         horario: horarioEfectivo,
         fechaISO: fecha,
       })
+      const novedadesPayload = novedadesParaPayload(novedadesPersonal)
+      for (const n of novedadesPayload) {
+        if (n.tipo === 'otro' && !String(n.observacion || '').trim()) {
+          setError(MSG_OTRO_OBLIGATORIO)
+          setBusy(false)
+          return
+        }
+        if (personaEnLista(n, asistenciaPayload)) {
+          setError(MSG_DUPLICADO_NOVEDAD)
+          setBusy(false)
+          return
+        }
+      }
       if (faltanJustificacionesHorasExtra(asistencia, {
         horario: horarioEfectivo,
         fechaISO: fecha,
@@ -788,6 +811,7 @@ export default function BitacoraEntradaEditor({
         personal: personalPayload,
         personal_manual: personalManualPayload,
         asistencia_colaboradores: asistenciaPayload,
+        novedades_personal: novedadesPayload,
         equipos_uso: usosPayload,
         materiales: materialesPayload,
         cuerpo_html: cuerpoHtml,
@@ -832,6 +856,9 @@ export default function BitacoraEntradaEditor({
           rowClean.personal,
           rowClean.asistencia_colaboradores,
         ))
+      }
+      if (Array.isArray(rowClean.novedades_personal)) {
+        setNovedadesPersonal(novedadesFromEntrada(rowClean))
       }
       // Rehidratar Maquinaria solo si el servidor devolvió filas coherentes.
       // Si enviamos usos y la respuesta viene vacía, NO borrar el estado local
@@ -911,10 +938,13 @@ export default function BitacoraEntradaEditor({
       }
       // Materiales siempre vacíos al autocompletar (movimientos del día)
       setMateriales([emptyMaterial()])
+      // Novedades son del día: nunca se copian del reporte anterior.
+      setNovedadesPersonal([])
+      setNovedadAddOpen(false)
       const fuente = data.fuente_fecha ? String(data.fuente_fecha).slice(0, 10) : null
       setOkMsg(
         `Asistencia, cargos y maquinaria cargados desde el último reporte diligenciado${fuente ? ` (${fuente})` : ''}. `
-        + 'Materiales quedan vacíos. Asigne Tramo en cada fila. Fecha, hora y clima no se modificaron.',
+        + 'Materiales quedan vacíos. Novedades no se autocompletan. Asigne Tramo en cada fila. Fecha, hora y clima no se modificaron.',
       )
     } catch (e) {
       setAutoAviso({
@@ -1308,11 +1338,39 @@ export default function BitacoraEntradaEditor({
                 gateRrhhAprobado={gateRrhhAprobado}
                 horario={horarioEfectivoUi}
                 fechaISO={fecha}
+                novedadesPersonal={novedadesPersonal}
                 fetchPlantillaAutocompletar={
                   editable && esNuevo
                     ? () => api.plantillaAutocompletarDiario({ antesDe: fecha })
                     : null
                 }
+                extraActions={(
+                  <PersonalNovedadesPanel
+                    t={t}
+                    rows={novedadesPersonal}
+                    onChange={setNovedadesPersonal}
+                    asistencia={asistencia}
+                    disabled={!editable}
+                    sheetStyles={ui}
+                    rrhhCatalogo={rrhhCatalogo}
+                    onlyAddButton
+                    addOpen={novedadAddOpen}
+                    onToggleAdd={setNovedadAddOpen}
+                  />
+                )}
+              />
+
+              <PersonalNovedadesPanel
+                t={t}
+                rows={novedadesPersonal}
+                onChange={setNovedadesPersonal}
+                asistencia={asistencia}
+                disabled={!editable}
+                sheetStyles={ui}
+                rrhhCatalogo={rrhhCatalogo}
+                hideAddButton
+                addOpen={novedadAddOpen}
+                onToggleAdd={setNovedadAddOpen}
               />
 
               {/* Maquinaria Excel */}
@@ -2227,6 +2285,7 @@ export default function BitacoraEntradaEditor({
         ref={pngCaptureRef}
         fecha={fecha}
         asistencia={asistencia}
+        novedadesPersonal={novedadesPersonal}
         eventos={eventos}
         rrhhCatalogo={rrhhCatalogo}
         contratoMeta={contratoMeta}

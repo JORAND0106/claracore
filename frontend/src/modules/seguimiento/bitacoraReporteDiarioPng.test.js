@@ -66,11 +66,32 @@ describe('bitacoraReporteDiarioPng — descarga colaboradores + eventos', () => 
   })
 
   it('eventos vacíos y personal vacío → hasData false', () => {
-    const vacio = buildBitacoraPngPayload({ asistencia: [], eventos: [] })
+    const vacio = buildBitacoraPngPayload({ asistencia: [], eventos: [], novedadesPersonal: [] })
     assert.equal(vacio.hasData, false)
     assert.equal(vacio.personal.hasData, false)
     assert.equal(vacio.eventosRows.length, 0)
+    assert.equal((vacio.novedadesRows || []).length, 0)
     assert.equal(buildEventosPngRows(null).length, 0)
+  })
+
+  it('novedades de personal en payload PNG', () => {
+    const payload = buildBitacoraPngPayload({
+      asistencia: [],
+      novedadesPersonal: [
+        {
+          nombre: 'Diana',
+          cargo: 'Ayudante',
+          subcontratista_nombre: 'E1',
+          tipo: 'vacaciones',
+          codigo: 'VA',
+          observacion: '',
+        },
+      ],
+      eventos: [],
+    })
+    assert.equal(payload.hasData, true)
+    assert.equal(payload.novedadesRows.length, 1)
+    assert.match(payload.novedadesRows[0].novedad, /VA/)
   })
 
   it('nombre de archivo y opts de captura con dimensiones reales', () => {
@@ -105,10 +126,12 @@ describe('bitacoraReporteDiarioPng — descarga colaboradores + eventos', () => 
     assert.doesNotMatch(captureBlock, /\bhorario=/)
   })
 
-  it('capture: solo bloques colaboradores y eventos; fondo sólido', () => {
+  it('capture: bloques colaboradores, novedades y eventos; fondo sólido', () => {
     assert.match(captureSrc, /Colaboradores \(por tramo y empresa\)/)
+    assert.match(captureSrc, /Novedades de personal/)
     assert.match(captureSrc, /Eventos del día/)
     assert.match(captureSrc, /buildBitacoraPngPayload/)
+    assert.match(captureSrc, /novedadesPersonal/)
     assert.match(captureSrc, /background: surface/)
     assert.doesNotMatch(captureSrc, /Maquinaria en uso/)
     assert.doesNotMatch(captureSrc, /Hrs extra/)

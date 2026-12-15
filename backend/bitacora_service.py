@@ -1847,6 +1847,7 @@ def _ensure_diario_shell_for_fecha(
         "hora_inicio_labores": "07:00:00",
         "personal": [],
         "asistencia_colaboradores": [],
+        "novedades_personal": [],
         "materiales": [],
         "cuerpo_html": "",
         "imagenes": [],
@@ -1868,6 +1869,7 @@ def _ensure_diario_shell_for_fecha(
         _log.warning("ensure_diario_shell insert: %s", exc)
         payload.pop("eventos", None)
         payload.pop("asistencia_colaboradores", None)
+        payload.pop("novedades_personal", None)
         inserted = sb.table("seguimiento_bitacora_entrada").insert(payload).execute().data or []
         if inserted:
             return inserted[0]
@@ -3498,6 +3500,8 @@ def _strip_para_autocompletar(entrada: dict) -> dict:
         "personal": personal,
         "personal_manual": personal_manual,
         "asistencia_colaboradores": asistencia_limpia,
+        # Novedades son del día: nunca se autocompletan desde el anterior.
+        "novedades_personal": [],
         "equipos_uso": usos,
         "materiales": [],  # siempre vacío: movimientos son del día
     }
@@ -3971,6 +3975,13 @@ def _enrich_entrada(
     out["asistencia_colaboradores"] = _normalizar_asistencia_colaboradores(
         out.get("asistencia_colaboradores"),
     )
+    try:
+        from bitacora_novedades_personal import normalizar_novedades_personal
+        out["novedades_personal"] = normalizar_novedades_personal(
+            out.get("novedades_personal"),
+        )
+    except Exception:
+        out["novedades_personal"] = list(out.get("novedades_personal") or []) if isinstance(out.get("novedades_personal"), list) else []
     out["imagenes"] = [
         _enrich_imagen_preview(x) or x
         for x in _normalizar_imagenes(out.get("imagenes"))
@@ -4368,6 +4379,14 @@ def crear_reporte_diario(
             asistencia = _enriquecer_y_validar_horas_extra(
                 asistencia, horario=horario_aplicado, fecha=fecha,
             )
+        from bitacora_novedades_personal import (
+            enrich_novedades_desde_rrhh,
+            normalizar_novedades_personal,
+            validar_conflicto_asistencia_novedades,
+        )
+        novedades = normalizar_novedades_personal(data.get("novedades_personal"))
+        novedades = enrich_novedades_desde_rrhh(sb, contrato_id, novedades)
+        validar_conflicto_asistencia_novedades(asistencia, novedades)
         usos_raw = data.get("equipos_uso") if isinstance(data.get("equipos_uso"), list) else []
         _validar_tramos_filas_diario(
             asistencia=asistencia,
@@ -4378,6 +4397,7 @@ def crear_reporte_diario(
         payload["horario_aplicado"] = horario_aplicado
         if asistencia is not None:
             payload["asistencia_colaboradores"] = asistencia
+        payload["novedades_personal"] = novedades
         if "eventos" in data:
             payload["eventos"] = _normalizar_eventos_bloques(
                 sb, contrato_id, data.get("eventos"), user_id=user_id,
@@ -4398,6 +4418,7 @@ def crear_reporte_diario(
             # Columnas nuevas pueden faltar en esquemas antiguos: reintentar sin ellas.
             _log.warning("bitacora.crear_diario insert falló: %s", exc)
             payload.pop("asistencia_colaboradores", None)
+            payload.pop("novedades_personal", None)
             payload.pop("eventos", None)
             payload.pop("horario_aplicado", None)
             try:
@@ -4594,6 +4615,29 @@ def update_entrada(
                 if asist is not None:
                     patch["asistencia_colaboradores"] = asist
                 sync_cargos_desde_personal(sb, contrato_id, pers, user_id=user_id)
+        if "novedades_personal" in data:
+            from bitacora_novedades_personal import (
+                enrich_novedades_desde_rrhh,
+                normalizar_novedades_personal,
+                validar_conflicto_asistencia_novedades,
+            )
+            novedades = normalizar_novedades_personal(data.get("novedades_personal"))
+            novedades = enrich_novedades_desde_rrhh(sb, contrato_id, novedades)
+            asist_cmp = (
+                patch.get("asistencia_colaboradores")
+                if "asistencia_colaboradores" in patch
+                else entrada.get("asistencia_colaboradores")
+            )
+            validar_conflicto_asistencia_novedades(asist_cmp, novedades)
+            patch["novedades_personal"] = novedades
+        elif "asistencia_colaboradores" in patch:
+            # Si solo cambia asistencia, validar contra novedades ya guardadas.
+            from bitacora_novedades_personal import validar_conflicto_asistencia_novedades
+            validar_conflicto_asistencia_novedades(
+                patch.get("asistencia_colaboradores"),
+                entrada.get("novedades_personal"),
+                desde_novedad=False,
+            )
         if "materiales" in data:
             mats = _persist_materiales(_normalizar_materiales(data.get("materiales")))
             patch["materiales"] = mats

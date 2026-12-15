@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
+import CcConfirmModal from '../../components/CcConfirmModal'
 import { CARGOS_PERSONAL } from './bitacoraConstants'
 import { HINT_DOCUMENTACION_NO_APROBADA } from './bitacoraAsistenciaRrhhPolicy'
+import {
+  MSG_DUPLICADO_ASISTENCIA,
+  personaEnLista,
+} from './bitacoraNovedadesPersonal'
 import NombreRrhhAutocomplete from './NombreRrhhAutocomplete'
 import PersonalCargoDetalleModal from './PersonalCargoDetalleModal'
 import {
@@ -60,6 +65,10 @@ export default function PersonalAsistenciaPanel({
   horario = null,
   /** Fecha ISO del diario. */
   fechaISO = null,
+  /** Acciones extra junto a «Agregar colaborador» (p. ej. ícono de novedad). */
+  extraActions = null,
+  /** Novedades del día: no se puede registrar la misma persona como presente. */
+  novedadesPersonal = [],
 }) {
   const ui = sheetStyles || {}
   const viewportCompact = useSeguimientoCompact() || compact
@@ -70,6 +79,7 @@ export default function PersonalAsistenciaPanel({
   const [addOpen, setAddOpen] = useState(false)
   const [draftAdd, setDraftAdd] = useState(() => emptyAsistenciaRow({}, { horario, fechaISO }))
   const [cargoDetalle, setCargoDetalle] = useState(null)
+  const [avisoNovedad, setAvisoNovedad] = useState(null)
 
   // Si el horario del contrato llega después de montar, actualizar el borrador vacío.
   useEffect(() => {
@@ -167,15 +177,30 @@ export default function PersonalAsistenciaPanel({
   }
 
   const pickDraftAdd = (trab) => {
-    setDraftAdd(asistenciaRowFromRrhh(trab, {
+    const next = asistenciaRowFromRrhh(trab, {
       hora_ingreso: draftAdd.hora_ingreso || HORA_INGRESO_DEFAULT,
       hora_salida: draftAdd.hora_salida || HORA_SALIDA_DEFAULT,
       tramo: draftAdd.tramo || '',
-    }, { horario, fechaISO }))
+    }, { horario, fechaISO })
+    if (personaEnLista(next, novedadesPersonal)) {
+      setAvisoNovedad({
+        titulo: 'No se puede agregar',
+        mensaje: MSG_DUPLICADO_ASISTENCIA,
+      })
+      return
+    }
+    setDraftAdd(next)
   }
 
   const confirmDraftAdd = () => {
     if (!String(draftAdd.nombre || '').trim()) return
+    if (personaEnLista(draftAdd, novedadesPersonal)) {
+      setAvisoNovedad({
+        titulo: 'No se puede agregar',
+        mensaje: MSG_DUPLICADO_ASISTENCIA,
+      })
+      return
+    }
     onChange?.([...(rows || []), { ...draftAdd }])
     const cargo = String(draftAdd.cargo || '').trim()
     const empresa = nombreEmpresaAsistencia(draftAdd)
@@ -360,6 +385,7 @@ export default function PersonalAsistenciaPanel({
             >
               + Agregar colaborador
             </button>
+            {extraActions}
           </div>
         )}
       </div>
@@ -658,6 +684,21 @@ export default function PersonalAsistenciaPanel({
           fechaISO={fechaISO}
           onClose={() => setCargoDetalle(null)}
         />
+      )}
+
+      {avisoNovedad && (
+        <CcConfirmModal
+          theme={t}
+          tipo="info"
+          titulo={avisoNovedad.titulo}
+          confirmar="Entendido"
+          soloConfirmar
+          zIndex={100090}
+          onConfirm={() => setAvisoNovedad(null)}
+          onCancel={() => setAvisoNovedad(null)}
+        >
+          <p style={{ margin: 0, lineHeight: 1.45 }}>{avisoNovedad.mensaje}</p>
+        </CcConfirmModal>
       )}
     </div>
   )
