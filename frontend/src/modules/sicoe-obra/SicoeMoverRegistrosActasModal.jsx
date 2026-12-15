@@ -9,6 +9,14 @@ import { idsRangoSeleccion } from '../presupuesto/pptoSeleccionRango'
 import SicoeFiltroModal from './SicoeFiltroModal'
 import { sicoeBundleTieneCriteriosUsuario } from './sicoeFiltroCatalogo'
 import { sicoeBundleToReasignarPayload } from './sicoeMoverReasignarPayload'
+import {
+  ALCANCE_SOLO_FILTRADO,
+  ALCANCE_TODA_ACTA,
+  fmtValorMoverActa,
+  labelAlcanceMoverActa,
+  sicoeBundleToMoverActaFiltroPayload,
+  sicoeFiltrosSoloActaActiva,
+} from './sicoeMoverActaAlcance'
 
 const CONFIRM_SELLADOS = 'INCLUIR-SELLADOS'
 /** Sentinel UI: registros del subcontratista con corte_id nulo. */
@@ -162,7 +170,10 @@ function ResultadoPanel({ t, sheet, titulo, resumen, movidos, noMovidos, colsExt
       cells: [
         { node: `#${r.numero_registro ?? r.id}` },
         ...(colsExtra || []).map(() => ({ node: '—', muted: true })),
-        { node: 'Sin mover', style: { color: '#b91c1c' } },
+        {
+          node: r.detalle || r.motivo || 'Sin mover',
+          style: { color: '#b91c1c' },
+        },
       ],
     })),
   ]
@@ -190,6 +201,8 @@ export default function SicoeMoverRegistrosActasModal({
   contratoLabel,
   onClose,
   onDone,
+  /** Snapshot de filtros activos del módulo (grilla / modal). */
+  bundleFiltroModulo = null,
   filtroSubcList = [],
   pkList = [],
   estadosReporte = [],
@@ -215,6 +228,9 @@ export default function SicoeMoverRegistrosActasModal({
   const [actas, setActas] = useState([])
   const [origenActa, setOrigenActa] = useState('')
   const [destinoActa, setDestinoActa] = useState('')
+  const [alcanceActas, setAlcanceActas] = useState(ALCANCE_TODA_ACTA)
+  const [resumenAlcances, setResumenAlcances] = useState(null)
+  const [cargandoResumenActas, setCargandoResumenActas] = useState(false)
   const [cargandoActas, setCargandoActas] = useState(true)
   const [cargandoPreviewActas, setCargandoPreviewActas] = useState(false)
   const [ejecutandoActas, setEjecutandoActas] = useState(false)
@@ -223,6 +239,15 @@ export default function SicoeMoverRegistrosActasModal({
   const [confSellActas, setConfSellActas] = useState(false)
   const [motivoActas, setMotivoActas] = useState('')
   const [resultadoActas, setResultadoActas] = useState(null)
+
+  const filtroPayloadActas = useMemo(
+    () => sicoeBundleToMoverActaFiltroPayload(bundleFiltroModulo || {}),
+    [bundleFiltroModulo],
+  )
+  const filtrosEquivActa = useMemo(
+    () => sicoeFiltrosSoloActaActiva(bundleFiltroModulo),
+    [bundleFiltroModulo],
+  )
 
   // ── Cortes ──
   const [pasoCortes, setPasoCortes] = useState('seleccion')
@@ -357,6 +382,56 @@ export default function SicoeMoverRegistrosActasModal({
     () => regsPrevActas.filter((r) => selActas.has(r.id) && r.sellado).length,
     [regsPrevActas, selActas],
   )
+  const totAlcanceSel = resumenAlcances?.alcances?.[alcanceActas] || null
+  const valorSelActas = useMemo(() => {
+    if (pasoActas === 'preview' && regsPrevActas.length) {
+      return regsPrevActas
+        .filter((r) => selActas.has(r.id))
+        .reduce((acc, r) => acc + (Number(r.costo_directo) || 0), 0)
+    }
+    return totAlcanceSel?.valor_seleccionables_por_defecto
+      ?? totAlcanceSel?.valor_total
+      ?? 0
+  }, [pasoActas, regsPrevActas, selActas, totAlcanceSel])
+
+  const cargarResumenAlcances = useCallback(async () => {
+    if (!origenActa || !destinoActa || String(origenActa) === String(destinoActa)) {
+      setResumenAlcances(null)
+      return
+    }
+    setCargandoResumenActas(true)
+    setError(null)
+    try {
+      const res = await fetch(
+        `${API_URL}/sicoe-obra/${contratoId}/registros/mover-entre-actas/resumen-alcances`,
+        {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            acta_origen_id: Number(origenActa),
+            acta_destino_id: Number(destinoActa),
+            ...filtroPayloadActas,
+          }),
+        },
+      )
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(typeof j?.detail === 'string' ? j.detail : `Error ${res.status}`)
+      setResumenAlcances(j)
+      if (j.filtros_equivalentes || filtrosEquivActa) {
+        setAlcanceActas(ALCANCE_TODA_ACTA)
+      }
+    } catch (e) {
+      setResumenAlcances(null)
+      setError(e?.message || String(e))
+    } finally {
+      setCargandoResumenActas(false)
+    }
+  }, [API_URL, contratoId, destinoActa, filtroPayloadActas, filtrosEquivActa, hdrs, origenActa])
+
+  useEffect(() => {
+    if (tab !== 'actas' || pasoActas !== 'seleccion') return
+    void cargarResumenAlcances()
+  }, [tab, pasoActas, cargarResumenAlcances])
 
   const cargarPreviewActas = useCallback(async () => {
     setError(null)
@@ -368,6 +443,11 @@ export default function SicoeMoverRegistrosActasModal({
       setError('Origen y destino deben ser distintas.')
       return
     }
+    const tot = resumenAlcances?.alcances?.[alcanceActas]
+    if (tot && (tot.total || 0) < 1) {
+      setError('No hay registros para el alcance elegido.')
+      return
+    }
     setCargandoPreviewActas(true)
     try {
       const res = await fetch(`${API_URL}/sicoe-obra/${contratoId}/registros/mover-entre-actas/preview`, {
@@ -376,6 +456,8 @@ export default function SicoeMoverRegistrosActasModal({
         body: JSON.stringify({
           acta_origen_id: Number(origenActa),
           acta_destino_id: Number(destinoActa),
+          alcance: alcanceActas,
+          ...(alcanceActas === ALCANCE_SOLO_FILTRADO ? filtroPayloadActas : {}),
         }),
       })
       const j = await res.json().catch(() => ({}))
@@ -389,7 +471,16 @@ export default function SicoeMoverRegistrosActasModal({
     } finally {
       setCargandoPreviewActas(false)
     }
-  }, [API_URL, contratoId, destinoActa, hdrs, origenActa])
+  }, [
+    API_URL,
+    alcanceActas,
+    contratoId,
+    destinoActa,
+    filtroPayloadActas,
+    hdrs,
+    origenActa,
+    resumenAlcances,
+  ])
 
   const ejecutarActas = async () => {
     setError(null)
@@ -398,6 +489,14 @@ export default function SicoeMoverRegistrosActasModal({
       setError('Hay registros sellados seleccionados: confirme su inclusión.')
       return
     }
+    const msg = [
+      `Alcance: ${labelAlcanceMoverActa(alcanceActas)}`,
+      `Registros: ${nSelActas}`,
+      `Valor: ${fmtValorMoverActa(valorSelActas)}`,
+      '',
+      '¿Confirma el movimiento?',
+    ].join('\n')
+    if (!window.confirm(msg)) return
     setEjecutandoActas(true)
     try {
       const body = {
@@ -406,6 +505,7 @@ export default function SicoeMoverRegistrosActasModal({
         registro_ids: [...selActas],
         incluir_sellados: nSellActas > 0,
         motivo: (motivoActas || '').trim() || null,
+        alcance: alcanceActas,
       }
       if (nSellActas > 0) body.confirmacion_sellados = CONFIRM_SELLADOS
       const res = await fetch(`${API_URL}/sicoe-obra/${contratoId}/registros/mover-entre-actas`, {
@@ -711,14 +811,32 @@ export default function SicoeMoverRegistrosActasModal({
 
   const footerActas = () => {
     if (pasoActas === 'seleccion') {
+      const tot = resumenAlcances?.alcances?.[alcanceActas]
+      const sinRegs = tot != null && (tot.total || 0) < 1
       return (
         <>
           <button type="button" onClick={onClose} style={btnGhost}>Cancelar</button>
           <button
             type="button"
             onClick={() => void cargarPreviewActas()}
-            disabled={cargandoPreviewActas || cargandoActas || !origenActa || !destinoActa}
-            style={{ ...btnPrimary, opacity: (cargandoPreviewActas || !origenActa || !destinoActa) ? 0.55 : 1 }}
+            disabled={
+              cargandoPreviewActas
+              || cargandoActas
+              || cargandoResumenActas
+              || !origenActa
+              || !destinoActa
+              || sinRegs
+            }
+            style={{
+              ...btnPrimary,
+              opacity: (
+                cargandoPreviewActas
+                || cargandoResumenActas
+                || !origenActa
+                || !destinoActa
+                || sinRegs
+              ) ? 0.55 : 1,
+            }}
           >
             {cargandoPreviewActas ? 'Cargando…' : 'Vista previa'}
           </button>
@@ -730,7 +848,7 @@ export default function SicoeMoverRegistrosActasModal({
         <>
           <button type="button" onClick={() => { setPasoActas('seleccion'); setError(null) }} style={btnGhost} disabled={ejecutandoActas}>Atrás</button>
           <button type="button" onClick={() => void ejecutarActas()} disabled={ejecutandoActas || nSelActas < 1} style={{ ...btnPrimary, opacity: (ejecutandoActas || nSelActas < 1) ? 0.55 : 1 }}>
-            {ejecutandoActas ? 'Moviendo…' : `Confirmar movimiento (${nSelActas})`}
+            {ejecutandoActas ? 'Moviendo…' : `Confirmar (${nSelActas} · ${fmtValorMoverActa(valorSelActas)})`}
           </button>
         </>
       )
@@ -868,8 +986,8 @@ export default function SicoeMoverRegistrosActasModal({
           {tab === 'actas' && pasoActas === 'seleccion' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <p style={{ margin: 0, color: t.textMuted, fontSize: 'var(--cc-sm)', lineHeight: 1.45 }}>
-                Elija el acta RPO de origen y la de destino. El acta original se conserva en{' '}
-                <code>acta_rpo_id_backup_swap</code>.
+                Elija el acta RPO de origen, la de destino y el alcance del movimiento.
+                El acta original se conserva en <code>acta_rpo_id_backup_swap</code>.
               </p>
               {cargandoActas ? (
                 <div style={{ color: t.textMuted }}>Cargando actas…</div>
@@ -905,6 +1023,77 @@ export default function SicoeMoverRegistrosActasModal({
                   </table>
                 </div>
               )}
+
+              {origenActa && destinoActa && String(origenActa) !== String(destinoActa) && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontSize: 'var(--cc-label)', fontWeight: 800, color: t.textMuted }}>
+                    Alcance del movimiento
+                  </div>
+                  {cargandoResumenActas && (
+                    <div style={{ color: t.textMuted, fontSize: 'var(--cc-sm)' }}>Calculando conteos y valores…</div>
+                  )}
+                  {(resumenAlcances?.filtros_equivalentes || filtrosEquivActa) && (
+                    <div style={{
+                      padding: '8px 10px',
+                      borderRadius: 4,
+                      background: 'rgba(59,130,246,0.1)',
+                      border: '1px solid rgba(59,130,246,0.35)',
+                      fontSize: 'var(--cc-sm)',
+                      color: t.text,
+                      lineHeight: 1.45,
+                    }}>
+                      {resumenAlcances?.mensaje_equivalentes
+                        || 'El único filtro activo es el acta: ambas opciones son equivalentes.'}
+                    </div>
+                  )}
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: 10,
+                  }}>
+                    {[ALCANCE_TODA_ACTA, ALCANCE_SOLO_FILTRADO].map((alc) => {
+                      const tot = resumenAlcances?.alcances?.[alc]
+                      const active = alcanceActas === alc
+                      return (
+                        <button
+                          key={alc}
+                          type="button"
+                          disabled={cargandoResumenActas}
+                          onClick={() => setAlcanceActas(alc)}
+                          style={{
+                            textAlign: 'left',
+                            padding: 12,
+                            borderRadius: 8,
+                            border: active ? `2px solid ${t.primary}` : `1px solid ${t.border}`,
+                            background: active ? `${t.primary}14` : t.bg,
+                            cursor: cargandoResumenActas ? 'wait' : 'pointer',
+                          }}
+                        >
+                          <div style={{ fontWeight: 900, fontSize: 'var(--cc-sm)', color: t.text }}>
+                            {labelAlcanceMoverActa(alc)}
+                          </div>
+                          <div style={{ marginTop: 6, fontSize: 'var(--cc-sm)', color: t.textMuted, lineHeight: 1.45 }}>
+                            {alc === ALCANCE_TODA_ACTA
+                              ? 'Todos los registros del acta de origen.'
+                              : 'Solo los que cumplen los filtros activos del módulo.'}
+                          </div>
+                          <div style={{ marginTop: 10, fontWeight: 800, fontSize: 'var(--cc-md)', color: t.text }}>
+                            {(tot?.total ?? '—').toLocaleString?.() ?? tot?.total ?? '—'} regs
+                          </div>
+                          <div style={{ fontSize: 'var(--cc-sm)', fontWeight: 700, color: t.primary || '#0f766e' }}>
+                            {fmtValorMoverActa(tot?.valor_total)}
+                          </div>
+                          {tot?.sellados > 0 && (
+                            <div style={{ marginTop: 4, fontSize: 'var(--cc-caption)', color: '#b45309' }}>
+                              {tot.sellados} sellado(s) — no se incluyen por defecto
+                            </div>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -918,6 +1107,12 @@ export default function SicoeMoverRegistrosActasModal({
                       <td style={sheet.td}><strong>{labelActa(previewActas.acta_origen)}</strong></td>
                       <td style={sheet.tdLabel}>Destino</td>
                       <td style={sheet.td}><strong>{labelActa(previewActas.acta_destino)}</strong></td>
+                    </tr>
+                    <tr>
+                      <td style={sheet.tdLabel}>Alcance</td>
+                      <td style={sheet.td}><strong>{labelAlcanceMoverActa(previewActas.alcance || alcanceActas)}</strong></td>
+                      <td style={sheet.tdLabel}>Valor selección</td>
+                      <td style={sheet.td}><strong>{fmtValorMoverActa(valorSelActas)}</strong></td>
                     </tr>
                     <tr>
                       <td style={sheet.tdLabel}>Seleccionados</td>
@@ -959,11 +1154,23 @@ export default function SicoeMoverRegistrosActasModal({
               titulo="Movimiento entre actas completado"
               resumen={
                 <>
+                  Alcance <strong>{labelAlcanceMoverActa(resultadoActas.alcance || alcanceActas)}</strong>
+                  {' · '}
                   {resultadoActas.totales?.movidos ?? 0} registro(s) de{' '}
                   <strong>{labelActa(resultadoActas.acta_origen)}</strong>
                   {' → '}
                   <strong>{labelActa(resultadoActas.acta_destino)}</strong>
-                  {(resultadoActas.totales?.no_movidos || 0) > 0 && <> · {resultadoActas.totales.no_movidos} sin mover</>}
+                  {(resultadoActas.totales?.no_movidos || 0) > 0 && (
+                    <>
+                      {' · '}
+                      {resultadoActas.totales.no_movidos} sin mover
+                      {(resultadoActas.no_movidos || []).slice(0, 3).map((r) => (
+                        <span key={r.id}>
+                          {' '}(#{r.numero_registro ?? r.id}: {r.detalle || r.motivo || 'sin mover'})
+                        </span>
+                      ))}
+                    </>
+                  )}
                 </>
               }
               movidos={resultadoActas.movidos}

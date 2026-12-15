@@ -24008,8 +24008,11 @@ class ExportarRegistrosBody(BaseModel):
     numero_registro: Optional[int] = None
     semana: Optional[int] = None
     acta_rpo: Optional[int] = None
+    actas_filtro: Optional[str] = None
     subcontratista_id: Optional[int] = None
     capitulo: Optional[str] = None
+    capitulos_filtro: Optional[str] = None
+    competencia: Optional[str] = None
     item: Optional[str] = None
     items_filtro: Optional[str] = None
     items_filtro_op: Optional[str] = None
@@ -24019,6 +24022,7 @@ class ExportarRegistrosBody(BaseModel):
     abs_inicio: Optional[float] = None
     abs_final: Optional[float] = None
     estado: Optional[str] = None
+    editado_por_filtro: Optional[str] = None
 
     # Validación por nivel (JSON [{cargo_id, estado}, ...] o capasValidacion[0] vía cargo_id/estado)
     cargo_id: Optional[int] = None
@@ -24030,6 +24034,8 @@ class ExportarRegistrosBody(BaseModel):
     q_nodo: Optional[str] = None
     etiqueta_validacion: Optional[str] = None
     pendiente_item: bool = False
+    # Forzar acta por id (p. ej. mover entre actas: alcance solo_filtrado).
+    acta_rpo_id_forzar: Optional[int] = None
 
 
 # Mismo universo de filtros que ExportarRegistrosBody; validación masiva N1–N6 según grilla (N1: elevación contratista).
@@ -24710,37 +24716,64 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
             semana_id_filtro = None
 
     acta_id_filtro = None
-    if acta_rpo_x is not None:
-        try:
-            acta_rows = supabase_execute(
-                lambda: supabase.table("actas")
-                .select("id")
-                .eq("contrato_id", contrato_id)
-                .eq("numero_rpo", acta_rpo_x)
-                .limit(1)
-                .execute()
-                .data
-            )
-            if acta_rows:
-                acta_id_filtro = acta_rows[0]["id"]
-            else:
+    acta_ids_filtro: Optional[List[int]] = None
+    if not consulta_directa_identificador:
+        _rpos_panel = _normalize_actas_filtro_list(
+            getattr(body, "actas_filtro", None), acta_rpo_x
+        )
+        if getattr(body, "actas_filtro", None) and _rpos_panel:
+            acta_ids_filtro = _sicoe_resolve_acta_ids_por_rpo(contrato_id, _rpos_panel)
+            if not acta_ids_filtro:
+                return [], {"excluidos_objeto_pago_sub": 0, "truncado": False}
+        elif acta_rpo_x is not None:
+            try:
                 acta_rows = supabase_execute(
                     lambda: supabase.table("actas")
                     .select("id")
                     .eq("contrato_id", contrato_id)
-                    .eq("consecutivo", acta_rpo_x)
+                    .eq("numero_rpo", acta_rpo_x)
                     .limit(1)
                     .execute()
                     .data
                 )
-                acta_id_filtro = acta_rows[0]["id"] if acta_rows else None
-        except Exception:
-            acta_id_filtro = None
+                if acta_rows:
+                    acta_id_filtro = acta_rows[0]["id"]
+                else:
+                    acta_rows = supabase_execute(
+                        lambda: supabase.table("actas")
+                        .select("id")
+                        .eq("contrato_id", contrato_id)
+                        .eq("consecutivo", acta_rpo_x)
+                        .limit(1)
+                        .execute()
+                        .data
+                    )
+                    acta_id_filtro = acta_rows[0]["id"] if acta_rows else None
+            except Exception:
+                acta_id_filtro = None
+
+    _forzar_acta = getattr(body, "acta_rpo_id_forzar", None)
+    if _forzar_acta is not None:
+        try:
+            _fid = int(_forzar_acta)
+        except (TypeError, ValueError):
+            _fid = None
+        if _fid is not None:
+            if acta_ids_filtro:
+                if _fid not in {int(x) for x in acta_ids_filtro}:
+                    return [], {"excluidos_objeto_pago_sub": 0, "truncado": False}
+                acta_ids_filtro = [_fid]
+                acta_id_filtro = _fid
+            elif acta_id_filtro is not None and int(acta_id_filtro) != _fid:
+                return [], {"excluidos_objeto_pago_sub": 0, "truncado": False}
+            else:
+                acta_id_filtro = _fid
 
     if (
         body.pendiente_item
         and not consulta_directa_identificador
         and acta_id_filtro is None
+        and not acta_ids_filtro
         and semana_id_filtro is None
     ):
         acta_id_filtro = _acta_rpo_id_matriz_dashboard_default(contrato_id)
@@ -24753,6 +24786,7 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
     if (
         not consulta_directa_identificador
         and acta_id_filtro is None
+        and not acta_ids_filtro
         and semana_id_filtro is None
         and not getattr(body, "actas_filtro", None)
         and body.acta_rpo is None
@@ -24825,6 +24859,25 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
         getattr(body, "capitulos_filtro", None), body.capitulo
     )
     _rev_modo_collect = _sicoe_reversion_modo_filtro(body.estado, current_user or {})
+    _editado_por_ids_collect = _sicoe_normalize_editado_por_ids(
+        getattr(body, "editado_por_filtro", None)
+    )
+    _comp_collect = (
+        str(getattr(body, "competencia", None) or "").strip() or None
+    )
+    if _editado_por_ids_collect:
+        try:
+            ids_ed = set(_sicoe_collect_reporte_ids_editado_por(contrato_id, _editado_por_ids_collect))
+        except Exception:
+            ids_ed = set()
+        if not ids_ed:
+            return [], {"excluidos_objeto_pago_sub": 0, "truncado": False}
+        if reporte_ids_base is not None:
+            reporte_ids_base = [x for x in reporte_ids_base if x in ids_ed]
+        else:
+            reporte_ids_base = list(ids_ed)
+        if not reporte_ids_base:
+            return [], {"excluidos_objeto_pago_sub": 0, "truncado": False}
 
     def _aplicar_filtros_reg(q):
         q = q.eq("contrato_id", contrato_id)
@@ -24833,10 +24886,14 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
             q = q.eq("numero_registro", body.numero_registro)
         if semana_id_filtro is not None:
             q = q.eq("semana_id", semana_id_filtro)
-        if acta_id_filtro is not None:
+        if acta_ids_filtro:
+            q = _apply_acta_rpo_ids_to_so_registros_q(q, acta_ids_filtro)
+        elif acta_id_filtro is not None:
             q = q.eq("acta_rpo_id", acta_id_filtro)
         if body.subcontratista_id is not None:
             q = q.eq("subcontratista_id", body.subcontratista_id)
+        if _comp_collect:
+            q = q.eq("competencia", _comp_collect)
         if caps_export_norm:
             q = _apply_capitulos_efectivos_to_so_registros_q(
                 q, caps_export_norm, contrato_id=contrato_id
@@ -24848,10 +24905,15 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
             q = _so_reg_filtro_costado(q, body.costado)
         if body.q_observacion is not None and str(body.q_observacion).strip():
             q = q.ilike("observacion", f"%{str(body.q_observacion).strip()}%")
-        if acta_id_filtro is not None and not _estado_filtro_es_sin_asignar_item(body.estado):
+        if (
+            (acta_id_filtro is not None or acta_ids_filtro)
+            and not _estado_filtro_es_sin_asignar_item(body.estado)
+        ):
             q = _so_reg_item_asignado(q)
         if _estado_filtro_es_sin_asignar_item(body.estado):
             q = _so_reg_sin_item_asignado(q)
+        if _editado_por_ids_collect:
+            q = _sicoe_aplicar_filtro_editado_por_registros_q(q, _editado_por_ids_collect)
 
         if body.pendiente_item:
             q = _sicoe_so_registros_q_aplicar_filtro_pendiente_item_matriz(q, contrato_id=contrato_id)
@@ -37992,7 +38054,46 @@ class ReconciliarActaRpoHistoricoBody(BaseModel):
     dry_run: bool = False
 
 
-class MoverRegistrosEntreActasPreviewBody(BaseModel):
+class MoverRegistrosEntreActasFiltrosMixin(BaseModel):
+    """Filtros de grilla SicoeObra para alcance «solo lo filtrado»."""
+    numero_reporte: Optional[int] = None
+    numero_registro: Optional[int] = None
+    semana: Optional[int] = None
+    acta_rpo: Optional[int] = None
+    actas_filtro: Optional[str] = None
+    subcontratista_id: Optional[int] = None
+    capitulo: Optional[str] = None
+    capitulos_filtro: Optional[str] = None
+    competencia: Optional[str] = None
+    item: Optional[str] = None
+    items_filtro: Optional[str] = None
+    items_filtro_op: Optional[str] = None
+    tramo: Optional[str] = None
+    costado: Optional[str] = None
+    pk_id: Optional[int] = None
+    abs_inicio: Optional[float] = None
+    abs_final: Optional[float] = None
+    estado: Optional[str] = None
+    editado_por_filtro: Optional[str] = None
+    cargo_id: Optional[int] = None
+    estado_validacion: Optional[str] = None
+    validacion_capas: Optional[str] = None
+    validacion_capas_op: Optional[str] = None
+    q_observacion: Optional[str] = None
+    q_nodo: Optional[str] = None
+    etiqueta_validacion: Optional[str] = None
+    pendiente_item: bool = False
+
+
+class MoverRegistrosEntreActasPreviewBody(MoverRegistrosEntreActasFiltrosMixin):
+    acta_origen_id: int
+    acta_destino_id: int
+    # toda_acta | solo_filtrado
+    alcance: str = "toda_acta"
+
+
+class MoverRegistrosEntreActasResumenBody(MoverRegistrosEntreActasFiltrosMixin):
+    """Resumen de ambos alcances (conteo + valor) antes de elegir."""
     acta_origen_id: int
     acta_destino_id: int
 
@@ -38004,6 +38105,7 @@ class MoverRegistrosEntreActasBody(BaseModel):
     incluir_sellados: bool = False
     confirmacion_sellados: Optional[str] = None
     motivo: Optional[str] = None
+    alcance: Optional[str] = None
 
 
 SICOE_MOVER_ACTA_CONFIRM_SELLADOS = "INCLUIR-SELLADOS"
@@ -38102,6 +38204,136 @@ def _sicoe_preview_item_mover(reg: dict, contrato_id: int) -> dict:
     }
 
 
+def _sicoe_mover_acta_filtro_dump(body: Any) -> Dict[str, Any]:
+    from sicoe_mover_acta_alcance import ALCANCE_VALIDOS  # noqa: F401 — keep import side-effects free
+
+    _dump = getattr(body, "model_dump", None)
+    if _dump:
+        d = _dump()
+    else:
+        d = body.dict()
+    skip = {
+        "acta_origen_id",
+        "acta_destino_id",
+        "alcance",
+        "registro_ids",
+        "incluir_sellados",
+        "confirmacion_sellados",
+        "motivo",
+        "campos",
+        "acta_rpo_id_forzar",
+    }
+    out: Dict[str, Any] = {}
+    for k, v in (d or {}).items():
+        if k in skip:
+            continue
+        if v is None or v is False:
+            continue
+        if isinstance(v, str) and not str(v).strip():
+            continue
+        out[k] = v
+    return out
+
+
+def _sicoe_mover_acta_export_desde_filtros(
+    filtro: Dict[str, Any],
+    *,
+    acta_origen_id: int,
+) -> ExportarRegistrosBody:
+    base = {
+        "campos": [
+            "id",
+            "reporte_id",
+            "numero_registro",
+            "bloqueado",
+            "item_numero",
+            "item_descripcion",
+            "capitulo",
+            "cantidad_total",
+            "costo_directo",
+            "acta_rpo_id",
+            "acta_rpo_id_backup_swap",
+            "nivel2_objeto_pago_sub",
+        ],
+        "pendiente_item": False,
+        "acta_rpo_id_forzar": int(acta_origen_id),
+    }
+    fields = getattr(ExportarRegistrosBody, "model_fields", None) or getattr(
+        ExportarRegistrosBody, "__fields__", {}
+    )
+    allowed = set(fields.keys()) if fields else None
+    for k, v in (filtro or {}).items():
+        if allowed is not None and k not in allowed:
+            continue
+        if k in ("campos", "acta_rpo_id_forzar"):
+            continue
+        base[k] = v
+    return ExportarRegistrosBody(**base)
+
+
+def _sicoe_regs_mover_acta_por_alcance(
+    contrato_id: int,
+    acta_origen_id: int,
+    alcance: str,
+    filtro: Optional[Dict[str, Any]],
+    current_user,
+) -> Tuple[List[dict], Dict[str, Any]]:
+    """
+    Retorna (items preview, meta) para el alcance indicado.
+    meta: truncado, totales, alcance.
+    """
+    from sicoe_mover_acta_alcance import (
+        ALCANCE_SOLO_FILTRADO,
+        ALCANCE_TODA_ACTA,
+        normalizar_alcance,
+        totales_desde_items,
+    )
+
+    alc = normalizar_alcance(alcance)
+    if alc == ALCANCE_TODA_ACTA:
+        regs = _sicoe_fetch_registros_acta_origen(contrato_id, acta_origen_id)
+        truncado = len(regs) > SICOE_MOVER_ACTA_MAX_REGISTROS
+        if truncado:
+            regs = regs[:SICOE_MOVER_ACTA_MAX_REGISTROS]
+        items = [_sicoe_preview_item_mover(r, contrato_id) for r in regs]
+        return items, {
+            "alcance": ALCANCE_TODA_ACTA,
+            "truncado": truncado,
+            "totales": totales_desde_items(items),
+        }
+
+    exp = _sicoe_mover_acta_export_desde_filtros(filtro or {}, acta_origen_id=acta_origen_id)
+    candidatos, st = _sicoe_colectar_registros_masivo_desde_filtros(
+        contrato_id,
+        exp,
+        current_user,
+        excluir_objeto_pago_sub=False,
+        max_registros=SICOE_MOVER_ACTA_MAX_REGISTROS,
+        campos_extra=[
+            "bloqueado",
+            "acta_rpo_id",
+            "acta_rpo_id_backup_swap",
+            "costo_directo",
+        ],
+    )
+    # Defensa: solo líneas del acta origen.
+    candidatos = [
+        r for r in candidatos
+        if int(r.get("acta_rpo_id") or 0) == int(acta_origen_id)
+    ]
+    items = [_sicoe_preview_item_mover(r, contrato_id) for r in candidatos]
+    return items, {
+        "alcance": ALCANCE_SOLO_FILTRADO,
+        "truncado": bool(st.get("truncado")),
+        "totales": totales_desde_items(items),
+    }
+
+
+def _sicoe_label_acta_mover(meta: dict) -> str:
+    nr = meta.get("numero_rpo")
+    return f"Acta RPO {nr}" if nr is not None else f"Acta #{meta.get('id')}"
+
+
 def _sicoe_mover_registros_entre_actas_ejecutar(
     contrato_id: int,
     acta_origen_id: int,
@@ -38111,6 +38343,7 @@ def _sicoe_mover_registros_entre_actas_ejecutar(
     *,
     incluir_sellados: bool,
     motivo: Optional[str],
+    alcance: Optional[str] = None,
 ) -> dict:
     """
     Mueve registros del acta origen al destino.
@@ -38312,6 +38545,7 @@ def _sicoe_mover_registros_entre_actas_ejecutar(
                 "sellados_en_lote": len(sellados_sel),
                 "reportes_actualizados": len(reportes_actualizados),
                 "motivo": (motivo or "").strip() or None,
+                "alcance": (str(alcance).strip() if alcance else None),
                 "ids_movidos_muestra": movidos_ids[:50],
             },
             valor_anterior={"acta_rpo_id": int(acta_origen_id), "ids": movidos_ids},
@@ -38322,22 +38556,19 @@ def _sicoe_mover_registros_entre_actas_ejecutar(
     except Exception:
         pass
 
-    def _label(meta: dict) -> str:
-        nr = meta.get("numero_rpo")
-        return f"Acta RPO {nr}" if nr is not None else f"Acta #{meta.get('id')}"
-
     return {
         "ok": True,
         "contrato_id": int(contrato_id),
+        "alcance": (str(alcance).strip() if alcance else None),
         "acta_origen": {
             "id": int(origen["id"]),
             "numero_rpo": origen.get("numero_rpo"),
-            "label": _label(origen),
+            "label": _sicoe_label_acta_mover(origen),
         },
         "acta_destino": {
             "id": int(destino["id"]),
             "numero_rpo": destino.get("numero_rpo"),
-            "label": _label(destino),
+            "label": _sicoe_label_acta_mover(destino),
         },
         "movidos": [
             {
@@ -38354,6 +38585,7 @@ def _sicoe_mover_registros_entre_actas_ejecutar(
                 "id": i,
                 "numero_registro": por_id[i].get("numero_registro"),
                 "motivo": "no_actualizado",
+                "detalle": "No quedó en el acta destino (posible condición de carrera).",
             }
             for i in no_movidos
         ],
@@ -48465,6 +48697,81 @@ def sicoe_listar_actas_rpo_contrato(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/sicoe-obra/{contrato_id}/registros/mover-entre-actas/resumen-alcances")
+def sicoe_mover_registros_entre_actas_resumen_alcances(
+    contrato_id: int,
+    body: MoverRegistrosEntreActasResumenBody,
+    current_user=Depends(require_solo_desarrollador),
+):
+    """
+    Compara «toda el acta» vs «solo lo filtrado»: conteo y valor total de cada alcance.
+    """
+    from sicoe_mover_acta_alcance import (
+        ALCANCE_SOLO_FILTRADO,
+        ALCANCE_TODA_ACTA,
+        filtros_equivalentes_a_toda_acta,
+    )
+
+    _require_contract_access(current_user, contrato_id)
+    try:
+        origen, destino = _sicoe_validar_par_actas_mover(
+            contrato_id, body.acta_origen_id, body.acta_destino_id
+        )
+        filtro = _sicoe_mover_acta_filtro_dump(body)
+        items_toda, meta_toda = _sicoe_regs_mover_acta_por_alcance(
+            contrato_id, body.acta_origen_id, ALCANCE_TODA_ACTA, filtro, current_user
+        )
+        items_fil, meta_fil = _sicoe_regs_mover_acta_por_alcance(
+            contrato_id, body.acta_origen_id, ALCANCE_SOLO_FILTRADO, filtro, current_user
+        )
+        equiv = filtros_equivalentes_a_toda_acta(filtro) or (
+            meta_toda["totales"]["total"] == meta_fil["totales"]["total"]
+            and meta_toda["totales"]["valor_total"] == meta_fil["totales"]["valor_total"]
+        )
+        return {
+            "ok": True,
+            "contrato_id": int(contrato_id),
+            "acta_origen": {
+                "id": int(origen["id"]),
+                "numero_rpo": origen.get("numero_rpo"),
+                "label": _sicoe_label_acta_mover(origen),
+            },
+            "acta_destino": {
+                "id": int(destino["id"]),
+                "numero_rpo": destino.get("numero_rpo"),
+                "label": _sicoe_label_acta_mover(destino),
+            },
+            "filtros_equivalentes": bool(equiv),
+            "mensaje_equivalentes": (
+                "El único criterio relevante es el acta: ambas opciones mueven los mismos registros."
+                if equiv
+                else None
+            ),
+            "alcances": {
+                ALCANCE_TODA_ACTA: {
+                    **meta_toda["totales"],
+                    "truncado": meta_toda["truncado"],
+                    "registro_ids": [int(x["id"]) for x in items_toda if x.get("seleccionable_por_defecto")],
+                    "registro_ids_todos": [int(x["id"]) for x in items_toda],
+                    "sellados_ids": [int(x["id"]) for x in items_toda if x.get("sellado")],
+                },
+                ALCANCE_SOLO_FILTRADO: {
+                    **meta_fil["totales"],
+                    "truncado": meta_fil["truncado"],
+                    "registro_ids": [int(x["id"]) for x in items_fil if x.get("seleccionable_por_defecto")],
+                    "registro_ids_todos": [int(x["id"]) for x in items_fil],
+                    "sellados_ids": [int(x["id"]) for x in items_fil if x.get("sellado")],
+                },
+            },
+            "confirmacion_sellados_requerida": SICOE_MOVER_ACTA_CONFIRM_SELLADOS,
+            "tope_registros": SICOE_MOVER_ACTA_MAX_REGISTROS,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/sicoe-obra/{contrato_id}/registros/mover-entre-actas/preview")
 def sicoe_mover_registros_entre_actas_preview(
     contrato_id: int,
@@ -48472,51 +48779,39 @@ def sicoe_mover_registros_entre_actas_preview(
     current_user=Depends(require_solo_desarrollador),
 ):
     """
-    Vista previa de registros del acta origen candidatas a mover (solo Desarrollador).
+    Vista previa de registros a mover según alcance (toda el acta o solo lo filtrado).
     Los sellados/bloqueados vienen marcados; por defecto no seleccionables.
     """
+    from sicoe_mover_acta_alcance import normalizar_alcance
+
     _require_contract_access(current_user, contrato_id)
     try:
         origen, destino = _sicoe_validar_par_actas_mover(
             contrato_id, body.acta_origen_id, body.acta_destino_id
         )
-        regs = _sicoe_fetch_registros_acta_origen(contrato_id, body.acta_origen_id)
-        truncado = len(regs) > SICOE_MOVER_ACTA_MAX_REGISTROS
-        if truncado:
-            regs = regs[:SICOE_MOVER_ACTA_MAX_REGISTROS]
-        items = [_sicoe_preview_item_mover(r, contrato_id) for r in regs]
-        n_sell = sum(1 for x in items if x["sellado"])
-        n_ok = len(items) - n_sell
+        alcance = normalizar_alcance(body.alcance)
+        filtro = _sicoe_mover_acta_filtro_dump(body)
+        items, meta = _sicoe_regs_mover_acta_por_alcance(
+            contrato_id, body.acta_origen_id, alcance, filtro, current_user
+        )
         return {
             "ok": True,
             "contrato_id": int(contrato_id),
+            "alcance": alcance,
             "acta_origen": {
                 "id": int(origen["id"]),
                 "numero_rpo": origen.get("numero_rpo"),
-                "label": (
-                    f"Acta RPO {origen.get('numero_rpo')}"
-                    if origen.get("numero_rpo") is not None
-                    else f"Acta #{origen.get('id')}"
-                ),
+                "label": _sicoe_label_acta_mover(origen),
             },
             "acta_destino": {
                 "id": int(destino["id"]),
                 "numero_rpo": destino.get("numero_rpo"),
-                "label": (
-                    f"Acta RPO {destino.get('numero_rpo')}"
-                    if destino.get("numero_rpo") is not None
-                    else f"Acta #{destino.get('id')}"
-                ),
+                "label": _sicoe_label_acta_mover(destino),
             },
             "registros": items,
-            "totales": {
-                "total": len(items),
-                "no_sellados": n_ok,
-                "sellados": n_sell,
-                "seleccionados_por_defecto": n_ok,
-            },
+            "totales": meta["totales"],
             "confirmacion_sellados_requerida": SICOE_MOVER_ACTA_CONFIRM_SELLADOS,
-            "truncado": truncado,
+            "truncado": meta["truncado"],
             "tope_registros": SICOE_MOVER_ACTA_MAX_REGISTROS,
         }
     except HTTPException:
@@ -48535,6 +48830,8 @@ def sicoe_mover_registros_entre_actas(
     Ejecuta el movimiento de registros entre actas RPO (solo Desarrollador).
     Conserva el acta original en acta_rpo_id_backup_swap. Sellados requieren confirmación.
     """
+    from sicoe_mover_acta_alcance import normalizar_alcance
+
     _require_contract_access(current_user, contrato_id)
     try:
         incluir = bool(body.incluir_sellados)
@@ -48548,6 +48845,7 @@ def sicoe_mover_registros_entre_actas(
                         f"confirmacion_sellados='{SICOE_MOVER_ACTA_CONFIRM_SELLADOS}'."
                     ),
                 )
+        alc = normalizar_alcance(body.alcance) if body.alcance else None
         return _sicoe_mover_registros_entre_actas_ejecutar(
             contrato_id,
             body.acta_origen_id,
@@ -48556,6 +48854,7 @@ def sicoe_mover_registros_entre_actas(
             current_user,
             incluir_sellados=incluir,
             motivo=body.motivo,
+            alcance=alc,
         )
     except HTTPException:
         raise

@@ -15182,6 +15182,7 @@ function ModuloSicoeObra({
           token={tokenParaUi()}
           contratoId={contrato_id}
           contratoLabel={usuario?.contrato_numero ? `Contrato ${usuario.contrato_numero}` : `Contrato #${contrato_id}`}
+          bundleFiltroModulo={sicoeBundleAplicado}
           onClose={() => setModalMoverActasDev(false)}
           onDone={() => {
             invalidateSicoeVistaCache(contrato_id)
