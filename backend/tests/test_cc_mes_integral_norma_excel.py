@@ -221,9 +221,11 @@ def test_integral_no_trae_preacta_y_corre_norma_tecnica():
         assert book.eval_cell("CC-MES-001", row, 11) == it["valor_acumulado"]
         assert book.eval_cell("CC-MES-001", row, 12) == it["cant_saldo"]
         assert book.eval_cell("CC-MES-001", row, 13) == it["valor_saldo"]
+        # Presente acta = cant_presente del Acta RPO (no fórmula H de memoria).
+        pres = ws.cell(row, 8).value
         if float(it["cant_presente"]) > 0:
-            pres = str(ws.cell(row, 8).value)
-            assert pres.startswith("=ROUND('") and "!H" in pres
+            assert pres == it["cant_presente"]
+            assert not (isinstance(pres, str) and "!H" in pres)
 
     # Ítem sin norma: celda vacía. Mismo ítem en otro capítulo conserva la suya.
     assert ws.cell(filas[1], 4).value in (None, "")

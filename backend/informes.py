@@ -16344,12 +16344,25 @@ def _fill_corte_sub_001_excel_ws(
     memoria_links: Optional[Dict[str, Dict[str, Any]]] = None,
     incluir_norma_tecnica: bool = False,
     sin_validacion_sub: bool = False,
+    titulo_documento: Optional[str] = None,
+    codigo_ccd: Optional[str] = None,
+    c3_label: str = "SUBCONTRATISTA",
+    c3_value: Optional[str] = None,
+    c4_label: str = "CORTE",
+    c4_value: Optional[str] = None,
+    periodo_label: str = "PERÍODO DEL CORTE",
+    aprobo_label: str = "Aprobó (subcontratista):",
+    presente_desde_cantidad_acta: bool = False,
 ) -> None:
     """Hoja CC-SUB-001: encabezado tipo PDF, ítems 4 bloques, resumen 4 cols formulado, firmas.
 
     Sin columna Capítulo: ítems agrupados con fila Subtotal {capítulo}.
-    Si `memoria_links` está presente, la cantidad Presente acta referencia
-    por fórmula el total de la pestaña de memoria del ítem (columna H de esa pestaña).
+    Si `memoria_links` está presente y ``presente_desde_cantidad_acta`` es False
+    (corte de subcontratista), la cantidad Presente acta referencia por fórmula
+    el total de la pestaña de memoria del ítem (columna H).
+    Con ``presente_desde_cantidad_acta`` (informe mensual / Acta RPO) Presente
+    usa ``cant_presente`` (= suma de ``cantidad_total`` del acta), alineado con
+    SicoeObra; el enlace a memoria es solo hiper vínculo, no sustituye el valor.
 
     Con `incluir_norma_tecnica` (informe mensual) se inserta NORMA TÉCNICA
     entre UND y V. UNIT. y el resto de columnas se corre un lugar.
@@ -16357,7 +16370,8 @@ def _fill_corte_sub_001_excel_ws(
     import corte_sub_conciliacion as csc
 
     fc = firma_cfg or {}
-    est = _merge_estilo_pdf(fc.get("estilo_pdf"), CODIGO_FORMATO_CCD_CC_SUB_001)
+    codigo_doc = (codigo_ccd or "").strip() or CODIGO_FORMATO_CCD_CC_SUB_001
+    est = _merge_estilo_pdf(fc.get("estilo_pdf"), codigo_doc)
     thead_bg = _ccd_hex_to_excel_rgb(est.get("thead_bg"), "E8E8E8")
     row_even = _ccd_hex_to_excel_rgb(est.get("row_even_bg"), "F8FAFC")
     row_odd = _ccd_hex_to_excel_rgb(est.get("row_odd_bg"), "FFFFFF")
@@ -16369,7 +16383,12 @@ def _fill_corte_sub_001_excel_ws(
     reviso_n = str(fc.get("reviso_nombre") or "").strip() or "—"
     reviso_c = str(fc.get("reviso_cargo") or "").strip() or "—"
     aprobo_emp = str(sub.get("razon_social") or "").strip() or "—"
+    if presente_desde_cantidad_acta:
+        # Mensual: firma de interventoría desde config CCD, no razón social del "sub" sintético.
+        aprobo_emp = str(fc.get("aprobo_nombre") or aprobo_emp).strip() or "—"
     aprobo_rep = str(sub.get("nombre_contacto") or "").strip() or "—"
+    if presente_desde_cantidad_acta:
+        aprobo_rep = str(fc.get("aprobo_cargo") or aprobo_rep).strip() or "—"
 
     thin = Side(style="thin", color="9CA3AF")
     bd = Border(left=thin, right=thin, top=thin, bottom=thin)
@@ -16434,6 +16453,11 @@ def _fill_corte_sub_001_excel_ws(
     if nit_raw:
         contratista_val = f"{contratista_val} (NIT: {nit_raw})"
     periodo = f"{_fd(corte.get('fecha_inicio'))} — {_fd(corte.get('fecha_fin'))}"
+    meta_c3 = c3_value if c3_value is not None else str(sub.get("razon_social") or "—")
+    meta_c4 = c4_value if c4_value is not None else corte_lbl
+    titulo_doc = (titulo_documento or "").strip() or "INFORME CORTE DE SUB CONTRATISTA"
+    periodo_lbl = (periodo_label or "").strip() or "PERÍODO DEL CORTE"
+    firma_aprobo_lbl = (aprobo_label or "").strip() or "Aprobó (subcontratista):"
 
     # ── Encabezado tipo PDF: logo | título | código ──────────────────────────
     ws.merge_cells(start_row=1, start_column=1, end_row=2, end_column=3)
@@ -16445,7 +16469,7 @@ def _fill_corte_sub_001_excel_ws(
             ws.cell(row=r, column=c).border = bd
 
     ws.merge_cells(start_row=1, start_column=4, end_row=2, end_column=8)
-    t1 = ws.cell(row=1, column=4, value="INFORME CORTE DE SUB CONTRATISTA")
+    t1 = ws.cell(row=1, column=4, value=titulo_doc)
     t1.font = Font(bold=True, size=12)
     t1.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     for r in (1, 2):
@@ -16453,7 +16477,7 @@ def _fill_corte_sub_001_excel_ws(
             ws.cell(row=r, column=c).border = bd
 
     ws.merge_cells(start_row=1, start_column=9, end_row=1, end_column=ncols)
-    t2 = ws.cell(row=1, column=9, value=CODIGO_FORMATO_CCD_CC_SUB_001)
+    t2 = ws.cell(row=1, column=9, value=codigo_doc)
     t2.font = Font(bold=True, size=14, color="1E40AF")
     t2.alignment = Alignment(horizontal="center", vertical="center")
     ws.merge_cells(start_row=2, start_column=9, end_row=2, end_column=ncols)
@@ -16481,15 +16505,15 @@ def _fill_corte_sub_001_excel_ws(
     _meta_quad(3, [
         ("CONTRATO", str(contrato.get("numero") or "—"), 1, 3),
         ("FECHA", fecha_gen, 4, 6),
-        ("SUBCONTRATISTA", str(sub.get("razon_social") or "—"), 7, 9),
-        ("CORTE", corte_lbl, 10, ncols),
+        (c3_label, meta_c3, 7, 9),
+        (c4_label, meta_c4, 10, ncols),
     ])
     _meta_quad(4, [
         ("CONTRATISTA", contratista_val, 1, 7),
         ("INTERVENTORÍA", str(contrato.get("interventoria") or "—"), 8, ncols),
     ])
     ws.merge_cells(start_row=5, start_column=1, end_row=5, end_column=ncols)
-    per = ws.cell(row=5, column=1, value=f"PERÍODO DEL CORTE: {periodo}")
+    per = ws.cell(row=5, column=1, value=f"{periodo_lbl}: {periodo}")
     per.font = Font(size=8, bold=True)
     per.alignment = Alignment(horizontal="left", vertical="center")
     for c in range(1, ncols + 1):
@@ -16642,9 +16666,17 @@ def _fill_corte_sub_001_excel_ws(
         c_g = ws.cell(row=row, column=col_cant_pres, value=cant_pres)
         link = _link_for_item(it)
         if link and link.get("sheet") and link.get("tot_row"):
-            # Presente cant ← total col H de la pestaña de memoria del ítem (la memoria no se corre).
             sh = str(link["sheet"]).replace("'", "''")
-            c_g.value = f"=ROUND('{sh}'!H{int(link['tot_row'])},2)"
+            if presente_desde_cantidad_acta:
+                # Mensual: Presente = cant_presente (cantidad_total del Acta RPO).
+                # No pisar con H de memoria (L×A×E×C), que diverge de SicoeObra.
+                try:
+                    c_g.hyperlink = f"#'{sh}'!A1"
+                except Exception:
+                    pass
+            else:
+                # Corte sub: Presente cant ← total col H de la pestaña de memoria.
+                c_g.value = f"=ROUND('{sh}'!H{int(link['tot_row'])},2)"
         c_g.border = bd; c_g.font = Font(size=7); c_g.fill = fill
         c_g.alignment = Alignment(horizontal="right", vertical="center")
         c_g.number_format = _EXCEL_NUM_FMT_CANT
@@ -16959,14 +16991,19 @@ def _fill_corte_sub_001_excel_ws(
 
     firma_block(sr + 1, "Elaboró:", f"{elaboro_n}\n{elaboro_c}")
     firma_block(sr + 2, "Revisó:", f"{reviso_n}\n{reviso_c}")
-    firma_block(sr + 3, "Aprobó (subcontratista):", f"{aprobo_emp}\nRepresentante: {aprobo_rep}")
+    if presente_desde_cantidad_acta:
+        firma_aprobo_txt = f"{aprobo_emp}\n{aprobo_rep}"
+    else:
+        firma_aprobo_txt = f"{aprobo_emp}\nRepresentante: {aprobo_rep}"
+    firma_block(sr + 3, firma_aprobo_lbl, firma_aprobo_txt)
 
     foot_r = sr + 5
     ws.merge_cells(start_row=foot_r, start_column=1, end_row=foot_r, end_column=ncols)
+    pie_periodo = "Período del acta" if presente_desde_cantidad_acta else "Período del corte"
     pie = ws.cell(
         row=foot_r,
         column=1,
-        value=f"Período del corte: {periodo} · Generado ClaraCore · {usuario_cargo} · {usuario_nombre}",
+        value=f"{pie_periodo}: {periodo} · Generado ClaraCore · {usuario_cargo} · {usuario_nombre}",
     )
     pie.font = Font(size=7, color="64748B")
     pie.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -17354,7 +17391,7 @@ def _cc_mes_001_excel_bytes(
         contexto_tipo="acta_rpo",
         contexto_id=acta_id,
     )
-    # Reutilizar fill SUB (13 cols + resumen 4cols formulado) con sub/corte sintéticos
+    # Reutilizar fill SUB (13 cols + resumen 4cols) con etiquetas de Acta RPO.
     sub = {
         "razon_social": nrpo,
         "nombre_contacto": str((firma_cfg or {}).get("aprobo_nombre") or "").strip() or "—",
@@ -17380,23 +17417,16 @@ def _cc_mes_001_excel_bytes(
         firma_cfg,
         resumen_4cols=ctx.get("resumen_4cols"),
         otros_conceptos=ctx.get("otros_conceptos") or [],
+        titulo_documento="INFORME EJECUCIÓN MENSUAL (CONCILIACIÓN INTERVENTORÍA–CONTRATISTA)",
+        codigo_ccd=CODIGO_FORMATO_CCD_CC_MES_001,
+        c3_label="ACTA RPO",
+        c3_value=nrpo,
+        c4_label="CONSECUTIVO",
+        c4_value=cons,
+        periodo_label="PERÍODO DEL ACTA",
+        aprobo_label="Aprobó (interventoría):",
+        presente_desde_cantidad_acta=True,
     )
-    # Retitular cabecera a CC-MES
-    try:
-        for row in ws.iter_rows(min_row=1, max_row=2, max_col=13):
-            for cell in row:
-                if cell.value == CODIGO_FORMATO_CCD_CC_SUB_001:
-                    cell.value = CODIGO_FORMATO_CCD_CC_MES_001
-                if isinstance(cell.value, str) and "CORTE DE SUBcontratista" in cell.value.upper().replace(" ", ""):
-                    pass
-                if cell.value == "INFORME CORTE DE SUB CONTRATISTA":
-                    cell.value = "INFORME EJECUCIÓN MENSUAL (CONCILIACIÓN INTERVENTORÍA–CONTRATISTA)"
-                if cell.value == "SUBcontratista" or cell.value == "SUBCONTRATISTA":
-                    cell.value = "ACTA RPO"
-                if cell.value == "CORTE":
-                    cell.value = "CONSECUTIVO"
-    except Exception:
-        pass
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -17618,8 +17648,8 @@ def _cc_sem_mes_integral_excel_bytes(
         memoria_links=memoria_links or None,
     )
     if modo == "mes" and mes_resumen_4cols is not None:
-        # Reemplazar hoja 1 con layout 4 bloques + resumen (como PDF), manteniendo
-        # referencias de presente acta a pestañas de memoria cuando existan.
+        # Reemplazar hoja 1 con layout 4 bloques + resumen (como PDF).
+        # Presente acta = cant_presente del Acta RPO (no fórmula H de memoria).
         sub_m = {
             "razon_social": c3_value,
             "nombre_contacto": str((firma_001 or {}).get("aprobo_nombre") or "").strip() or "—",
@@ -17629,7 +17659,6 @@ def _cc_sem_mes_integral_excel_bytes(
             "fecha_inicio": (mes_acta or {}).get("fecha_inicio"),
             "fecha_fin": (mes_acta or {}).get("fecha_fin"),
         }
-        # Limpiar y rellenar
         wb.remove(ws_ejec)
         ws_ejec = wb.create_sheet(title=sheet_ejec, index=0)
         _fill_corte_sub_001_excel_ws(
@@ -17646,20 +17675,16 @@ def _cc_sem_mes_integral_excel_bytes(
             otros_conceptos=mes_otros or [],
             memoria_links=memoria_links or None,
             incluir_norma_tecnica=True,
+            titulo_documento=titulo_001,
+            codigo_ccd=codigo_001,
+            c3_label=c3_label,
+            c3_value=c3_value,
+            c4_label=c4_label,
+            c4_value=c4_value,
+            periodo_label="PERÍODO DEL ACTA",
+            aprobo_label="Aprobó (interventoría):",
+            presente_desde_cantidad_acta=True,
         )
-        try:
-            for row in ws_ejec.iter_rows(min_row=1, max_row=2, max_col=13):
-                for cell in row:
-                    if cell.value == CODIGO_FORMATO_CCD_CC_SUB_001:
-                        cell.value = CODIGO_FORMATO_CCD_CC_MES_001
-                    if cell.value == "INFORME CORTE DE SUB CONTRATISTA":
-                        cell.value = titulo_001
-                    if cell.value == "SUBCONTRATISTA":
-                        cell.value = c3_label
-                    if cell.value == "CORTE":
-                        cell.value = c4_label
-        except Exception:
-            pass
     # Orden: ejecución primero (ya es active), memorias en el orden creado.
     buf = io.BytesIO()
     wb.save(buf)
