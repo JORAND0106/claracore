@@ -2140,6 +2140,7 @@ from sicoe_creador_permisos import (  # noqa: E402
 from sicoe_cantidad_redondeo import (  # noqa: E402
     calcular_cantidad_con_redondeo as _sicoe_calcular_cantidad_con_redondeo,
     redondear_cantidad_total_dinamico as _sicoe_redondear_cantidad_total,
+    redondear_costo_directo as _sicoe_redondear_costo_directo,
     redondear_dimension as _sicoe_redondear_dimension,
 )
 from sicoe_esquemas_durables import (  # noqa: E402
@@ -32776,13 +32777,16 @@ def actualizar_registro(contrato_id: int, registro_id: int, body: RegistroCreate
     # Costo: alinear siempre cantidad_total × VLR cuando hay VLR (>0), aunque item_numero venga vacío en BD
     # (el cliente puede mostrar ítem desde listado sin persistir aún; antes solo se recalculaba con ítem en fila).
     if "cantidad_total" in data and vlr_merged and float(vlr_merged) > 0:
-        data["costo_directo"] = round(float(data["cantidad_total"]) * float(vlr_merged), 0)
+        data["costo_directo"] = _sicoe_redondear_costo_directo(
+            data["cantidad_total"], vlr_merged
+        )
     elif "costo_directo" in data and data["costo_directo"] is not None:
         if modo_solo_creador_dims:
             # El creador no envía costo a mano; se recalcula solo vía cantidad_total.
             data.pop("costo_directo", None)
         else:
-            data["costo_directo"] = round(float(data["costo_directo"]), 0)
+            from plataforma_redondeo import excel_round as _plat_excel_round
+            data["costo_directo"] = _plat_excel_round(data["costo_directo"], 0)
 
     # Solo edición vía permiso «Crear» (creador dimensional, sin «Editar»):
     # cambio de cantidad_total → reset de niveles ya alcanzados + alerta (N1..max_prev).
@@ -33359,8 +33363,8 @@ def crear_registro(contrato_id: int, body: RegistroCreate, current_user=Depends(
             pass
     if data.get("cantidad_total") is not None and data.get("vlr_unitario"):
         try:
-            data["costo_directo"] = round(
-                float(data["cantidad_total"]) * float(data["vlr_unitario"]), 0
+            data["costo_directo"] = _sicoe_redondear_costo_directo(
+                data["cantidad_total"], data["vlr_unitario"]
             )
         except (TypeError, ValueError):
             pass
@@ -33570,12 +33574,13 @@ def _sicoe_aplicar_plan_correccion_cant(
 def corregir_cantidad_total_redondeo(
     contrato_id: int,
     dry_run: bool = True,
+    incluir_sellados: bool = False,
     current_user=Depends(get_current_user),
 ):
     """
-    Recalcula cantidad_total y costo_directo con la regla única (incluye sellados).
-    En sellados solo actualiza esos dos derivados. dry_run=true (default) solo informa.
-    Antes de aplicar escribe respaldo JSON en el servidor.
+    Recalcula cantidad_total y costo_directo con la regla comercial única.
+    Por defecto NO modifica sellados (bloqueados / nivel máx. aprobado).
+    dry_run=true (default) solo informa. Al aplicar escribe respaldo JSON.
     """
     from sicoe_corregir_cantidad_total import plan_correccion_registros
 
@@ -33590,7 +33595,9 @@ def corregir_cantidad_total_redondeo(
             return True
         return bool(_registro_nivel_max_aprobado(r, int(r.get("contrato_id") or contrato_id)))
 
-    plan = plan_correccion_registros(rows, es_sellado=_sellado, incluir_sellados=True)
+    plan = plan_correccion_registros(
+        rows, es_sellado=_sellado, incluir_sellados=bool(incluir_sellados)
+    )
     if dry_run or plan["corregidos"] == 0:
         plan["aplicado"] = False
         plan["aplicados"] = 0
@@ -33612,11 +33619,12 @@ def corregir_cantidad_total_redondeo(
 @app.post("/sicoe-obra/corregir-cantidad-total-fuente-unica")
 def corregir_cantidad_total_fuente_unica_todos(
     dry_run: bool = True,
+    incluir_sellados: bool = False,
     current_user=Depends(get_current_user),
 ):
     """
     Igual que corregir-cantidad-total-redondeo, pero para TODOS los contratos.
-    Solo Desarrollador. dry_run=true por defecto; al aplicar escribe respaldo.
+    Por defecto omite sellados. Solo Desarrollador.
     """
     from sicoe_corregir_cantidad_total import plan_correccion_registros
 
@@ -33633,7 +33641,9 @@ def corregir_cantidad_total_fuente_unica_todos(
             return False
         return bool(_registro_nivel_max_aprobado(r, cid))
 
-    plan = plan_correccion_registros(rows, es_sellado=_sellado, incluir_sellados=True)
+    plan = plan_correccion_registros(
+        rows, es_sellado=_sellado, incluir_sellados=bool(incluir_sellados)
+    )
     if dry_run or plan["corregidos"] == 0:
         plan["aplicado"] = False
         plan["aplicados"] = 0
@@ -37106,7 +37116,7 @@ def asignar_item_registro(contrato_id: int, registro_id: int, body: AsignarItemB
             or registro.get("descuento_tuberia_catalogo_id")
         ):
             cant_total = -abs(float(cant_total))
-        costo_dir  = round(cant_total * vlr_unit, 0)
+        costo_dir = _sicoe_redondear_costo_directo(cant_total, vlr_unit) or 0.0
         reporte_id = registro["reporte_id"]
 
         def _rep():

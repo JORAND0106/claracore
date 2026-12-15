@@ -3,6 +3,10 @@
  * Espejo fiel de backend/topografia_planilla_tuberia.py (fuente de verdad al guardar).
  * Usado solo para preview reactivo en UI; el guardado sigue recalculando en el backend.
  */
+import {
+  floorArea2dec as _platFloorArea2dec,
+  floorAreaFiltro2dec as _platFloorAreaFiltro2dec,
+} from '../../../utils/plataformaRedondeo.js'
 
 export const TIPOS_PLANILLA = ['ALCANTARILLA', 'FILTRO']
 export const RELACIONES_ATRAQUE = ['1:1', '1:2', '1:3', '1:4', '1:6']
@@ -221,24 +225,21 @@ function dimResumen2(v) {
   return v == null ? null : Math.round(Number(v) * 100) / 100
 }
 
-/**
- * Floor decimal exacto a 2 dec (evita sesgo float: 0.475 → 0.47, no 0.48).
- * Áreas ≥ 0: truncar hacia abajo con epsilon anti-ruido de IEEE.
- */
+/** Floor a 2 dp — regla única plataforma (excepción tubería). */
 export function floorArea2dec(v) {
   if (v == null || v === '') return null
   const n = Number(v)
   if (!Number.isFinite(n)) return null
-  return Math.floor(n * 100 + 1e-9) / 100
+  return _platFloorArea2dec(v)
 }
 
 /** Tubo filtro: floor a 2 dec; si raw>0 y floor=0 → mínimo 0.01. */
 export function floorAreaTuboFiltro2dec(v) {
-  const floored = floorArea2dec(v)
-  if (floored == null) return null
-  const raw = Number(v)
-  if (Number.isFinite(raw) && raw > 0 && floored <= 0) return AREA_TUBO_FILTRO_MIN_M2
-  return floored
+  if (v == null || v === '') return null
+  const n = Number(v)
+  if (!Number.isFinite(n)) return null
+  const out = _platFloorAreaFiltro2dec(v)
+  return out === 0.01 ? AREA_TUBO_FILTRO_MIN_M2 : out
 }
 
 function avg(vals) {

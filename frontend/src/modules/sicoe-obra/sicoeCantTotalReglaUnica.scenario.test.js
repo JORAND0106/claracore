@@ -33,12 +33,17 @@ describe('Sicoe — regla única Cant. Total / blindaje', () => {
     )
   })
 
-  it('backend: regla única + integridad + corrección (incl. sellados / todos)', () => {
+  it('backend: regla única + integridad + corrección (sellados omitidos por defecto)', () => {
     assert.match(py, /regla única/)
     assert.match(main, /corregir-cantidad-total-redondeo/)
     assert.match(main, /corregir-cantidad-total-fuente-unica/)
     assert.match(main, /integridad-redondeo/)
-    assert.match(main, /incluir_sellados=True/)
+    assert.match(main, /incluir_sellados=bool\(incluir_sellados\)/)
+    assert.match(main, /incluir_sellados: bool = False/)
+  })
+
+  it('1,9 × 0,25 × 3 = 1,43 (Decimal exacto)', () => {
+    assert.equal(calcularCantidadConRedondeo(1.9, 0.25, 3, null), 1.43)
   })
 
   it('registro 274: 4 × 1,9 × 1,7 = 12,92', () => {

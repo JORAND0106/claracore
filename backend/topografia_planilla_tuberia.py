@@ -11,7 +11,7 @@ import html
 import math
 import re
 from datetime import date, datetime, timezone
-from decimal import Decimal, ROUND_FLOOR
+from decimal import Decimal
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -348,38 +348,21 @@ def _dim_resumen_2(v: Optional[float]) -> Optional[float]:
 
 
 def _floor_area_2dec(v: Optional[float]) -> Optional[float]:
-    """
-    Área de descuento A1/A2: siempre hacia abajo a 2 decimales con aritmética decimal.
-    Ej.: 0,4752 → 0,47; 0,47 → 0,47. Evita el sesgo de float (0,475 → 0,474999…).
-    """
+    """Área A1/A2: floor a 2 dp (excepción de la regla única de plataforma)."""
     if v is None:
         return None
-    try:
-        d = Decimal(str(v))
-    except Exception:
-        try:
-            d = Decimal(str(float(v)))
-        except Exception:
-            return None
-    q = d.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
-    return float(q)
+    from plataforma_redondeo import floor_area_2dec
+
+    return float(floor_area_2dec(v))
 
 
 def _floor_area_tubo_filtro_2dec(v: Optional[float]) -> Optional[float]:
-    """
-    Área del tubo de filtro a 2 dec (floor). Si el floor dejaría 0 con área > 0,
-    se usa el mínimo vigente 0,01 m² (nunca 0 por efecto del redondeo).
-    """
-    floored = _floor_area_2dec(v)
-    if floored is None:
+    """Área tubo filtro: floor 2 dp; si exacta>0 y floor=0 → 0,01 m²."""
+    if v is None:
         return None
-    try:
-        raw = float(v)
-    except (TypeError, ValueError):
-        return floored
-    if raw > 0.0 and floored <= 0.0:
-        return float(AREA_TUBO_FILTRO_MIN_M2)
-    return floored
+    from plataforma_redondeo import floor_area_filtro_2dec
+
+    return float(floor_area_filtro_2dec(v))
 
 
 def _product_resumen(vals: list[Optional[float]]) -> Optional[float]:
@@ -1744,11 +1727,13 @@ def _cantidad_total_desde_resumen(v: Any) -> Optional[float]:
 
 
 def redondear_costo_directo_sicoe(v: Any) -> Optional[float]:
-    """Costo directo → 0 decimales."""
+    """Costo directo → 0 decimales comerciales (regla única)."""
     if v is None or v == "":
         return None
     try:
-        return float(round(float(v), 0))
+        from plataforma_redondeo import excel_round
+
+        return float(excel_round(v, 0))
     except (TypeError, ValueError):
         return None
 

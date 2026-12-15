@@ -21,6 +21,10 @@ describe('redondearCantidadTotalDinamico — regla única', () => {
     assert.equal(redondearCantidadTotalDinamico(1.567), 1.57)
   })
 
+  it('1,9 × 0,25 × 3 = 1,43 (ticket #795/#796)', () => {
+    assert.equal(calcularCantidadConRedondeo(1.9, 0.25, 3, null), 1.43)
+  })
+
   it('M3: espesor 0.809 → 0.81 y producto con dims redondeadas', () => {
     assert.equal(redondearDimension(0.809, 'M3'), 0.81)
     assert.equal(calcularCantidadConRedondeo(2, 0.809, 3, null, 'M3'), 4.86)

@@ -14,8 +14,10 @@ from __future__ import annotations
 import logging
 import math
 import re
-from decimal import Decimal, ROUND_FLOOR
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
+
+from plataforma_redondeo import floor_area_2dec, floor_area_filtro_2dec
 
 _log = logging.getLogger("uvicorn.error")
 
@@ -24,31 +26,6 @@ TIPO_MEDIO = "medio"
 TIPOS = (TIPO_COMPLETO, TIPO_MEDIO)
 AREA_FILTRO_MIN_M2 = Decimal("0.01")
 _SEP_OBS_USUARIO = "\n---\n"
-
-
-def floor_area_2dec(valor: Any) -> float:
-    """Floor decimal exacto a 2 decimales (0,4752 → 0,47)."""
-    if valor is None or valor == "":
-        return 0.0
-    try:
-        d = Decimal(str(valor))
-    except Exception:
-        try:
-            d = Decimal(str(float(valor)))
-        except Exception:
-            return 0.0
-    return float(d.quantize(Decimal("0.01"), rounding=ROUND_FLOOR))
-
-
-def floor_area_filtro_2dec(valor: Any) -> float:
-    floored = floor_area_2dec(valor)
-    try:
-        raw = float(valor)
-    except (TypeError, ValueError):
-        return floored
-    if raw > 0.0 and floored <= 0.0:
-        return float(AREA_FILTRO_MIN_M2)
-    return floored
 
 
 def calcular_area_descuento(

@@ -1,8 +1,8 @@
 """
 Recálculo de cantidad_total y costo_directo según la regla única de plataforma.
 
-Incluye registros sellados: solo se actualizan esos dos valores derivados
-(dims, ítem, validaciones, firmas, bloqueo y fechas de modificación no se tocan).
+Por defecto el plan omite sellados (`incluir_sellados=False`).
+Solo actualiza cantidad_total y costo_directo derivados.
 
 Antes de aplicar, el llamador debe persistir un respaldo JSON de las filas que cambian.
 """
@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from sicoe_cantidad_redondeo import redondear_cantidad_total_dinamico
+from plataforma_redondeo import redondear_cantidad, redondear_costo_directo
 from sicoe_varilla import sicoe_calcular_cantidad_registro
 
 # Umbral de revisión manual: |Δ cantidad| > 0,5 no es solo redondeo.
@@ -57,7 +57,7 @@ def cantidad_esperada_registro(row: dict) -> Optional[float]:
         cur = _num(row.get("cantidad_total"))
         if cur is None:
             return None
-        cant = float(redondear_cantidad_total_dinamico(cur, unidad))
+        cant = float(redondear_cantidad(cur, unidad))
 
     # Descuento tubería (catálogo): cantidad siempre negativa.
     if row.get("descuento_tuberia_catalogo_id"):
@@ -69,13 +69,7 @@ def cantidad_esperada_registro(row: dict) -> Optional[float]:
 
 
 def costo_esperado(cant: float, vlr_unitario: Any) -> Optional[float]:
-    vu = _num(vlr_unitario)
-    if vu is None:
-        return None
-    try:
-        return float(round(float(cant) * float(vu), 0))
-    except (TypeError, ValueError):
-        return None
+    return redondear_costo_directo(cant, vlr_unitario)
 
 
 def derivados_esperados(row: dict) -> Tuple[Optional[float], Optional[float]]:
