@@ -62,6 +62,8 @@ CRITICAL_MIGRATIONS = (
     "20261201010000_contrato_areas_descuento_tuberia.sql",
     # Bitácora: novedades de personal (ausentismo/permisos) sin horario.
     "20261215010000_bitacora_novedades_personal.sql",
+    # Bitácora: preoperacional estructurado por equipo/día.
+    "20261215210000_bitacora_preoperacional.sql",
     # Almacén: flag por contrato sin restricciones de consistencia (seed ID3).
     "20261215120000_almacen_sin_restricciones_consistencia.sql",
     # Respaldo cantidad_total/costo_directo antes de regla Excel única.

@@ -18,6 +18,7 @@ def test_critical_includes_cierre_motivo_and_rrhh_flag():
     assert "20261021220000_almacen_oc_pdf_version.sql" in names
     assert "20261026200000_almacen_oc_multi_proveedor_unique.sql" in names
     assert "20261215010000_bitacora_novedades_personal.sql" in names
+    assert "20261215210000_bitacora_preoperacional.sql" in names
     assert "20261215140000_so_registros_backup_regla_excel.sql" in names
     paths = runner.list_migration_files(only=runner.CRITICAL_MIGRATIONS)
     assert {p.name for p in paths} == names
