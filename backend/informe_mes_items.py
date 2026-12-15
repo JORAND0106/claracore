@@ -230,12 +230,13 @@ def agrupar_items_np_en_capitulo(items: Optional[Iterable[dict]]) -> List[dict]:
 
 
 def sumar_cantidad_por_clave(registros: Optional[Iterable[dict]]) -> Dict[ClaveItem, float]:
-    """Suma cantidades guardadas por capítulo+código (misma base que la memoria).
+    """Suma cantidades por capítulo+código con la misma cadena que Excel/PDF.
 
-    Usa ``cantidad_total`` persistida (o CANT TOT de fila). Sin redondeo
-    intermedio del acumulado — igual que subtotales de tramo/ítem/acta.
+    Usa ``cantidad_para_informe_memoria`` (ROUND producto dims = celda H).
+    Sin redondeo intermedio del acumulado — igual que subtotales de tramo/ítem;
+    el ROUND a 2 dp del Presente lo aplica ``construir_cuadro_mensual``.
     """
-    from sicoe_cantidad_redondeo import cantidad_fila_para_total
+    from sicoe_cantidad_redondeo import cantidad_para_informe_memoria
 
     acc: Dict[ClaveItem, float] = {}
     for raw in registros or []:
@@ -247,7 +248,7 @@ def sumar_cantidad_por_clave(registros: Optional[Iterable[dict]]) -> Dict[ClaveI
         clave = clave_item_exacta(raw.get("capitulo"), item)
         if not clave[0] or not clave[1]:
             continue
-        acc[clave] = acc.get(clave, 0.0) + float(cantidad_fila_para_total(raw))
+        acc[clave] = acc.get(clave, 0.0) + float(cantidad_para_informe_memoria(raw))
     return acc
 
 

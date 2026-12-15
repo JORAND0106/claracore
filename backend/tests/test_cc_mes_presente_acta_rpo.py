@@ -1,4 +1,4 @@
-"""CC-MES integral: Presente = Acta RPO (cantidad_total), encabezado sin corte/sub."""
+"""CC-MES integral: Presente = fórmula memoria H; encabezado sin corte/sub."""
 from __future__ import annotations
 
 import sys
@@ -174,35 +174,47 @@ def _filas_item(ws):
     return rows
 
 
-def test_presente_usa_cant_presente_aunque_memoria_h_difiera():
-    """Regresión: Excel integral no debe tomar H=L×A×E×C cuando diverge de cantidad_total."""
-    # SicoeObra / Acta RPO: 86.97; memoria inflada como el bug (122.22).
+def test_presente_es_formula_hacia_h_de_memoria():
+    """Presente acta = ROUND('memoria'!Htot,2); valor = ROUND(cant×VU,0)."""
     items = [
         _item("3.4.", "Alcantarilla", 104491.0, 200, 86.97, 0),
         _item("3.7.", "Caja", 190300.0, 300, 126.56, 0),
         _item("3.8.", "Cabezal", 9765.0, 400, 219.23, 0),
     ]
-    _items, _raw, wb = _libro_integral(
-        items,
-        memoria_inflada={"3.4.": 122.22, "3.7.": 164.15, "3.8.": 220.55},
-    )
+    # Memoria con dims = cant_presente → H evalúa a cant_presente.
+    _items, _raw, wb = _libro_integral(items)
     ws = wb["CC-MES-001"]
     book = FormulaBook(wb)
     by_num = {it["item_numero"]: it for it in items}
     for row in _filas_item(ws):
         num = str(ws.cell(row, 1).value)
         it = by_num[num]
-        assert ws.cell(row, 8).value == it["cant_presente"]
+        pres = ws.cell(row, 8).value
+        assert isinstance(pres, str) and pres.startswith("=ROUND(") and "!H" in pres
         assert book.eval_cell("CC-MES-001", row, 8) == it["cant_presente"]
+        val = ws.cell(row, 9).value
+        assert isinstance(val, str) and "ROUND(" in val
         assert book.eval_cell("CC-MES-001", row, 9) == it["valor_presente"]
-        # No hay fórmula a H de memoria en Presente.
-        assert not (isinstance(ws.cell(row, 8).value, str) and "!H" in str(ws.cell(row, 8).value))
 
     cd_row = next(
         r for r in range(9, ws.max_row + 1) if ws.cell(r, 1).value == "Costo Directo"
     )
     esperado = sum(it["valor_presente"] for it in items)
     assert book.eval_cell("CC-MES-001", cd_row, 9) == esperado
+
+
+def test_presente_sigue_h_cuando_dims_memoria_difieren_de_cant_presente():
+    """Cadena Excel: si H de memoria cambia, Presente y valor se recalculan."""
+    items = [
+        _item("3.4.", "Alcantarilla", 1000.0, 200, 86.97, 0),
+    ]
+    _items, _raw, wb = _libro_integral(items, memoria_inflada={"3.4.": 122.22})
+    ws = wb["CC-MES-001"]
+    book = FormulaBook(wb)
+    row = _filas_item(ws)[0]
+    assert isinstance(ws.cell(row, 8).value, str) and "!H" in str(ws.cell(row, 8).value)
+    assert book.eval_cell("CC-MES-001", row, 8) == 122.22
+    assert book.eval_cell("CC-MES-001", row, 9) == valor_por_cantidad_vu(122.22, 1000.0)
 
 
 def test_encabezado_acta_rpo_sin_subcontratista_ni_corte():

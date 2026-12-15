@@ -339,14 +339,13 @@ def test_libro_integral_pestañas_y_formulas_siguen_al_informe():
     assert "2.7" not in texto_hojas
     assert "9.9" not in texto_hojas
     ws = wb["CC-MES-001"]
-    # Presente acta ya no se pisa con H de memoria; las pestañas de memoria
-    # siguen existiendo y el Presente conserva cant_presente del Acta RPO.
+    # Presente acta = fórmula ROUND('memoria'!H,2) hacia cada pestaña.
     formulas_h = []
     for row in ws.iter_rows():
         for cell in row:
             if isinstance(cell.value, str) and cell.value.startswith("=ROUND(") and "!H" in cell.value:
                 formulas_h.append(cell.value)
-    assert formulas_h == []
+    assert len(formulas_h) >= 2
     from excel_formula_eval import FormulaBook
 
     book = FormulaBook(wb)
@@ -361,6 +360,14 @@ def test_libro_integral_pestañas_y_formulas_siguen_al_informe():
                 break
             continue
         desc = str(ws.cell(r, 2).value or "")
+        cell_pres = ws.cell(r, 8).value
+        if float(next(
+            (it["cant_presente"] for it in cuadro["items"]
+             if str(it["item_numero"]) == str(num)
+             and str(it.get("item_descripcion") or "") == desc),
+            0,
+        ) or 0) > 0:
+            assert isinstance(cell_pres, str) and "!H" in cell_pres
         por_clave[(str(num), desc)] = book.eval_cell("CC-MES-001", r, 8)
     for it in cuadro["items"]:
         if float(it.get("cant_presente") or 0) <= 0:

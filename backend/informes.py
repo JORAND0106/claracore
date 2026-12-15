@@ -16363,12 +16363,12 @@ def _fill_corte_sub_001_excel_ws(
     """Hoja CC-SUB-001: encabezado tipo PDF, ítems 4 bloques, resumen 4 cols formulado, firmas.
 
     Sin columna Capítulo: ítems agrupados con fila Subtotal {capítulo}.
-    Si `memoria_links` está presente y ``presente_desde_cantidad_acta`` es False
-    (corte de subcontratista), la cantidad Presente acta referencia por fórmula
-    el total de la pestaña de memoria del ítem (columna H).
-    Con ``presente_desde_cantidad_acta`` (informe mensual / Acta RPO) Presente
-    usa ``cant_presente`` (= suma de ``cantidad_total`` del acta), alineado con
-    SicoeObra; el enlace a memoria es solo hiper vínculo, no sustituye el valor.
+    Si `memoria_links` está presente, la cantidad Presente acta es siempre la
+    fórmula ``=ROUND('memoria'!H{tot},2)`` (total de la pestaña de memoria).
+    El valor Presente es ``ROUND(cant×VU,0)``. Acumulado/saldo/subtotales y el
+    resumen de conciliación siguen formulados.
+    ``presente_desde_cantidad_acta`` solo ajusta encabezado/firmas del mensual
+    (Acta RPO / interventoría); no sustituye la fórmula del Presente.
 
     Con `incluir_norma_tecnica` (informe mensual) se inserta NORMA TÉCNICA
     entre UND y V. UNIT. y el resto de columnas se corre un lugar.
@@ -16432,13 +16432,14 @@ def _fill_corte_sub_001_excel_ws(
         inum = str(it.get("item_numero") or "").strip()
         cap = str(it.get("capitulo") or "").strip()
         origen = str(it.get("capitulo_origen") or "").strip()
-        # El capítulo de origen desambigua el mismo NP- en dos capítulos.
+        # El capítulo (u origen NP) desambigua el mismo código en dos capítulos.
+        # No caer al ítem suelto si hay capítulo: evita Presente de otra memoria.
         claves = []
         if origen and inum:
             claves.append(f"{origen}||{inum}")
         if cap and inum:
             claves.append(f"{cap}||{inum}")
-        if inum:
+        if inum and not cap and not origen:
             claves.append(inum)
         for key in claves:
             if key in memoria_links:
@@ -16679,16 +16680,14 @@ def _fill_corte_sub_001_excel_ws(
         link = _link_for_item(it)
         if link and link.get("sheet") and link.get("tot_row"):
             sh = str(link["sheet"]).replace("'", "''")
+            # Cadena única: Presente = ROUND(total H de memoria, 2).
+            # Al cambiar una dimensión en la pestaña, se recalcula memoria → Presente → valor/acum/saldo.
+            c_g.value = f"=ROUND('{sh}'!H{int(link['tot_row'])},2)"
             if presente_desde_cantidad_acta:
-                # Mensual: Presente = cant_presente (cantidad_total del Acta RPO).
-                # No pisar con H de memoria (L×A×E×C), que diverge de SicoeObra.
                 try:
                     c_g.hyperlink = f"#'{sh}'!A1"
                 except Exception:
                     pass
-            else:
-                # Corte sub: Presente cant ← total col H de la pestaña de memoria.
-                c_g.value = f"=ROUND('{sh}'!H{int(link['tot_row'])},2)"
         c_g.border = bd; c_g.font = Font(size=7); c_g.fill = fill
         c_g.alignment = Alignment(horizontal="right", vertical="center")
         c_g.number_format = _EXCEL_NUM_FMT_CANT
@@ -17126,13 +17125,14 @@ def _fill_cc_conc_001_excel_ws(
         inum = str(it.get("item_numero") or "").strip()
         cap = str(it.get("capitulo") or "").strip()
         origen = str(it.get("capitulo_origen") or "").strip()
-        # El capítulo de origen desambigua el mismo NP- en dos capítulos.
+        # El capítulo (u origen NP) desambigua el mismo código en dos capítulos.
+        # No caer al ítem suelto si hay capítulo: evita Presente de otra memoria.
         claves = []
         if origen and inum:
             claves.append(f"{origen}||{inum}")
         if cap and inum:
             claves.append(f"{cap}||{inum}")
-        if inum:
+        if inum and not cap and not origen:
             claves.append(inum)
         for key in claves:
             if key in memoria_links:
@@ -17661,7 +17661,7 @@ def _cc_sem_mes_integral_excel_bytes(
     )
     if modo == "mes" and mes_resumen_4cols is not None:
         # Reemplazar hoja 1 con layout 4 bloques + resumen (como PDF).
-        # Presente acta = cant_presente del Acta RPO (no fórmula H de memoria).
+        # Presente acta = fórmula ROUND(H memoria, 2) cuando hay pestaña de memoria.
         sub_m = {
             "razon_social": c3_value,
             "nombre_contacto": str((firma_001 or {}).get("aprobo_nombre") or "").strip() or "—",

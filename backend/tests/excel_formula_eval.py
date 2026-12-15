@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import re
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -22,14 +23,24 @@ BLANK = Blank()
 _CELL_RE = re.compile(r"^\$?([A-Z]{1,3})\$?(\d+)$")
 
 
+def _dec(value: Any) -> Decimal:
+    """Convierte a Decimal vía str para evitar basura binaria de float."""
+    if isinstance(value, Blank) or value is None or value == "":
+        return Decimal("0")
+    if isinstance(value, bool):
+        return Decimal("1") if value else Decimal("0")
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return Decimal(value)
+    return Decimal(str(value))
+
+
 def excel_round(value: Any, digits: Any = 0) -> float:
-    n = _num(value)
+    """ROUND de Excel: half-away-from-zero sobre Decimal (no float IEEE)."""
     d = int(_num(digits))
-    factor = 10 ** d
-    scaled = n * factor
-    if scaled >= 0:
-        return math.floor(scaled + 0.5) / factor
-    return math.ceil(scaled - 0.5) / factor
+    quant = Decimal(1).scaleb(-d)
+    return float(_dec(value).quantize(quant, rounding=ROUND_HALF_UP))
 
 
 def _num(value: Any) -> float:
@@ -37,6 +48,8 @@ def _num(value: Any) -> float:
         return 0.0
     if isinstance(value, bool):
         return 1.0 if value else 0.0
+    if isinstance(value, Decimal):
+        return float(value)
     return float(value)
 
 
@@ -320,11 +333,11 @@ class FormulaBook:
         if kind == "range":
             return self._range_values(sheet, node[1], node[2])
         if kind == "neg":
-            return -_num(self._ev(sheet, node[1]))
+            return -_dec(self._ev(sheet, node[1]))
         if kind == "&":
             return _text(self._ev(sheet, node[1])) + _text(self._ev(sheet, node[2]))
         if kind in "+-*/":
-            a, b = _num(self._ev(sheet, node[1])), _num(self._ev(sheet, node[2]))
+            a, b = _dec(self._ev(sheet, node[1])), _dec(self._ev(sheet, node[2]))
             if kind == "+":
                 return a + b
             if kind == "-":
@@ -354,6 +367,8 @@ class FormulaBook:
     def _fn(self, sheet: str, name: str, args: List[Any]) -> Any:
         if name == "ROUND":
             return excel_round(self._ev(sheet, args[0]), self._ev(sheet, args[1]) if len(args) > 1 else 0)
+        if name == "ABS":
+            return abs(_num(self._ev(sheet, args[0])))
         if name == "LEN":
             return len(_text(self._ev(sheet, args[0])))
         if name == "MID":

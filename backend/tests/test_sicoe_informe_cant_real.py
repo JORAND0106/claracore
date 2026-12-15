@@ -1,4 +1,4 @@
-"""Memoria PDF/Excel: CANT TOT = cantidad_total guardada (regla Excel al persistir)."""
+"""Memoria PDF/Excel: CANT TOT = cadena Excel (ROUND producto dims)."""
 from sicoe_cantidad_redondeo import (
     cantidad_para_informe_memoria,
     excel_formula_cantidad_total,
@@ -6,8 +6,8 @@ from sicoe_cantidad_redondeo import (
 )
 
 
-def test_memoria_usa_cantidad_total_guardada_aunque_dims_digan_otra():
-    """Salidas no recalculan: usan el valor persistido (corrección vía dry_run/apply)."""
+def test_memoria_recalcula_desde_dims_aunque_guardado_difiera():
+    """Salidas siguen la fórmula H de Excel, no el valor histórico desfasado."""
     row = {
         "numero_registro": 274,
         "longitud": 4,
@@ -16,7 +16,7 @@ def test_memoria_usa_cantidad_total_guardada_aunque_dims_digan_otra():
         "cantidad_total": 12.88,  # desfasado vs producto Excel 12.92
         "unidad": "M3",
     }
-    assert cantidad_para_informe_memoria(row) == 12.88
+    assert cantidad_para_informe_memoria(row) == 12.92
 
 
 def test_memoria_con_guardado_alineado_excel():
@@ -46,7 +46,7 @@ def test_descuento_catalogo_negativo():
     assert cantidad_para_informe_memoria(row) == -6.0
 
 
-def test_total_informe_suma_guardados():
+def test_total_informe_suma_cadena_excel():
     regs = [
         {
             "longitud": 4,
@@ -63,7 +63,8 @@ def test_total_informe_suma_guardados():
             "unidad": "M3",
         },
     ]
-    assert abs(totalizar_cantidad_informe_memoria(regs) - 13.87) < 1e-9
+    # 12.92 + 1.00
+    assert abs(totalizar_cantidad_informe_memoria(regs) - 13.92) < 1e-9
 
 
 def test_casos_half_up_excel_7_5_y_10_5():
@@ -79,3 +80,16 @@ def test_excel_formula_hace_round_producto():
     assert f.startswith("=")
     assert "ROUND(" in f
     assert "D25" in f and "E25" in f and "F25" in f and "G25" in f
+
+
+def test_half_up_negativo_3_525():
+    row = {
+        "longitud": 7.5,
+        "ancho": 0.47,
+        "espesor": "",
+        "cantidad": "",
+        "cantidad_total": -3.52,  # histórico HALF_EVEN
+        "unidad": "M2",
+        "descuento_tuberia_catalogo_id": 1,
+    }
+    assert cantidad_para_informe_memoria(row) == -3.53
