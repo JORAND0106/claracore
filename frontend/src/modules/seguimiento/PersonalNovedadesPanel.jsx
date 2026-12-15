@@ -1,7 +1,7 @@
 /**
  * Tabla «Novedades de personal» — sin horario. Ícono + draft junto a agregar colaborador.
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { UserMinus, X } from 'lucide-react'
 import CcConfirmModal from '../../components/CcConfirmModal'
 import NombreRrhhAutocomplete from './NombreRrhhAutocomplete'
@@ -37,6 +37,13 @@ export default function PersonalNovedadesPanel({
 
   const open = onToggleAdd ? addOpen : localOpen
   const setOpen = onToggleAdd || setLocalOpen
+
+  // Al abrir desde el ícono del header (estado controlado), reinicia el borrador.
+  useEffect(() => {
+    if (open && !onlyAddButton) {
+      setDraft(emptyNovedadRow())
+    }
+  }, [open, onlyAddButton])
 
   const border = t?.border || '#e2e8f0'
   const text = t?.text || '#0f172a'
