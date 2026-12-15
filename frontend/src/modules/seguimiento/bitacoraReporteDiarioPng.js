@@ -10,6 +10,9 @@
 import { labelEventoTipo } from './bitacoraConstants.js'
 import { htmlToPlainText } from './richTextUtils.js'
 import {
+  etiquetaTipoNovedad,
+} from './bitacoraNovedadesPersonal.js'
+import {
   buildResumenTramoEmpresa,
   formatearFechaReportePersonal,
 } from './bitacoraReportePersonal.js'
@@ -55,11 +58,34 @@ export function buildEventosPngRows(eventos = []) {
   return rows
 }
 
+/** Filas de novedades de personal para la tabla del PNG. */
+export function buildNovedadesPngRows(novedades = []) {
+  const rows = []
+  for (const n of Array.isArray(novedades) ? novedades : []) {
+    if (!n || typeof n !== 'object') continue
+    const nombre = String(n.nombre || '').trim()
+    if (!nombre) continue
+    const tipo = String(n.tipo || '').trim()
+    const codigo = String(n.codigo || '').trim().toUpperCase()
+    let novedadLbl = etiquetaTipoNovedad(tipo)
+    if (codigo) novedadLbl = `${codigo} · ${novedadLbl}`
+    rows.push({
+      nombre,
+      cargo: String(n.cargo || '').trim() || '—',
+      empresa: String(n.subcontratista_nombre || '').trim() || '—',
+      novedad: novedadLbl,
+      observacion: String(n.observacion || '').trim() || '—',
+    })
+  }
+  return rows
+}
+
 /**
- * Payload del PNG: solo personal (matriz) + eventos.
+ * Payload del PNG: personal (matriz) + novedades + eventos.
  */
 export function buildBitacoraPngPayload({
   asistencia = [],
+  novedadesPersonal = [],
   eventos = [],
   rrhhCatalogo = [],
   logosByEmpresaKey = {},
@@ -74,14 +100,16 @@ export function buildBitacoraPngPayload({
     logosByEmpresaKey,
   })
   const personal = resumen.personal
+  const novedadesRows = buildNovedadesPngRows(novedadesPersonal)
   const eventosRows = buildEventosPngRows(eventos)
   return {
     fechaFmt: formatearFechaReportePersonal(fecha) || String(fecha || '').trim() || '—',
     numero: String(contratoMeta?.numero || '').trim(),
     contratista: String(contratoMeta?.contratista || '').trim(),
     personal,
+    novedadesRows,
     eventosRows,
-    hasData: Boolean(personal?.hasData || eventosRows.length),
+    hasData: Boolean(personal?.hasData || novedadesRows.length || eventosRows.length),
   }
 }
 

@@ -1659,6 +1659,7 @@ class BitacoraDiarioBody(BaseModel):
     personal: Optional[List[Dict[str, Any]]] = None
     personal_manual: Optional[List[Dict[str, Any]]] = None
     asistencia_colaboradores: Optional[List[Dict[str, Any]]] = None
+    novedades_personal: Optional[List[Dict[str, Any]]] = None
     equipos_uso: Optional[List[Dict[str, Any]]] = None
     materiales: Optional[List[Dict[str, Any]]] = None
     cuerpo_html: Optional[str] = None
@@ -1684,6 +1685,7 @@ class BitacoraUpdateBody(BaseModel):
     personal: Optional[List[Dict[str, Any]]] = None
     personal_manual: Optional[List[Dict[str, Any]]] = None
     asistencia_colaboradores: Optional[List[Dict[str, Any]]] = None
+    novedades_personal: Optional[List[Dict[str, Any]]] = None
     equipos_uso: Optional[List[Dict[str, Any]]] = None
     materiales: Optional[List[Dict[str, Any]]] = None
     cuerpo_html: Optional[str] = None

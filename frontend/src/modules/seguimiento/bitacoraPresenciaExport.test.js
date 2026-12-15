@@ -40,6 +40,8 @@ describe('bitacoraPresenciaExport', () => {
     assert.doesNotMatch(modalSrc, /option value="docx"/)
     assert.doesNotMatch(modalSrc, /\bWord\b/)
     assert.match(modalSrc, /exportBitacoraPresenciaBlob/)
+    assert.match(modalSrc, /bitacora-presencia-leyenda-novedades/)
+    assert.match(modalSrc, /leyenda_novedades/)
   })
 
   it('API presencia opciones y blob', () => {

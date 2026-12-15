@@ -938,6 +938,50 @@ def _html_asistencia_colaboradores(
     )
 
 
+def _html_novedades_personal(diario: Optional[dict], pal: dict) -> str:
+    """Tabla de novedades del día (sin horario)."""
+    rows_in = (diario or {}).get("novedades_personal") or []
+    if not isinstance(rows_in, list) or not rows_in:
+        return ""
+    from bitacora_novedades_personal import etiqueta_novedad
+
+    rows = []
+    for n in rows_in:
+        if not isinstance(n, dict):
+            continue
+        nombre = str(n.get("nombre") or "").strip()
+        if not nombre:
+            continue
+        tipo = str(n.get("tipo") or "")
+        codigo = str(n.get("codigo") or "").strip().upper()
+        etiq = etiqueta_novedad(tipo)
+        if codigo:
+            etiq = f"{codigo} · {etiq}"
+        obs = str(n.get("observacion") or "").strip() or "—"
+        rows.append([
+            _esc(nombre),
+            _esc(str(n.get("cargo") or "").strip() or "—"),
+            _esc(str(n.get("subcontratista_nombre") or "").strip() or "—"),
+            _esc(etiq),
+            _esc(obs),
+        ])
+    if not rows:
+        return ""
+    tabla = _mini_table(
+        ["Nombre", "Cargo", "Empresa", "Novedad", "Observación"],
+        rows,
+        pal,
+        ["22%", "16%", "18%", "24%", "20%"],
+        compact=True,
+    )
+    return (
+        f'<div style="margin-top:3pt;">'
+        + _section_title("Novedades de personal", pal)
+        + tabla
+        + "</div>"
+    )
+
+
 def _html_bitacora_bloque_firmas(contrato_id: int) -> str:
     """Dos firmas: Residente de obra / Director de obra (biblioteca CCD CC-BIT-001)."""
     try:
@@ -1012,6 +1056,7 @@ def _html_cuerpo_diario(
     asist = _html_asistencia_colaboradores(
         diario, pal, horario=horario, fecha_iso=fecha_iso,
     )
+    novedades = _html_novedades_personal(diario, pal)
     left = _html_observaciones(diario, pal)
     fotos = _fotos_diario(diario)
     prepared = prepared_fotos
@@ -1023,6 +1068,7 @@ def _html_cuerpo_diario(
     return f"""
 <div style="margin-top:3pt;">{mats}</div>
 {asist}
+{novedades}
 <table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-top:3pt;">
   <tr>
     <td width="50%" style="vertical-align:top;padding-right:4pt;">{left}</td>

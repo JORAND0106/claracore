@@ -55,6 +55,7 @@ export default function BitacoraPresenciaExportModal({
   const [empresas, setEmpresas] = useState([])
   const [dias, setDias] = useState([])
   const [filas, setFilas] = useState([])
+  const [leyendaNovedades, setLeyendaNovedades] = useState([])
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [aviso, setAviso] = useState(null)
@@ -98,6 +99,11 @@ export default function BitacoraPresenciaExportModal({
           return emps[0]?.key || ''
         })
         setDias(Array.isArray(data?.dias) ? data.dias : [])
+        setLeyendaNovedades(
+          tipoL === 'personal' && Array.isArray(data?.leyenda_novedades)
+            ? data.leyenda_novedades
+            : [],
+        )
         if (empresaKey) {
           setFilas(Array.isArray(data?.filas) ? data.filas : [])
         } else {
@@ -425,6 +431,32 @@ export default function BitacoraPresenciaExportModal({
               </tbody>
             </table>
           )}
+          {esPersonal && leyendaNovedades.length > 0 && tieneFilas ? (
+            <div
+              data-testid="bitacora-presencia-leyenda-novedades"
+              style={{
+                marginTop: 10,
+                padding: '8px 10px',
+                border: `1px solid ${border}`,
+                borderRadius: 8,
+                background: inputBg,
+                color: muted,
+                fontSize: 'calc(var(--cc-sm, 12px) - 2px)',
+                lineHeight: 1.45,
+              }}
+            >
+              <div style={{ fontWeight: 800, color: text, marginBottom: 4 }}>
+                Leyenda de novedades (X = asistió; el total solo cuenta X)
+              </div>
+              {leyendaNovedades.map((it) => (
+                <span key={it.codigo || it.tipo} style={{ marginRight: 10, whiteSpace: 'nowrap' }}>
+                  <strong style={{ color: text }}>{it.codigo}</strong>
+                  {': '}
+                  {it.etiqueta || it.tipo}
+                </span>
+              ))}
+            </div>
+          ) : null}
         </div>
 
         <div style={{

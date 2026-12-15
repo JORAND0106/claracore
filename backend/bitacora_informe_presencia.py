@@ -192,8 +192,12 @@ def construir_matriz_asistencia(
 
     # Asistencia por día → set de persona_key (filtrada por empresa)
     asist_por_dia: Dict[str, set] = {d.isoformat(): set() for d in fechas}
-    # Datos de personas vistas en asistencia
+    # Novedades por día → persona_key → código (AI, VA, …)
+    nov_por_dia: Dict[str, Dict[str, str]] = {d.isoformat(): {} for d in fechas}
+    # Datos de personas vistas en asistencia / novedades
     personas_asist: Dict[str, dict] = {}
+
+    from bitacora_novedades_personal import codigo_novedad, leyenda_codigos_novedad
 
     for d in diarios or []:
         fecha = str(d.get("fecha") or "")[:10]
@@ -218,6 +222,33 @@ def construir_matriz_asistencia(
                     "nombre": nombre,
                     "documento": re.sub(r"\D+", "", str(a.get("documento_numero") or "")) or "—",
                     "cargo": str(a.get("cargo") or "").strip() or "—",
+                    "empresa": emp_n,
+                    "empresa_key": _key_empresa(emp_n),
+                }
+        for n in d.get("novedades_personal") or []:
+            if not isinstance(n, dict):
+                continue
+            nombre = str(n.get("nombre") or "").strip()
+            if not nombre:
+                continue
+            emp_n = _nombre_empresa_asistencia(n)
+            if emp_filtro and _key_empresa(emp_n) != emp_filtro:
+                continue
+            pk = _persona_key(n)
+            if not pk:
+                continue
+            code = str(n.get("codigo") or "").strip().upper() or codigo_novedad(n.get("tipo"))
+            if not code:
+                continue
+            # Si también asistió, prevalece la X (no debería ocurrir por validación).
+            if pk not in asist_por_dia.get(fecha, set()):
+                nov_por_dia[fecha][pk] = code
+            if pk not in personas_asist:
+                personas_asist[pk] = {
+                    "key": pk,
+                    "nombre": nombre,
+                    "documento": re.sub(r"\D+", "", str(n.get("documento_numero") or "")) or "—",
+                    "cargo": str(n.get("cargo") or "").strip() or "—",
                     "empresa": emp_n,
                     "empresa_key": _key_empresa(emp_n),
                 }
@@ -285,6 +316,11 @@ def construir_matriz_asistencia(
         ),
     )
 
+    def _marca_dia(pk: str, iso: str) -> str:
+        if pk in asist_por_dia.get(iso, set()):
+            return "X"
+        return nov_por_dia.get(iso, {}).get(pk) or ""
+
     filas_out: List[dict] = []
     if not todas:
         for i, r in enumerate(ordered, 1):
@@ -292,9 +328,9 @@ def construir_matriz_asistencia(
             marcas = []
             total = 0
             for meta in dias:
-                ok = pk in asist_por_dia.get(meta["iso"], set())
-                marcas.append("X" if ok else "")
-                if ok:
+                m = _marca_dia(pk, meta["iso"])
+                marcas.append(m)
+                if m == "X":
                     total += 1
             filas_out.append({
                 "tipo": "detalle",
@@ -334,9 +370,9 @@ def construir_matriz_asistencia(
                 marcas = []
                 total = 0
                 for di, meta in enumerate(dias):
-                    ok = pk in asist_por_dia.get(meta["iso"], set())
-                    marcas.append("X" if ok else "")
-                    if ok:
+                    m = _marca_dia(pk, meta["iso"])
+                    marcas.append(m)
+                    if m == "X":
                         total += 1
                         emp_dia[di] += 1
                         tot_dia[di] += 1
@@ -378,6 +414,7 @@ def construir_matriz_asistencia(
         "empresas": empresas,
         "dias": dias,
         "filas": filas_out,
+        "leyenda_novedades": leyenda_codigos_novedad(),
         "fecha_desde": d0.isoformat(),
         "fecha_hasta": d1.isoformat(),
         "empresa": EMPRESA_TODAS_LABEL if todas else next(
@@ -686,6 +723,7 @@ def opciones_informe_presencia(
         "empresas": empresas_con_opcion_todas(data.get("empresas") or []),
         "dias": data.get("dias") or [],
         "filas": data.get("filas") or [],
+        "leyenda_novedades": data.get("leyenda_novedades") or [],
         "fecha_desde": data.get("fecha_desde"),
         "fecha_hasta": data.get("fecha_hasta"),
         "empresa": data.get("empresa"),
@@ -725,6 +763,7 @@ def _payload_informe(
         "fecha_hasta": opts["fecha_hasta"],
         "dias": opts["dias"],
         "filas": opts["filas"],
+        "leyenda_novedades": opts.get("leyenda_novedades") or [],
         "formato": opts["formato"],
     }
 
@@ -955,7 +994,20 @@ Versión {_esc(fmt.get("version"))}
 </tr>
 </table>
 """
-    return {"css": css, "hdr_meta": hdr_meta, "sections": sections}
+    leyenda = ""
+    if tipo == "personal":
+        items = payload.get("leyenda_novedades") or []
+        if items:
+            parts = " · ".join(
+                f"<b>{_esc(it.get('codigo'))}</b> {_esc(it.get('etiqueta'))}"
+                for it in items if isinstance(it, dict)
+            )
+            leyenda = (
+                f'<div style="font-size:6pt;margin-top:4pt;color:{t2["text"]};line-height:1.35;">'
+                f'<b>Leyenda novedades:</b> X = Asistió. Celda vacía = sin reporte. {parts}'
+                f"</div>"
+            )
+    return {"css": css, "hdr_meta": hdr_meta, "sections": sections, "leyenda": leyenda}
 
 
 def _html_hoja_presencia(
@@ -964,13 +1016,16 @@ def _html_hoja_presencia(
     *,
     filas_slice: List[str],
     con_encabezado: bool,
+    con_leyenda: bool = False,
 ) -> str:
     hdr = piezas["hdr_meta"] if con_encabezado else ""
     lbl = sec.get("bloque_lbl") or ""
+    footer = (piezas.get("leyenda") or "") if con_leyenda else ""
     return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"/><style>{piezas["css"]}</style></head><body>
 {hdr}{lbl}
 <table class="grid">{sec["thead"]}<tbody>{"".join(filas_slice)}</tbody></table>
+{footer}
 </body></html>"""
 
 
@@ -1000,12 +1055,15 @@ def _html_hojas_presencia(payload: dict) -> List[str]:
             cierre_pt=0.0,
         )
         for hi, h in enumerate(empaque):
+            last_slice = hi == len(empaque) - 1
+            last_sec = sec is piezas["sections"][-1]
             hojas.append(
                 _html_hoja_presencia(
                     piezas,
                     sec,
                     filas_slice=rows[h.inicio : h.fin],
                     con_encabezado=(primera_doc and hi == 0),
+                    con_leyenda=(last_sec and last_slice),
                 )
             )
     if not hojas:
@@ -1033,18 +1091,24 @@ def generar_pdf_presencia(payload: dict) -> bytes:
 
     piezas = _piezas_presencia(payload)
     partes_all: List[bytes] = []
-    for sec in piezas["sections"]:
+    n_secs = len(piezas["sections"])
+    for si, sec in enumerate(piezas["sections"]):
         rows: List[str] = list(sec["body_rows"])
         lbl_pt = PRES_BLOQUE_LBL_PT if sec.get("bloque_lbl") else 0.0
         primera_doc = len(partes_all) == 0
+        last_sec = si == n_secs - 1
 
-        def _armar(inicio, fin, con_encabezado, con_cierre, _sec=sec, _rows=rows, _pd=primera_doc):
+        def _armar(
+            inicio, fin, con_encabezado, con_cierre,
+            _sec=sec, _rows=rows, _pd=primera_doc, _last_sec=last_sec,
+        ):
             # con_encabezado del empaque solo aplica en la 1ª hoja del doc
             return _html_hoja_presencia(
                 piezas,
                 _sec,
                 filas_slice=_rows[inicio:fin],
                 con_encabezado=(_pd and con_encabezado),
+                con_leyenda=(_last_sec and fin >= len(_rows)),
             )
 
         partes_all.extend(

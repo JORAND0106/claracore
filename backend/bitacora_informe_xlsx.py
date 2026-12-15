@@ -639,6 +639,21 @@ def generar_xlsx_presencia(payload: dict) -> bytes:
         ws.column_dimensions[get_column_letter(n_fijas + 1 + i)].width = 3.4
     ws.column_dimensions[total_col_letter].width = 7
 
+    if es_personal:
+        leyenda = payload.get("leyenda_novedades") or []
+        if leyenda:
+            row += 1
+            parts = " · ".join(
+                f"{it.get('codigo')}: {it.get('etiqueta')}"
+                for it in leyenda if isinstance(it, dict)
+            )
+            ws.cell(
+                row, 1,
+                f"Leyenda novedades: X = Asistió. Celda vacía = sin reporte. {parts}",
+            ).font = Font(name="Calibri", size=8, color=fg2)
+            if n_cols > 1:
+                ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=n_cols)
+
     # Congela encabezado + 4 columnas fijas
     _apply_print(ws, freeze=f"E{header_row + 1}", header_row=header_row)
 
