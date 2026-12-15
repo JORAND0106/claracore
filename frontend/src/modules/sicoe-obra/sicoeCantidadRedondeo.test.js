@@ -64,6 +64,13 @@ describe('formatearCantidadTotal y totales', () => {
     assert.equal(formatearCantidadTotal(1.5, { locale: false }), '1.50')
   })
 
+  it('negativos .5 comercial en formato de pantalla', () => {
+    assert.equal(formatearCantidadTotal(-3.525, { locale: false, siempre2Decimales: true }), '-3.53')
+    assert.equal(formatearCantidadTotal(3.525, { locale: false, siempre2Decimales: true }), '3.53')
+    assert.equal(formatearCantidadTotal(1.425, { locale: false, siempre2Decimales: true }), '1.43')
+    assert.equal(formatearCantidadTotal(-1.424, { locale: false, siempre2Decimales: true }), '-1.42')
+  })
+
   it('totalizar = suma de guardados', () => {
     const tot = totalizarCantidadRegistros([
       { cantidad_total: 0.34 },

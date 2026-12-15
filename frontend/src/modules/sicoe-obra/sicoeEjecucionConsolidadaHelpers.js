@@ -3,15 +3,18 @@
  * Modos de agrupación (extensibles vía SICOE_EJEC_MODOS_AGRUPACION):
  *   - tramo_capitulo_item (default): Tramo → Capítulo → Ítem → registros
  *   - capitulo_item: Capítulo → Ítem → registros (suma todos los tramos)
- * Cantidad / costo: mismas reglas que CPI / informe (round2(cant)×VU → round0).
+ * Cantidad / costo: mismas reglas que CPI / informe / memorias
+ *   (excelRound comercial: 5 aleja del cero; ROUND0(ROUND(Σcant)×VU)).
  * Capítulo de agrupación: capitulo_efectivo del ítem (listado), no el del reporte.
  */
+import { excelRound, redondearCantidad } from './sicoeCantidadRedondeo.js'
 import { costoDirectoDesdeListado, vuEfectivoFila } from './sicoeCantidadesPorItemHelpers.js'
 import { chipValidacionNivel } from './sicoeCantidadesGrillaHelpers.js'
 import {
   sicoeFmtAbscisasRegistro,
   sicoeFmtCostadoRegistro,
 } from './sicoeLocalizacionHelpers.js'
+import { calcularCantidadRegistro, sicoeEsVarillaRegistro } from './sicoeVarilla.js'
 
 export { sicoeFmtAbscisasRegistro, sicoeFmtCostadoRegistro }
 
@@ -75,6 +78,27 @@ function _num(v) {
   return Number.isFinite(n) ? n : 0
 }
 
+/** Redondeo comercial por ítem (2 dp; HA → 3 dp; anti-cero). */
+function _roundCantItem(v, unidad = null) {
+  return redondearCantidad(v, unidad)
+}
+
+/** Totales de capítulo/tramo: comercial a 3 dp (cubre HA sin perder milésimas). */
+function _roundCantAgregada(v) {
+  return excelRound(v, 3)
+}
+
+/** Redondeo comercial de costos/totales enteros (pesos). */
+function _roundCosto(v) {
+  return excelRound(v, 0)
+}
+
+function _tieneDimsMedicion(reg) {
+  return [reg?.longitud, reg?.ancho, reg?.espesor, reg?.cantidad].some(
+    (x) => x !== '' && x != null,
+  )
+}
+
 function _cmpStr(a, b) {
   return String(a || '').localeCompare(String(b || ''), 'es', { numeric: true, sensitivity: 'base' })
 }
@@ -101,15 +125,28 @@ export function sicoeContarValidacionItem(registros, nivelesActivos = [1, 2, 3])
 }
 
 /**
- * Enriquece un registro con VU / costo efectivos (paridad CPI / informe).
+ * Enriquece un registro con VU / costo efectivos (paridad CPI / memorias).
+ * Con dimensiones: recalcula L×A×E×C con redondeo comercial (evita −3,525 → −3,52).
+ * Sin dimensiones: usa cantidad_total guardada; el CD siempre sale de cant×VU comercial.
  */
 export function sicoeRegistroCostoEfectivo(reg, payloadVu = null) {
   const vu = vuEfectivoFila(reg, payloadVu)
-  const cant = _num(reg?.cantidad_total ?? reg?.cantidad)
-  const costo =
-    reg?.costo_directo_calc != null && Number.isFinite(Number(reg.costo_directo_calc))
-      ? Math.round(Number(reg.costo_directo_calc))
-      : costoDirectoDesdeListado(cant, vu)
+  let cant
+  if (_tieneDimsMedicion(reg)) {
+    cant = calcularCantidadRegistro({
+      longitud: reg.longitud,
+      ancho: reg.ancho,
+      espesor: reg.espesor,
+      cantidad: reg.cantidad,
+      unidad: reg.unidad,
+      es_varilla: sicoeEsVarillaRegistro(reg),
+      peso_kg_m: reg.peso_kg_m,
+      diametro_varilla: reg.diametro_varilla,
+    })
+  } else {
+    cant = _num(reg?.cantidad_total ?? reg?.cantidad)
+  }
+  const costo = costoDirectoDesdeListado(cant, vu)
   return { vu, cant, costo }
 }
 
@@ -137,9 +174,9 @@ function _finalizarItem(it, key) {
     if (nreg) return nreg
     return _cmpStr(sicoeTramoLabel(a.tramo), sicoeTramoLabel(b.tramo))
   })
-  // Canónico panel /analisis: ROUND0(ROUND(Σcant,2)×VU) por ítem.
+  // Canónico panel /analisis: ROUND0(ROUND comercial(Σcant)×VU) por ítem.
   const cantSum = regs.reduce((s, r) => s + _num(r._cant_efectiva), 0)
-  const cant = Math.round(cantSum * 100) / 100
+  const cant = _roundCantItem(cantSum, it.unidad)
   const vu = it.vlr_unitario > 0 ? it.vlr_unitario : 0
   const costo = it.sin_precio_listado || !(vu > 0)
     ? 0
@@ -206,8 +243,8 @@ function _totalesYSinPrecioDesdeCaps(capitulos, registrosLen) {
     }
   }
   return {
-    totalCantidad: Math.round(totalCantidad * 1000) / 1000,
-    totalCosto: Math.round(totalCosto),
+    totalCantidad: _roundCantAgregada(totalCantidad),
+    totalCosto: _roundCosto(totalCosto),
     totalRegistros: registrosLen,
     totalItems,
     itemsSinPrecio,
@@ -247,8 +284,8 @@ function _construirTramoCapituloItem(registros, { nivelesActivos, payloadVu }) {
               }
             }),
           )
-          const cantidad = Math.round(items.reduce((s, it) => s + it.cantidad, 0) * 1000) / 1000
-          const costo = Math.round(items.reduce((s, it) => s + it.costo, 0))
+          const cantidad = _roundCantAgregada(items.reduce((s, it) => s + it.cantidad, 0))
+          const costo = _roundCosto(items.reduce((s, it) => s + it.costo, 0))
           return {
             key: `${t.tramo}\u0001${c.capitulo}`,
             capitulo: c.capitulo,
@@ -258,8 +295,8 @@ function _construirTramoCapituloItem(registros, { nivelesActivos, payloadVu }) {
           }
         })
         .sort((a, b) => _cmpStr(a.capitulo, b.capitulo))
-      const cantidad = Math.round(capitulos.reduce((s, c) => s + c.cantidad, 0) * 1000) / 1000
-      const costo = Math.round(capitulos.reduce((s, c) => s + c.costo, 0))
+      const cantidad = _roundCantAgregada(capitulos.reduce((s, c) => s + c.cantidad, 0))
+      const costo = _roundCosto(capitulos.reduce((s, c) => s + c.costo, 0))
       return {
         key: t.tramo,
         tramo: t.tramo,
@@ -297,8 +334,8 @@ function _construirTramoCapituloItem(registros, { nivelesActivos, payloadVu }) {
     modo: SICOE_EJEC_MODO_TRAMO_CAP_ITEM,
     tramos,
     capitulos: [],
-    totalCantidad: Math.round(totalCantidad * 1000) / 1000,
-    totalCosto: Math.round(totalCosto),
+    totalCantidad: _roundCantAgregada(totalCantidad),
+    totalCosto: _roundCosto(totalCosto),
     totalRegistros: (registros || []).length,
     totalItems: tramos.reduce((n, t) => n + t.capitulos.reduce((m, c) => m + c.items.length, 0), 0),
     itemsSinPrecio,
@@ -328,8 +365,8 @@ function _construirCapituloItem(registros, { nivelesActivos, payloadVu }) {
           }
         }),
       )
-      const cantidad = Math.round(items.reduce((s, it) => s + it.cantidad, 0) * 1000) / 1000
-      const costo = Math.round(items.reduce((s, it) => s + it.costo, 0))
+      const cantidad = _roundCantAgregada(items.reduce((s, it) => s + it.cantidad, 0))
+      const costo = _roundCosto(items.reduce((s, it) => s + it.costo, 0))
       return {
         key: c.capitulo,
         capitulo: c.capitulo,
