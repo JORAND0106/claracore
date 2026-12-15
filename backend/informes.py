@@ -2423,7 +2423,8 @@ def _contexto_memoria_item(
         "id, reporte_id, numero_registro, abs_inicio, abs_final, pk_id_id, pk_ids(pk_id), calzada, "
         "infraestructura, enlace_soporte, longitud, ancho, espesor, cantidad, cantidad_total, "
         "observacion, foto_url, foto_numero, grafico_url, grafico_numero, graficos_historial, "
-        "item_numero, item_descripcion, unidad, capitulo, tramo"
+        "item_numero, item_descripcion, unidad, capitulo, tramo, "
+        "es_varilla, diametro_varilla, peso_kg_m"
     )
     try:
         q = (
@@ -9473,6 +9474,7 @@ def _cc_mes_002_fingerprint_from_regs(
         "espesor",
         "cantidad",
         "cantidad_total",
+        "es_varilla",
         "peso_kg_m",
         "diametro_varilla",
         "observacion",
@@ -15744,9 +15746,12 @@ def _fill_memoria_excel_ws(
             uni_row = r.get("unidad") or unidad_item
             if es_var:
                 # Ancho = kg/m (factor visible); Espesor vacío; Ø en diametro_varilla.
-                peso_vis = r.get("ancho")
-                if peso_vis in (None, ""):
-                    peso_vis = r.get("peso_kg_m")
+                from sicoe_varilla import sicoe_peso_factor_varilla as _peso_vis
+                peso_vis = _peso_vis(
+                    ancho=r.get("ancho"),
+                    peso_kg_m=r.get("peso_kg_m"),
+                    diametro_varilla=r.get("diametro_varilla"),
+                )
                 col2_val = _r_peso(peso_vis)
                 col3_val = None
             else:
@@ -19512,9 +19517,12 @@ def _html_memoria_item_body(
             uni_pdf = (r or {}).get("unidad") or unidad_item
             if es_var_pdf:
                 from sicoe_cantidad_redondeo import format_excel_number as _fmt_er_pdf
-                pw = r.get("ancho")
-                if pw in (None, ""):
-                    pw = r.get("peso_kg_m")
+                from sicoe_varilla import sicoe_peso_factor_varilla as _peso_pdf
+                pw = _peso_pdf(
+                    ancho=r.get("ancho"),
+                    peso_kg_m=r.get("peso_kg_m"),
+                    diametro_varilla=r.get("diametro_varilla"),
+                )
                 c2 = _fmt_er_pdf(pw, 3) if pw not in (None, "") else "—"
                 c3 = "—"
             else:

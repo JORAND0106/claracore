@@ -33755,6 +33755,110 @@ def corregir_cantidad_total_fuente_unica_todos(
     )
 
 
+@app.post("/sicoe-obra/{contrato_id}/varilla-ancho-kg-m")
+def sicoe_varilla_ancho_kg_m(
+    contrato_id: int,
+    dry_run: bool = True,
+    current_user=Depends(get_current_user),
+):
+    """
+    Pone Ancho = peso kg/m (NTC) en registros es_varilla sin cambiar cantidad_total.
+    dry_run=true (default) solo lista. Solo desarrollador.
+    """
+    from sicoe_varilla_ancho_backfill import plan_backfill_ancho_varilla
+
+    if not _es_desarrollador(current_user):
+        raise HTTPException(status_code=403, detail="Solo desarrollador")
+    _require_contract_access(current_user, contrato_id)
+
+    sb = get_supabase()
+    rows: list = []
+    offset = 0
+    while True:
+        batch = (
+            sb.table("so_registros")
+            .select(
+                "id,numero_registro,contrato_id,capitulo,item_numero,unidad,"
+                "longitud,ancho,espesor,cantidad,cantidad_total,peso_kg_m,"
+                "diametro_varilla,es_varilla"
+            )
+            .eq("contrato_id", int(contrato_id))
+            .eq("es_varilla", True)
+            .order("id")
+            .range(offset, offset + 999)
+            .execute()
+            .data
+            or []
+        )
+        rows.extend(batch)
+        if len(batch) < 1000:
+            break
+        offset += 1000
+
+    plan = plan_backfill_ancho_varilla(rows)
+    out = {
+        "contrato_id": int(contrato_id),
+        "dry_run": bool(dry_run),
+        "total_varilla": plan["total_varilla"],
+        "a_aplicar": plan["a_aplicar"],
+        "bloqueados_cambian_total": plan["bloqueados_cambian_total"],
+        "ya_ok": plan["ya_ok"],
+        "filas": plan["filas"],
+        "aplicado": False,
+        "aplicados": 0,
+        "errores": [],
+    }
+    if plan["bloqueados_cambian_total"]:
+        raise HTTPException(
+            status_code=409,
+            detail="Hay registros cuyo cantidad_total cambiaría; no se aplica.",
+        )
+    if dry_run or plan["a_aplicar"] == 0:
+        return out
+
+    aplicados = 0
+    errores = []
+    for u in plan["updates"]:
+        rid = u["id"]
+        patch = {
+            "ancho": u["ancho"],
+            "peso_kg_m": u["peso_kg_m"],
+            "ancho_backup_varilla_kg": u["ancho_backup_varilla_kg"],
+        }
+        try:
+            res = sb.table("so_registros").update(patch).eq("id", rid).execute()
+            if not (res.data or []):
+                # columna backup puede faltar
+                res = (
+                    sb.table("so_registros")
+                    .update({"ancho": u["ancho"], "peso_kg_m": u["peso_kg_m"]})
+                    .eq("id", rid)
+                    .execute()
+                )
+            if res.data:
+                aplicados += 1
+            else:
+                errores.append({"id": rid, "error": "update vacío (RLS/permiso)"})
+        except Exception as e:
+            try:
+                res = (
+                    sb.table("so_registros")
+                    .update({"ancho": u["ancho"], "peso_kg_m": u["peso_kg_m"]})
+                    .eq("id", rid)
+                    .execute()
+                )
+                if res.data:
+                    aplicados += 1
+                else:
+                    errores.append({"id": rid, "error": str(e)})
+            except Exception as e2:
+                errores.append({"id": rid, "error": str(e2)})
+    out["aplicado"] = True
+    out["aplicados"] = aplicados
+    out["errores"] = errores
+    return out
+
+
 class PuntoTopo(BaseModel):
     punto: Optional[str] = None
     norte: Optional[float] = None

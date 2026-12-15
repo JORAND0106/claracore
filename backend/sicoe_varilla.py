@@ -109,7 +109,16 @@ def sicoe_diametros_validos_msg() -> str:
 def sicoe_es_varilla_registro(row: Optional[dict]) -> bool:
     if not row:
         return False
-    return row.get("es_varilla") is True
+    if row.get("es_varilla") is True:
+        return True
+    # Fallback: memorias antiguas sin columna es_varilla en el SELECT.
+    if row.get("es_varilla") is False:
+        return False
+    if not sicoe_unidad_es_kg(row.get("unidad")):
+        return False
+    if row.get("diametro_varilla") not in (None, "") or row.get("peso_kg_m") not in (None, ""):
+        return True
+    return False
 
 
 def sicoe_kg_pendiente_recaptura(row: Optional[dict]) -> bool:
