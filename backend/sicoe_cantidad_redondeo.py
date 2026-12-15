@@ -170,16 +170,20 @@ def cantidad_fila_para_total(registro: dict, *, es_varilla: Optional[bool] = Non
 
 
 def cantidad_para_informe_memoria(registro: dict, *, es_varilla: Optional[bool] = None) -> float:
+    """CANT TOT de memoria/PDF: siempre la cantidad_total guardada (regla Excel al persistir).
+
+    No se vuelve a calcular ni redondear desde dimensiones en la salida.
+    Si falta el guardado, se cae al producto Excel solo como contingencia.
+    Descuento tubería: fuerza signo negativo (idempotente si ya viene negativo).
+    """
     r = registro or {}
-    if registro_tiene_dims_producto(r, es_varilla=es_varilla):
-        cant = float(cantidad_total_como_excel(r, es_varilla=es_varilla))
-        if r.get("descuento_tuberia_catalogo_id"):
-            try:
-                cant = -abs(cant)
-            except (TypeError, ValueError):
-                pass
-        return cant
-    return float(cantidad_fila_para_total(r, es_varilla=es_varilla))
+    cant = float(cantidad_fila_para_total(r, es_varilla=es_varilla))
+    if r.get("descuento_tuberia_catalogo_id"):
+        try:
+            cant = -abs(cant)
+        except (TypeError, ValueError):
+            pass
+    return cant
 
 
 def totalizar_cantidad_informe_memoria(registros: Any) -> float:

@@ -164,6 +164,10 @@ def plan_correccion_registros(
             "id": row.get("id"),
             "contrato_id": row.get("contrato_id"),
             "numero_registro": row.get("numero_registro"),
+            "acta_rpo_id": row.get("acta_rpo_id"),
+            "capitulo": row.get("capitulo"),
+            "item_numero": row.get("item_numero"),
+            "item_descripcion": row.get("item_descripcion"),
             "sellado": sellado,
             "unidad": row.get("unidad"),
             "longitud": row.get("longitud"),
@@ -178,6 +182,7 @@ def plan_correccion_registros(
             "costo_directo_despues": costo_new,
             "delta_cantidad": delta_c,
             "delta_costo": delta_cd,
+            "diferencia_valor": delta_cd,
             "revisable": abs(delta_c) > UMBRAL_REVISABLE_CANTIDAD,
             # Snapshot mínimo para respaldo / restauración
             "backup": {
@@ -196,6 +201,9 @@ def plan_correccion_registros(
                 "vlr_unitario": vu,
                 "es_varilla": row.get("es_varilla"),
                 "descuento_tuberia_catalogo_id": row.get("descuento_tuberia_catalogo_id"),
+                "capitulo": row.get("capitulo"),
+                "item_numero": row.get("item_numero"),
+                "acta_rpo_id": row.get("acta_rpo_id"),
             },
         }
         delta_cant += delta_c
@@ -228,7 +236,7 @@ def plan_correccion_registros(
             }
         )
 
-    return {
+    plan_out = {
         "corregidos": len(corregidos),
         "sellados_corregidos": sum(1 for p in corregidos if p["sellado"]),
         "omitidos_sellados": omitidos_sellados,
@@ -242,16 +250,20 @@ def plan_correccion_registros(
                 "id": p["id"],
                 "contrato_id": p["contrato_id"],
                 "numero_registro": p["numero_registro"],
+                "capitulo": p.get("capitulo"),
+                "item_numero": p.get("item_numero"),
                 "sellado": p["sellado"],
                 "cantidad_total_antes": p["cantidad_total_antes"],
                 "cantidad_total_despues": p["cantidad_total_despues"],
                 "delta_cantidad": p["delta_cantidad"],
                 "delta_costo": p["delta_costo"],
+                "diferencia_valor": p.get("diferencia_valor"),
             }
             for p in revisables
         ],
         "detalle": corregidos,
     }
+    return agregar_resumen_por_item(plan_out)
 
 
 def escribir_respaldo_correccion(
@@ -282,9 +294,64 @@ def escribir_respaldo_correccion(
     return path
 
 
-def payload_update_derivados(patch: dict) -> dict:
-    """Solo los dos campos derivados — sin tocar dims ni auditoría de edición."""
+def payload_update_derivados(patch: dict, *, con_columna_respaldo: bool = True) -> dict:
+    """Campos derivados + respaldo del valor anterior (si la columna existe en BD)."""
     upd: Dict[str, Any] = {"cantidad_total": patch["cantidad_total_despues"]}
     if patch.get("costo_directo_despues") is not None:
         upd["costo_directo"] = patch["costo_directo_despues"]
+    if con_columna_respaldo:
+        # Columnas de respaldo (migración): no pisan un respaldo ya escrito.
+        if patch.get("cantidad_total_antes") is not None:
+            upd["cantidad_total_backup_regla_excel"] = patch["cantidad_total_antes"]
+        if patch.get("costo_directo_antes") is not None:
+            upd["costo_directo_backup_regla_excel"] = patch["costo_directo_antes"]
     return upd
+
+
+def agregar_resumen_por_item(plan: dict) -> dict:
+    """Agrega ``por_item``: delta cantidad/valor agrupado por capítulo+ítem."""
+    por: Dict[Tuple[str, str], dict] = {}
+    for p in plan.get("detalle") or []:
+        cap = str(p.get("capitulo") or "").strip() or "—"
+        num = str(p.get("item_numero") or "").strip() or "—"
+        key = (cap, num)
+        slot = por.get(key)
+        if slot is None:
+            slot = {
+                "capitulo": cap,
+                "item_numero": num,
+                "item_descripcion": p.get("item_descripcion"),
+                "registros": 0,
+                "cantidad_antes": 0.0,
+                "cantidad_despues": 0.0,
+                "delta_cantidad": 0.0,
+                "valor_antes": 0.0,
+                "valor_despues": 0.0,
+                "diferencia_valor": 0.0,
+            }
+            por[key] = slot
+        slot["registros"] += 1
+        slot["cantidad_antes"] += float(p.get("cantidad_total_antes") or 0)
+        slot["cantidad_despues"] += float(p.get("cantidad_total_despues") or 0)
+        slot["delta_cantidad"] += float(p.get("delta_cantidad") or 0)
+        va = p.get("costo_directo_antes")
+        vd = p.get("costo_directo_despues")
+        if va is not None:
+            slot["valor_antes"] += float(va)
+        if vd is not None:
+            slot["valor_despues"] += float(vd)
+        if p.get("delta_costo") is not None:
+            slot["diferencia_valor"] += float(p["delta_costo"])
+    items = sorted(por.values(), key=lambda x: (x["capitulo"], x["item_numero"]))
+    for it in items:
+        for k in (
+            "cantidad_antes",
+            "cantidad_despues",
+            "delta_cantidad",
+            "valor_antes",
+            "valor_despues",
+            "diferencia_valor",
+        ):
+            it[k] = round(float(it[k]), 6 if "cantidad" in k else 2)
+    plan["por_item"] = items
+    return plan
