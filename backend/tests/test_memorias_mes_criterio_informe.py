@@ -339,13 +339,32 @@ def test_libro_integral_pestañas_y_formulas_siguen_al_informe():
     assert "2.7" not in texto_hojas
     assert "9.9" not in texto_hojas
     ws = wb["CC-MES-001"]
-    formulas = []
+    # Presente acta ya no se pisa con H de memoria; las pestañas de memoria
+    # siguen existiendo y el Presente conserva cant_presente del Acta RPO.
+    formulas_h = []
     for row in ws.iter_rows():
         for cell in row:
             if isinstance(cell.value, str) and cell.value.startswith("=ROUND(") and "!H" in cell.value:
-                formulas.append(cell.value)
-    assert len(formulas) == 3
-    for formula in formulas:
-        nombre = formula.split("'", 2)[1]
-        assert nombre in memorias
-    assert all("2.7" not in f and CAP_SENAL not in f for f in formulas)
+                formulas_h.append(cell.value)
+    assert formulas_h == []
+    from excel_formula_eval import FormulaBook
+
+    book = FormulaBook(wb)
+    por_clave = {}
+    for r in range(9, ws.max_row + 1):
+        num = ws.cell(r, 1).value
+        if num in (None, "") or (
+            isinstance(num, str)
+            and (num.startswith("Subtotal") or num == "RESUMEN DE CONCILIACIÓN")
+        ):
+            if num == "RESUMEN DE CONCILIACIÓN":
+                break
+            continue
+        desc = str(ws.cell(r, 2).value or "")
+        por_clave[(str(num), desc)] = book.eval_cell("CC-MES-001", r, 8)
+    for it in cuadro["items"]:
+        if float(it.get("cant_presente") or 0) <= 0:
+            continue
+        key = (str(it["item_numero"]), str(it.get("item_descripcion") or ""))
+        assert key in por_clave, f"falta fila Presente para {key}"
+        assert por_clave[key] == it["cant_presente"]

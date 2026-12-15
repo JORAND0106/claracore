@@ -395,11 +395,16 @@ def test_excel_integral_conserva_memoria_del_capitulo_origen():
     assert any("NP-05" in nombre and CAP1.split(".")[0] in nombre for nombre in wb_si.sheetnames)
     ws = wb_si["CC-MES-001"]
     fila_np = next(r for r in _filas_item(ws) if ws.cell(r, 1).value == "NP-05")
-    # Con norma técnica, la cantidad de Presente acta es la columna 8.
-    formula = str(ws.cell(fila_np, 8).value)
-    assert "NP-05" in formula
-    assert CAPITULO_NO_PREVISTOS not in formula
-    assert "ROUND" in formula.upper()
+    # Presente = cant_presente del Acta RPO; el vínculo a memoria apunta al
+    # capítulo de origen (no a NO PREVISTOS).
+    it_np = next(it for it in items if it["item_numero"] == "NP-05")
+    assert ws.cell(fila_np, 8).value == it_np["cant_presente"]
+    assert not (isinstance(ws.cell(fila_np, 8).value, str) and "!H" in str(ws.cell(fila_np, 8).value))
+    href = ws.cell(fila_np, 8).hyperlink
+    assert href is not None
+    destino = str(getattr(href, "target", None) or getattr(href, "location", None) or href or "")
+    assert "NP-05" in destino
+    assert CAPITULO_NO_PREVISTOS not in destino
 
 
 def test_mismo_np_en_dos_capitulos_conserva_cada_memoria():

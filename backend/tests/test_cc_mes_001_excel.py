@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from openpyxl import load_workbook
 
+from corte_sub_conciliacion import build_resumen_conciliacion_4cols
+
 
 def _import_informes_with_stubs():
     if "informes" in sys.modules:
@@ -45,7 +47,7 @@ def _import_informes_with_stubs():
 
 
 def test_cc_mes_001_excel_bytes_builds_workbook_with_items():
-    """El Excel mensual reutiliza _fill_cc_conc_001_excel_ws con datos del acta."""
+    """El Excel mensual usa layout 4 bloques con encabezado de Acta RPO."""
     inf = _import_informes_with_stubs()
 
     contrato = {
@@ -56,35 +58,45 @@ def test_cc_mes_001_excel_bytes_builds_workbook_with_items():
     }
     items = [
         {
-            "capitulo": "1",
+            "capitulo": "1. PRELIMINARES",
             "item_numero": "1.01",
             "item_descripcion": "Excavación",
             "unidad": "m3",
             "vlr_unitario": 1000.0,
+            "vlr_unitario_sub": 1000.0,
             "cantidad": 2.0,
+            "cant_presente": 2.0,
+            "cant_actualizadas": 2.0,
+            "cant_acum_anterior": 0.0,
+            "cant_acumulado": 2.0,
+            "cant_saldo": 0.0,
+            "valor_presente": 2000.0,
+            "valor_actualizadas": 2000.0,
+            "valor_acumulado": 2000.0,
+            "valor_saldo": 0.0,
             "costo_directo": 2000.0,
         }
     ]
     user = {"nombre": "Ana", "apellidos": "Pérez", "cargo_nombre": "Residente"}
+    ctx = {
+        "contrato": contrato,
+        "acta": {
+            "numero_rpo": "7",
+            "consecutivo": 3,
+            "fecha_inicio": "2026-01-01",
+            "fecha_fin": "2026-01-31",
+        },
+        "items": items,
+        "total_costo": 2000.0,
+        "resumen_4cols": build_resumen_conciliacion_4cols(items=items),
+        "otros_conceptos": [],
+        "usuario_nombre": "Ana Pérez",
+        "usuario_cargo": "Residente",
+    }
 
     with (
         patch.object(inf, "_acta_pertenece_contrato", return_value=True),
-        patch.object(
-            inf,
-            "fetch_registros_informe_cc_mes_por_acta",
-            return_value=[{"item_numero": "1.01"}],
-        ),
-        patch.object(inf, "aggregate_items_conciliacion", return_value=(items, 2000.0)),
-        patch.object(inf, "_sort_items_corte_por_item_numero_asc"),
-        patch.object(
-            inf,
-            "_row",
-            side_effect=lambda table, *_a, **_k: (
-                {"id": 10, "numero_rpo": "RPO-7", "consecutivo": "3"}
-                if table == "actas"
-                else contrato
-            ),
-        ),
+        patch.object(inf, "_contexto_acta_mes_conciliacion", return_value=ctx),
         patch.object(inf, "_get_firma_cfg_para_documento", return_value={}),
     ):
         raw = inf._cc_mes_001_excel_bytes(1, 10, user, nivel_aprobacion=3)
@@ -94,8 +106,18 @@ def test_cc_mes_001_excel_bytes_builds_workbook_with_items():
     wb = load_workbook(BytesIO(raw))
     ws = wb.active
     assert ws.title == "CC-MES-001"
-    assert "MENSUAL" in str(ws.cell(1, 1).value or "").upper()
-    assert "CC-MES-001" in str(ws.cell(2, 1).value or "")
+    # Título en fila 1 col 4; código CCD en fila 1 col 9 (layout SUB reutilizado).
+    assert "MENSUAL" in str(ws.cell(1, 4).value or "").upper()
+    assert "CC-MES-001" in str(ws.cell(1, 9).value or "")
+    texto = " | ".join(
+        str(c.value)
+        for row in ws.iter_rows(min_row=1, max_row=5, max_col=12)
+        for c in row
+        if c.value is not None
+    )
+    assert "ACTA RPO" in texto
+    assert "SUBCONTRATISTA" not in texto
+    assert "PERÍODO DEL ACTA" in texto
 
 
 def test_excel_cc_mes_001_route_registered():
