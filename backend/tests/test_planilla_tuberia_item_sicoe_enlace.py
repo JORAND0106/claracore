@@ -70,6 +70,7 @@ def _items():
             "descripcion": "Excavación",
             "precio_unitario": 1000,
             "capitulo": "Alcantarillado",
+            "competencia": "IDU",
         },
         "cantidades:TRI": {
             "item_listado_id": 11,
@@ -77,6 +78,7 @@ def _items():
             "descripcion": "Triturado",
             "precio_unitario": 2000,
             "capitulo": "Alcantarillado",
+            "competencia": "IDU",
         },
         "cantidades:REL": {
             "item_listado_id": 12,
@@ -84,6 +86,7 @@ def _items():
             "descripcion": "Relleno",
             "precio_unitario": 800,
             "capitulo": "Alcantarillado",
+            "competencia": "IDU",
         },
         "cantidades:TUB": {
             "item_listado_id": 13,
@@ -91,6 +94,7 @@ def _items():
             "descripcion": "Tubería",
             "precio_unitario": 500,
             "capitulo": "Alcantarillado",
+            "competencia": "IDU",
         },
         "cantidades:EXC_ROC": {
             "item_listado_id": 14,
@@ -98,6 +102,7 @@ def _items():
             "descripcion": "Roca",
             "precio_unitario": 1500,
             "capitulo": "Alcantarillado",
+            "competencia": "IDU",
         },
         "cantidades:GEO": {
             "item_listado_id": 15,
@@ -105,6 +110,7 @@ def _items():
             "descripcion": "Geotextil",
             "precio_unitario": 100,
             "capitulo": "Alcantarillado",
+            "competencia": "IDU",
         },
     }
 
@@ -145,12 +151,21 @@ class TestAsignacionYHerencia(unittest.TestCase):
         campos = campos_item_en_registro(exc, _items()["cantidades:EXC"])
         self.assertEqual(campos["item_numero"], "1.01")
         self.assertEqual(campos["item_descripcion"], "Excavación")
+        self.assertEqual(campos["competencia"], "IDU")
         self.assertEqual(campos["vlr_unitario"], 1000)
         self.assertEqual(
             campos["costo_directo"],
             round(float(exc["cantidad_total"]) * 1000, 0),
         )
         self.assertEqual(ESTADO_REPORTE_CON_ITEM, "No Revisados")
+        with self.assertRaises(ValueError):
+            campos_item_en_registro(exc, {
+                "item_listado_id": 10,
+                "item_numero": "1.01",
+                "descripcion": "Excavación",
+                "precio_unitario": 1000,
+                "capitulo": "Alcantarillado",
+            })
 
     def test_solo_crea_o_edita_el_reporte_de_cantidades(self):
         self.assertFalse(puede_asignar_item_cobro())
