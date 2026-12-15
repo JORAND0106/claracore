@@ -76,15 +76,28 @@ def _doc_footer_institucional_html(*, generado_display: Optional[str] = None) ->
 
 
 def _stamp_html_informe_generado(html: str, *, generado_display: Optional[str] = None) -> str:
-    """Inserta/actualiza la marca de generación en HTML de memorias ya armado."""
+    """Inserta/actualiza la marca de generación en HTML de memorias ya armado.
+
+    Si el pie ya trae ``Generado: …``, lo reemplaza (no concatena otra marca).
+    Así todas las partes del PDF quedan con una sola hora de generación.
+    """
     gen = generado_display or _informe_generado_display()
     marker = "Documento institucional de control interno."
     stamped = f"Generado: {gen}. {marker}"
-    if stamped in (html or ""):
-        return html
-    if marker in (html or ""):
-        return (html or "").replace(marker, stamped, 1)
-    return html or ""
+    src = html or ""
+    if stamped in src:
+        return src
+    # Pie ya sellado con otra hora → sustituir todas las ocurrencias (detalle + fotos).
+    if "Generado:" in src and marker in src:
+        src = re.sub(
+            r"Generado:\s*[^.<]*\.?\s*" + re.escape(marker),
+            stamped,
+            src,
+        )
+        return src
+    if marker in src:
+        return src.replace(marker, stamped, 1)
+    return src
 
 
 def _indice_ficha_listado(contrato_id: int) -> dict:
@@ -3907,6 +3920,13 @@ def ccd_registrar_firma_contexto(
     _ccd_enviar_correo_confirmacion_firma(
         current_user, contrato_id, formato_codigo, slot_principal, contexto_ref=ref
     )
+    # Tras re-firmar, invalidar caché PDF CC-MES-002 para no servir HTML con
+    # «Firma invalidada…» ya renderizado (fingerprint anterior no incluía el hash).
+    if formato_codigo == CODIGO_FORMATO_CCD_CC_MES_002 and contexto_tipo == "acta_rpo":
+        try:
+            _cc_mes_002_cache_invalidate_contrato(int(contrato_id))
+        except Exception:
+            _log.debug("cc-mes-002 cache invalidate tras firma: omitido", exc_info=True)
     return {
         "ok": True,
         "slot": slot_principal,
@@ -9234,8 +9254,10 @@ def _cc_mes_002_acta_completo_ctx(
     current_user,
     *,
     nivel_aprobacion: Optional[int] = None,
+    generado_display: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Contexto «todos los ítems» CC-MES-002: datos compartidos + HTML/firmas PDF."""
+    gen_disp = (generado_display or "").strip() or None
     datos = _datos_cc_mes_002_acta_completo(
         contrato_id, acta_id, current_user, nivel_aprobacion=nivel_aprobacion
     )
@@ -9319,6 +9341,7 @@ def _cc_mes_002_acta_completo_ctx(
             pie_fotos_contexto=pie,
             firmas_pie=True,
             emitir_firmas=False,
+            generado_display=gen_disp,
         )
         item_bodies.append(inner)
         item_htmls.append(
@@ -9435,8 +9458,15 @@ def _cc_mes_002_fingerprint_from_regs(
     *,
     firma_cfg: Optional[Dict[str, Any]] = None,
     acta: Optional[Dict[str, Any]] = None,
+    contenido_hash: Optional[str] = None,
+    firmas_registros: Optional[List[Dict[str, Any]]] = None,
+    contenido_modificado: Optional[bool] = None,
 ) -> str:
-    """Huella de contenido que afecta el PDF consolidado CC-MES-002."""
+    """Huella de contenido que afecta el PDF consolidado CC-MES-002.
+
+    Incluye hash de integridad y registros de firma: tras re-firmar o invalidar,
+    la clave de caché cambia y no se sirve un PDF con «Firma invalidada…» viejo.
+    """
     h = hashlib.sha256()
     ac = acta or {}
     for k in ("id", "numero_rpo", "consecutivo", "fecha_inicio", "fecha_fin", "updated_at"):
@@ -9456,12 +9486,27 @@ def _cc_mes_002_fingerprint_from_regs(
             "estilo_pdf",
             "updated_at",
             "id",
+            "contenido_hash",
         }
     ):
-        v = fc.get(k)
+        v = fc.get(k) if k != "contenido_hash" else (contenido_hash or fc.get("contenido_hash"))
         if isinstance(v, (dict, list)):
             v = json.dumps(v, sort_keys=True, default=str)
         h.update(f"f:{k}={v!s}|".encode("utf-8", errors="replace"))
+    h.update(f"chash={str(contenido_hash or '').strip()}|".encode("utf-8", errors="replace"))
+    h.update(
+        f"cmod={1 if contenido_modificado else 0}|".encode("utf-8", errors="replace")
+    )
+    for fr in sorted(
+        firmas_registros or [],
+        key=lambda x: str((x or {}).get("slot") or ""),
+    ):
+        h.update(
+            (
+                f"fr:{fr.get('slot')}={fr.get('usuario_id')}|{fr.get('firma_imagen_url')}|"
+                f"{fr.get('created_at')}\n"
+            ).encode("utf-8", errors="replace")
+        )
     campos = (
         "id",
         "numero_registro",
@@ -9537,7 +9582,41 @@ def _cc_mes_002_live_content_fingerprint(
         )
         or {}
     )
-    return _cc_mes_002_fingerprint_from_regs(regs, firma_cfg=firma_cfg, acta=ac)
+    chash = _contenido_hash_guardado(
+        contrato_id,
+        CODIGO_FORMATO_CCD_CC_MES_002,
+        contexto_tipo="acta_rpo",
+        contexto_id=acta_id,
+    )
+    cmod = _firma_contenido_modificado(
+        contrato_id,
+        CODIGO_FORMATO_CCD_CC_MES_002,
+        contexto_tipo="acta_rpo",
+        contexto_id=acta_id,
+    )
+    firmas_regs: List[Dict[str, Any]] = []
+    try:
+        firmas_regs = (
+            _sb.table("ccd_firma_registro")
+            .select("slot, usuario_id, firma_imagen_url, created_at")
+            .eq("contrato_id", int(contrato_id))
+            .eq("formato_codigo", CODIGO_FORMATO_CCD_CC_MES_002)
+            .eq("contexto_tipo", "acta_rpo")
+            .eq("contexto_id", int(acta_id))
+            .execute()
+            .data
+            or []
+        )
+    except Exception:
+        firmas_regs = []
+    return _cc_mes_002_fingerprint_from_regs(
+        regs,
+        firma_cfg=firma_cfg,
+        acta=ac,
+        contenido_hash=chash,
+        firmas_registros=firmas_regs,
+        contenido_modificado=cmod,
+    )
 
 
 def _cc_mes_002_cache_key(
@@ -9550,7 +9629,8 @@ def _cc_mes_002_cache_key(
     # nivel 0 = último nivel activo (default); distinto nivel/fingerprint → distinta clave.
     nkey = int(nivel_aprobacion) if nivel_aprobacion is not None else 0
     fp = (content_fp or "").strip() or "nofp"
-    raw = f"CC-MES-002|completo|v2|{int(contrato_id)}|{int(acta_id)}|n{nkey}|{fp}"
+    # v3: fingerprint incluye hash de firma / registros (evita hit con PDF invalidado).
+    raw = f"CC-MES-002|completo|v3|{int(contrato_id)}|{int(acta_id)}|n{nkey}|{fp}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:40]
 
 
@@ -9782,12 +9862,17 @@ def _cc_mes_002_pdf_completo_bytes_cached(
     gen_dt = _informe_generado_now()
     gen_iso = _informe_generado_iso(gen_dt)
     gen_disp = _informe_generado_display(gen_dt)
+    # Una sola marca de generación desde el armado del HTML (no reloj distinto al stamp).
     ctx = _cc_mes_002_acta_completo_ctx(
-        contrato_id, acta_id, current_user, nivel_aprobacion=nivel_aprobacion
+        contrato_id,
+        acta_id,
+        current_user,
+        nivel_aprobacion=nivel_aprobacion,
+        generado_display=gen_disp,
     )
     ctx["generado_display"] = gen_disp
     ctx["generado_iso"] = gen_iso
-    # Sella pie con fecha/hora de esta generación (también en lotes por ítem).
+    # Unifica pies por si alguna página quedó sin gen_disp (idempotente, sin duplicar).
     if ctx.get("html_joined"):
         ctx["html_joined"] = _stamp_html_informe_generado(
             str(ctx["html_joined"]), generado_display=gen_disp
@@ -19229,6 +19314,7 @@ def _html_memoria_item_body(
     reviso_marca: Optional[Tuple[str, str, str, str]] = None,
     aprobo_marca: Optional[Tuple[str, str, str, str]] = None,
     sin_validacion_sub: bool = False,
+    generado_display: Optional[str] = None,
 ):
     # Filas: CANT TOT = valor guardado. Total ítem = suma directa (sin redondeo intermedio).
     total_cant = _memoria_total_cantidad_registros(registros)
@@ -19556,7 +19642,7 @@ def _html_memoria_item_body(
             <td class="total-td" style="width:24%">&nbsp;</td>
         </tr>
     </table>
-{_doc_footer_institucional_html()}
+{_doc_footer_institucional_html(generado_display=generado_display)}
 </div>"""
 
     # SUB/SEM: firmas en flujo tras el detalle (antes de fotos).
@@ -19649,7 +19735,7 @@ def _html_memoria_item_body(
                         )
                 parts += "</tr>"
             parts += "</table>"
-            parts += _doc_footer_institucional_html()
+            parts += _doc_footer_institucional_html(generado_display=generado_display)
             parts += "</div>"
         return parts
 

@@ -367,6 +367,21 @@ def test_stamp_html_informe_generado_inserts_datetime():
     assert "Documento institucional de control interno." in out
 
 
+def test_stamp_html_informe_generado_no_duplica_marca():
+    """Pie que ya trae Generado: no debe concatenar otra marca con otra hora."""
+    inf = _import_informes_with_stubs()
+    html = (
+        '<div class="doc-footer">Generado: 15/12/2026 11:49:12 -05. '
+        "Documento institucional de control interno. "
+        "Prohibida su reproduccion parcial o total sin autorizacion escrita.</div>"
+    )
+    out = inf._stamp_html_informe_generado(html, generado_display="15/12/2026 11:49:42 -05")
+    assert out.count("Generado:") == 1
+    assert "Generado: 15/12/2026 11:49:42 -05." in out
+    assert "11:49:12" not in out
+    assert "Documento institucional de control interno." in out
+
+
 def test_safe_filename_pdf_preserves_extension_when_truncated():
     """Nombres largos no deben perder .pdf (causa típica de «archivo no se puede abrir»)."""
     inf = _import_informes_with_stubs()

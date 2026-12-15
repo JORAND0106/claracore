@@ -187,3 +187,33 @@ def test_ciclo_invalidacion_y_revalidacion_por_hash():
     )
     assert uri2 == "data:image/png;base64,XX"
     assert uri2 != FIRMA_INVALIDADA_MARKER
+
+
+def test_fingerprint_mes002_cambia_con_hash_y_firmas():
+    """La caché PDF debe invalidarse al re-firmar (hash / registros de firma)."""
+    inf = _import_informes_with_stubs()
+    regs = [{"id": 1, "item_numero": "1.01", "cantidad_total": 10}]
+    acta = {"id": 2, "numero_rpo": 2}
+    cfg = {"elaboro_usuario_id": 11, "elaboro_nombre": "Valeria"}
+    fp1 = inf._cc_mes_002_fingerprint_from_regs(
+        regs,
+        firma_cfg=cfg,
+        acta=acta,
+        contenido_hash="HASH_V1",
+        firmas_registros=[
+            {"slot": "elaboro", "usuario_id": 11, "firma_imagen_url": "u1", "created_at": "t1"}
+        ],
+        contenido_modificado=True,
+    )
+    fp2 = inf._cc_mes_002_fingerprint_from_regs(
+        regs,
+        firma_cfg=cfg,
+        acta=acta,
+        contenido_hash="HASH_V2",
+        firmas_registros=[
+            {"slot": "elaboro", "usuario_id": 11, "firma_imagen_url": "u1", "created_at": "t2"},
+            {"slot": "reviso", "usuario_id": 11, "firma_imagen_url": "u1", "created_at": "t2"},
+        ],
+        contenido_modificado=False,
+    )
+    assert fp1 != fp2
