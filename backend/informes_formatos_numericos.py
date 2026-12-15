@@ -36,38 +36,45 @@ def _to_float(n: Any) -> Optional[float]:
 
 
 def fmt_dim_informe(n: Any, *, empty: str = "—", unidad: Any = None) -> str:
-    """Dimensión PDF: 2 dp (HA → 3) con ROUND Excel."""
-    from sicoe_cantidad_redondeo import (
-        decimales_dimension,
-        excel_round,
-        unidad_es_ha,
-    )
+    """Dimensión PDF: 2 dp (HA → 3) con ROUND Excel (sin format float)."""
+    from sicoe_cantidad_redondeo import decimales_dimension, format_excel_number
 
-    x = _to_float(n)
-    if x is None:
+    if n is None or n == "":
+        return empty
+    # Validación numérica (incluye strings con coma).
+    if _to_float(n) is None:
         return empty
     dp = decimales_dimension(unidad)
-    return f"{excel_round(x, dp):,.{dp}f}"
+    return format_excel_number(n, dp, thousands=True, empty=empty)
 
 
 def fmt_cant_informe(n: Any, *, empty: str = "—", unidad: Any = None) -> str:
-    """Cantidad PDF memorias: 2 dp (HA → 3)."""
+    """Cantidad PDF memorias: 2 dp (HA → 3) — ROUND Excel, nunca float :,.Nf."""
     from sicoe_cantidad_redondeo import formatear_cantidad_total, unidad_es_ha
 
-    x = _to_float(n)
-    if x is None:
+    if n is None or n == "":
+        return empty
+    if _to_float(n) is None:
         return empty
     if unidad_es_ha(unidad):
-        return formatear_cantidad_total(x, empty=empty, unidad=unidad)
-    return formatear_cantidad_total(x, empty=empty, siempre_2_decimales=True, unidad=unidad)
+        return formatear_cantidad_total(n, empty=empty, unidad=unidad)
+    return formatear_cantidad_total(
+        n, empty=empty, siempre_2_decimales=True, unidad=unidad
+    )
 
 
 def fmt_money_informe(n: Any, *, empty: str = "—") -> str:
     """
-    Valor PDF: Round0 del importe, mostrado siempre con 2 decimales
+    Valor PDF: Round0 Excel del importe, mostrado siempre con 2 decimales
     ($ 13,239,136.00) — idéntico al formato Excel ``$"#,##0.00``.
     """
-    x = _to_float(n)
-    if x is None:
+    from sicoe_cantidad_redondeo import format_excel_number
+
+    if n is None or n == "":
         return empty
-    return f"$ {round(x, 0):,.2f}"
+    if _to_float(n) is None:
+        return empty
+    entero = format_excel_number(n, 0, thousands=True, empty=empty)
+    if entero == empty:
+        return empty
+    return f"$ {entero}.00"

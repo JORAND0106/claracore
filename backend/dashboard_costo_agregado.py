@@ -180,7 +180,9 @@ def drill_item_costo_total(
     if vu > 0 and cant:
         return costo_agregado_cant_vu(cant, vu)
     if allow_stored_fallback:
-        return float(round(float(stored or 0), 0))
+        from plataforma_redondeo import excel_round
+
+        return float(excel_round(stored or 0, 0))
     return 0.0
 
 

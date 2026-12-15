@@ -270,21 +270,47 @@ export function decimalesCantidadTotal(valor, unidad) {
   return 2
 }
 
+/**
+ * Formatea cantidad con ROUND Excel previo (nunca Number#toFixed sobre el crudo:
+ * toFixed / toLocaleString usan redondeo binario HALF_EVEN).
+ */
 export function formatearCantidadTotal(valor, opts = {}) {
   const empty = opts.empty !== undefined ? opts.empty : '—'
   if (valor == null || valor === '') return empty
   const s = toDecimalString(valor)
   if (s == null) return String(valor)
-  const n = Number(s)
-  const dec = decimalesCantidadTotal(n, opts.unidad)
-  if (opts.locale === false) return n.toFixed(dec)
+  let dec = decimalesCantidadTotal(s, opts.unidad)
+  if (opts.siempre2Decimales) dec = 2
+  if (unidadEsHa(opts.unidad)) dec = 3
+  const rounded = excelRound(s, dec)
+  // Reconstruir string decimal desde el número redondeado vía toDecimalString
+  // del resultado de excelRound (ya HALF_UP).
+  const rs = toDecimalString(rounded)
+  if (rs == null) return empty
+  if (dec <= 0) {
+    const entero = String(Math.trunc(rounded))
+    if (opts.locale === false) return entero
+    try {
+      return Number(entero).toLocaleString('es-CO', { maximumFractionDigits: 0 })
+    } catch {
+      return entero
+    }
+  }
+  // Asegurar exactamente `dec` decimales sin re-redondear: pad/truncate del string.
+  let neg = rs[0] === '-'
+  let abs = neg ? rs.slice(1) : rs
+  const parts = abs.split('.')
+  let intp = parts[0] || '0'
+  let frac = (parts[1] || '').slice(0, dec).padEnd(dec, '0')
+  const fixed = `${intp}.${frac}`
+  if (opts.locale === false) return (neg ? '-' : '') + fixed
   try {
-    return n.toLocaleString('es-CO', {
+    return Number((neg ? '-' : '') + fixed).toLocaleString('es-CO', {
       minimumFractionDigits: dec,
       maximumFractionDigits: dec,
     })
   } catch {
-    return n.toFixed(dec)
+    return (neg ? '-' : '') + fixed
   }
 }
 

@@ -261,6 +261,42 @@ def decimales_cantidad_total(valor: Any, unidad: Any = None) -> int:
     return 2
 
 
+def format_excel_number(
+    valor: Any,
+    ndigits: int,
+    *,
+    thousands: bool = True,
+    empty: str = "—",
+) -> str:
+    """Formatea tras ROUND Excel; nunca usa ``float``/``format`` binario (HALF_EVEN)."""
+    d = to_decimal(valor, default=None)
+    if d is None:
+        return empty
+    n = int(ndigits)
+    q = excel_round_decimal(d, n)
+    # Cadena desde Decimal ya cuantizado (sin pasar por float).
+    if n <= 0:
+        plain = format(q.to_integral_value(rounding=ROUND_HALF_UP), "f")
+        if plain.endswith(".0"):
+            plain = plain[:-2]
+    else:
+        plain = format(q, f".{n}f")
+    if not thousands:
+        return plain
+    neg = plain.startswith("-")
+    body = plain[1:] if neg else plain
+    if "." in body:
+        intp, frac = body.split(".", 1)
+    else:
+        intp, frac = body, None
+    try:
+        intp_fmt = f"{int(intp):,}"
+    except ValueError:
+        intp_fmt = intp
+    out = intp_fmt if frac is None else f"{intp_fmt}.{frac}"
+    return f"-{out}" if neg else out
+
+
 def formatear_cantidad_total(
     valor: Any,
     *,
@@ -268,14 +304,18 @@ def formatear_cantidad_total(
     siempre_2_decimales: bool = False,
     unidad: Any = None,
 ) -> str:
+    """Presentación de cantidad: ROUND Excel + formato Decimal (nunca float :,.Nf)."""
     if valor is None or valor == "":
         return empty
     d = to_decimal(valor, default=None)
     if d is None:
         return str(valor)
     if unidad_es_ha(unidad):
-        return f"{float(d):,.3f}"
+        return format_excel_number(d, 3, thousands=True, empty=empty)
     if siempre_2_decimales:
-        return f"{float(d):,.2f}"
+        return format_excel_number(d, 2, thousands=True, empty=empty)
     dec = decimales_cantidad_total(d, unidad)
-    return f"{float(d):,.{dec}f}"
+    if dec <= 0:
+        # Entero sin decimales (p. ej. 84 → "84").
+        return format_excel_number(d, 0, thousands=True, empty=empty)
+    return format_excel_number(d, dec, thousands=True, empty=empty)

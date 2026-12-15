@@ -14079,15 +14079,21 @@ def _excel_try_add_logo_contratista(
         _log.warning("excel logo contratista: %s", exc)
 
 def _fn(n, dec=2):
-    """Formatea número con decimales (inf/nan no rompen el PDF: format ',.' falla con inf)."""
-    if n is None: return "—"
+    """Formatea número con ROUND Excel (nunca float :,.Nf / HALF_EVEN)."""
+    if n is None:
+        return "—"
     try:
         x = float(n)
         if math.isnan(x):
             return "—"
         if math.isinf(x):
             return "> max" if x > 0 else "< min"
-        return f"{x:,.{dec}f}"
+    except Exception:
+        return str(n)
+    try:
+        from sicoe_cantidad_redondeo import format_excel_number
+
+        return format_excel_number(n, int(dec), thousands=True)
     except Exception:
         return str(n)
 
@@ -16622,9 +16628,15 @@ def _fill_corte_sub_001_excel_ws(
         bg = "FEF3C7" if sin_p else (row_even if idx % 2 == 0 else row_odd)
         fill = PatternFill("solid", fgColor=bg)
 
-        cant_act = float(round(_excel_num_or_blank(it.get("cant_actualizadas", it.get("cantidad"))) or 0.0, 2))
-        cant_pres = float(round(_excel_num_or_blank(it.get("cant_presente", it.get("cantidad"))) or 0.0, 2))
-        cant_ant = float(round(_excel_num_or_blank(it.get("cant_acum_anterior")) or 0.0, 2))
+        from sicoe_cantidad_redondeo import excel_round as _er_fill
+
+        cant_act = float(
+            _er_fill(_excel_num_or_blank(it.get("cant_actualizadas", it.get("cantidad"))) or 0.0, 2)
+        )
+        cant_pres = float(
+            _er_fill(_excel_num_or_blank(it.get("cant_presente", it.get("cantidad"))) or 0.0, 2)
+        )
+        cant_ant = float(_er_fill(_excel_num_or_blank(it.get("cant_acum_anterior")) or 0.0, 2))
         vu_num = _excel_num_or_blank(it.get("vlr_unitario_sub"))
         if sin_p or vu_num is None:
             vu_num = 0.0
@@ -16655,7 +16667,7 @@ def _fill_corte_sub_001_excel_ws(
         c_e.number_format = _EXCEL_NUM_FMT_CANT
 
         if it.get("valor_actualizadas_literal"):
-            valor_act_cell = float(round(_sf(it.get("valor_actualizadas")), 0))
+            valor_act_cell = float(_er_fill(_sf(it.get("valor_actualizadas")), 0))
         else:
             valor_act_cell = _excel_formula_valor_cant_vu(f"{L_cant_act}{row}", f"{L_vu}{row}")
         c_f = ws.cell(row=row, column=col_val_act, value=valor_act_cell)
@@ -19495,10 +19507,10 @@ def _html_memoria_item_body(
                 es_var_pdf = False
             uni_pdf = (r or {}).get("unidad") or unidad_item
             if es_var_pdf:
-                from sicoe_cantidad_redondeo import excel_round as _er_pdf
+                from sicoe_cantidad_redondeo import format_excel_number as _fmt_er_pdf
                 c2 = _h(f"Ø {r.get('diametro_varilla')}" if r.get("diametro_varilla") else "—")
                 pw = r.get("peso_kg_m")
-                c3 = f"{_er_pdf(pw, 3):,.3f}" if pw not in (None, "") else "—"
+                c3 = _fmt_er_pdf(pw, 3) if pw not in (None, "") else "—"
             else:
                 c2 = _fn_dim_informe(r.get("ancho"), uni_pdf)
                 c3 = _fn_dim_informe(r.get("espesor"), uni_pdf)
