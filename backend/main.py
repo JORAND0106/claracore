@@ -33562,7 +33562,8 @@ def _sicoe_fetch_registros_para_correccion_cant(
 ) -> List[dict]:
     """Página todos los so_registros (opcionalmente de un contrato) para el plan de corrección."""
     cols = (
-        "id, contrato_id, numero_registro, unidad, longitud, ancho, espesor, cantidad, "
+        "id, contrato_id, numero_registro, acta_rpo_id, capitulo, item_numero, item_descripcion, "
+        "unidad, longitud, ancho, espesor, cantidad, "
         "cantidad_total, vlr_unitario, costo_directo, bloqueado, es_varilla, "
         "diametro_varilla, peso_kg_m, descuento_tuberia_catalogo_id, "
         + SICOE_SELECT_NIVELES_ESTADO
@@ -33607,8 +33608,9 @@ def _sicoe_aplicar_plan_correccion_cant(
     plan["backup_path"] = str(backup_path)
 
     aplicados = 0
+    usar_columna_respaldo = True
     for d in plan.get("detalle") or []:
-        upd = payload_update_derivados(d)
+        upd = payload_update_derivados(d, con_columna_respaldo=usar_columna_respaldo)
         cid = int(d.get("contrato_id") or contrato_id or 0)
         pid = d.get("id")
         if not pid or not cid:
@@ -33624,8 +33626,35 @@ def _sicoe_aplicar_plan_correccion_cant(
                 .data
             )
 
-        supabase_execute(_upd)
+        try:
+            supabase_execute(_upd)
+        except Exception as exc:
+            # Si la migración de columnas de respaldo aún no corre, aplicar solo derivados.
+            msg = str(exc).lower()
+            if usar_columna_respaldo and (
+                "cantidad_total_backup_regla_excel" in msg
+                or "costo_directo_backup_regla_excel" in msg
+                or "pgrst204" in msg
+                or "column" in msg
+            ):
+                usar_columna_respaldo = False
+                upd = payload_update_derivados(d, con_columna_respaldo=False)
+
+                def _upd2(p=pid, c=cid, payload=upd):
+                    return (
+                        supabase.table("so_registros")
+                        .update(payload)
+                        .eq("id", p)
+                        .eq("contrato_id", c)
+                        .execute()
+                        .data
+                    )
+
+                supabase_execute(_upd2)
+            else:
+                raise
         aplicados += 1
+    plan["columna_respaldo_usada"] = usar_columna_respaldo
 
     plan["aplicado"] = True
     plan["aplicados"] = aplicados

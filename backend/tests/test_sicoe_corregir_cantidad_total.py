@@ -180,5 +180,58 @@ def test_respaldo_y_payload_solo_derivados(tmp_path):
     assert "12.88" in text
     assert '"cantidad_total"' in text
     upd = payload_update_derivados(plan["detalle"][0])
-    assert set(upd.keys()) <= {"cantidad_total", "costo_directo"}
     assert upd["cantidad_total"] == 12.92
+    assert upd["cantidad_total_backup_regla_excel"] == 12.88
+    assert "costo_directo_backup_regla_excel" in upd
+    upd_sin = payload_update_derivados(plan["detalle"][0], con_columna_respaldo=False)
+    assert set(upd_sin.keys()) <= {"cantidad_total", "costo_directo"}
+
+
+def test_plan_por_item_y_casos_half_up_terminados_en_5():
+    """7.5×0.47=3.525 y 10.5×0.47=4.935: BD vieja (HALF_EVEN) → Excel HALF_UP."""
+    rows = [
+        {
+            "id": 101,
+            "contrato_id": 3,
+            "numero_registro": 1,
+            "capitulo": "3. OBRAS",
+            "item_numero": "3.4.",
+            "item_descripcion": "Alcantarilla",
+            "longitud": 7.5,
+            "ancho": 0.47,
+            "espesor": None,
+            "cantidad": None,
+            "cantidad_total": 3.52,  # banker's / viejo
+            "vlr_unitario": 1000,
+            "costo_directo": 3520,
+            "bloqueado": False,
+        },
+        {
+            "id": 102,
+            "contrato_id": 3,
+            "numero_registro": 2,
+            "capitulo": "3. OBRAS",
+            "item_numero": "3.4.",
+            "item_descripcion": "Alcantarilla",
+            "longitud": 10.5,
+            "ancho": 0.47,
+            "espesor": None,
+            "cantidad": None,
+            "cantidad_total": 4.93,
+            "vlr_unitario": 1000,
+            "costo_directo": 4930,
+            "bloqueado": False,
+        },
+    ]
+    out = plan_correccion_registros(rows, es_sellado=lambda r: False)
+    assert out["corregidos"] == 2
+    by_id = {d["id"]: d for d in out["detalle"]}
+    assert by_id[101]["cantidad_total_despues"] == 3.53
+    assert by_id[102]["cantidad_total_despues"] == 4.94
+    assert by_id[101]["diferencia_valor"] == 10.0  # 3530 - 3520
+    assert by_id[102]["diferencia_valor"] == 10.0
+    assert len(out["por_item"]) == 1
+    it = out["por_item"][0]
+    assert it["item_numero"] == "3.4."
+    assert abs(it["delta_cantidad"] - 0.02) < 1e-9
+    assert it["diferencia_valor"] == 20.0

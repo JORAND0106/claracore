@@ -1,4 +1,4 @@
-"""Memoria PDF/Excel: CANT TOT = operación real de dims redondeadas."""
+"""Memoria PDF/Excel: CANT TOT = cantidad_total guardada (regla Excel al persistir)."""
 from sicoe_cantidad_redondeo import (
     cantidad_para_informe_memoria,
     excel_formula_cantidad_total,
@@ -6,26 +6,25 @@ from sicoe_cantidad_redondeo import (
 )
 
 
-def test_registro_274_dims_producto_no_valor_viejo():
-    """4 × 1,9 × 1,7 = 12,92 aunque BD tenga 12,88."""
+def test_memoria_usa_cantidad_total_guardada_aunque_dims_digan_otra():
+    """Salidas no recalculan: usan el valor persistido (corrección vía dry_run/apply)."""
     row = {
         "numero_registro": 274,
         "longitud": 4,
         "ancho": 1.9,
         "espesor": 1.7,
-        "cantidad_total": 12.88,  # desfasado
+        "cantidad_total": 12.88,  # desfasado vs producto Excel 12.92
         "unidad": "M3",
     }
-    assert cantidad_para_informe_memoria(row) == 12.92
+    assert cantidad_para_informe_memoria(row) == 12.88
 
 
-def test_espesor_1_695_se_redondea_a_1_70_en_producto():
-    """Dims se redondean a 2 dp antes del producto (regla única)."""
+def test_memoria_con_guardado_alineado_excel():
     row = {
         "longitud": 4,
         "ancho": 1.9,
-        "espesor": 1.695,  # → 1.70
-        "cantidad_total": 12.88,
+        "espesor": 1.7,
+        "cantidad_total": 12.92,
         "unidad": "M3",
     }
     assert cantidad_para_informe_memoria(row) == 12.92
@@ -47,7 +46,7 @@ def test_descuento_catalogo_negativo():
     assert cantidad_para_informe_memoria(row) == -6.0
 
 
-def test_total_informe_suma_productos_no_viejos():
+def test_total_informe_suma_guardados():
     regs = [
         {
             "longitud": 4,
@@ -64,8 +63,15 @@ def test_total_informe_suma_productos_no_viejos():
             "unidad": "M3",
         },
     ]
-    # 12.92 + 1.00 (no 12.88 + 0.99)
-    assert abs(totalizar_cantidad_informe_memoria(regs) - 13.92) < 1e-9
+    assert abs(totalizar_cantidad_informe_memoria(regs) - 13.87) < 1e-9
+
+
+def test_casos_half_up_excel_7_5_y_10_5():
+    """Producto terminado en 5: Excel ROUND → arriba (3.53 / 4.94)."""
+    from plataforma_redondeo import calcular_cantidad_con_redondeo
+
+    assert calcular_cantidad_con_redondeo(7.5, 0.47, None, None) == 3.53
+    assert calcular_cantidad_con_redondeo(10.5, 0.47, None, None) == 4.94
 
 
 def test_excel_formula_hace_round_producto():

@@ -64,6 +64,8 @@ CRITICAL_MIGRATIONS = (
     "20261215010000_bitacora_novedades_personal.sql",
     # Almacén: flag por contrato sin restricciones de consistencia (seed ID3).
     "20261215120000_almacen_sin_restricciones_consistencia.sql",
+    # Respaldo cantidad_total/costo_directo antes de regla Excel única.
+    "20261215140000_so_registros_backup_regla_excel.sql",
 )
 
 _ENSURE_TABLE_SQL = """
