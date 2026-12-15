@@ -15,9 +15,26 @@ from sicoe_costo_aprobado_nivel import (
 
 
 def test_valor_cant_vu_redondea_cant_2_y_valor_0():
-    assert valor_cant_vu(6.005, 2205) == 13230.0  # 6.00×2205
+    # HALF_UP: 6.005 → 6.01 (no banker's 6.00)
+    assert valor_cant_vu(6.005, 2205) == 13252.0  # 6.01×2205
     assert valor_cant_vu(3.14159, 1000) == 3140.0
     assert valor_cant_vu(10.004, 100) == 1000.0
+
+
+def test_cantidad_efectiva_recalcula_dims_half_up_negativo():
+    from sicoe_valor_canonico import cantidad_efectiva_registro
+
+    reg = {
+        "longitud": 7.5,
+        "ancho": 0.47,
+        "cantidad": -1,
+        "cantidad_total": -3.52,
+        "unidad": "M2",
+    }
+    assert cantidad_efectiva_registro(reg) == -3.53
+    listado = {cap_item_key("C", "X"): {"vlr_unitario": 190295}}
+    regs = [{**reg, "capitulo": "C", "item_numero": "X"}]
+    assert sum_valor_canonico(regs, listado) == valor_cant_vu(-3.53, 190295)
 
 
 def test_sum_valor_canonico_agrega_antes_de_multiplicar():
