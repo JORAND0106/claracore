@@ -125,45 +125,52 @@ def generar_pdf_preoperacional(
         "#b91c1c" if resultado == "RECHAZADO" else "#475569"
     )
 
-    # Checklist HTML
+    # Checklist HTML (mismas columnas que la ventana matricial)
     rows_html: List[str] = []
+    n_item = 0
     for sec in cfg["secciones"]:
         rows_html.append(
-            f'<tr class="sec"><td colspan="6"><strong>{_esc(sec.get("titulo"))}</strong></td></tr>'
+            f'<tr class="sec"><td colspan="8"><strong>{_esc(sec.get("titulo"))}</strong></td></tr>'
         )
         for it in sec.get("items") or []:
+            n_item += 1
             iid = it["id"]
             r = (pre.get("respuestas") or {}).get(iid) or {}
             est = str(r.get("estado") or "")
             modo = str(it.get("modo") or "estados")
             if modo == "si_no":
                 b = _mark(est, "si")
-                rg = ""
+                rg = "—"
                 m = _mark(est, "no")
-                na = ""
+                na = "—"
             else:
                 b = _mark(est, "bueno")
                 rg = _mark(est, "regular")
                 m = _mark(est, "malo")
                 na = _mark(est, "na")
-            crit = ' <span style="color:#b91c1c;font-weight:bold;">[C]</span>' if it.get("critico") else ""
+            crit = "C" if it.get("critico") else ""
             obs = str(r.get("observacion") or "").strip()
             rows_html.append(
                 "<tr>"
-                f'<td class="item">{_esc(it.get("label"))}{crit}</td>'
+                f'<td class="n">{n_item}</td>'
+                f'<td class="item">{_esc(it.get("label"))}</td>'
+                f'<td class="c crit">{crit}</td>'
                 f'<td class="c">{b}</td><td class="c">{rg}</td>'
                 f'<td class="c">{m}</td><td class="c">{na}</td>'
                 f'<td class="obs">{_esc(obs)}</td>'
                 "</tr>"
             )
 
-    # Fotos (máx 6), cuadrícula homogénea
+    # Fotos: hasta 6 casillas fijas homogéneas (2 filas x 3)
     fotos: List[dict] = []
-    label_by_id = {
-        it["id"]: it.get("label")
-        for sec in cfg["secciones"]
-        for it in (sec.get("items") or [])
-    }
+    label_by_id = {}
+    n_map = {}
+    _n = 0
+    for sec in cfg["secciones"]:
+        for it in sec.get("items") or []:
+            _n += 1
+            label_by_id[it["id"]] = it.get("label")
+            n_map[it["id"]] = _n
     for iid, r in (pre.get("respuestas") or {}).items():
         if not isinstance(r, dict):
             continue
@@ -176,6 +183,7 @@ def generar_pdf_preoperacional(
             fotos.append({
                 "src": prep,
                 "item": label_by_id.get(iid) or iid,
+                "n": n_map.get(iid) or "",
                 "obs": str(r.get("observacion") or "").strip(),
             })
             if len(fotos) >= int(cfg["max_fotos"]):
@@ -183,28 +191,30 @@ def generar_pdf_preoperacional(
         if len(fotos) >= int(cfg["max_fotos"]):
             break
 
-    fotos_html = ""
-    if fotos:
-        cells = []
-        for i, f in enumerate(fotos, 1):
+    cells = []
+    for i in range(int(cfg["max_fotos"])):
+        if i < len(fotos):
+            f = fotos[i]
             cells.append(
                 '<td class="foto-cell">'
-                f'<div class="foto-cap">{i}. {_esc(f["item"])}</div>'
+                f'<div class="foto-cap">{f["n"]}. {_esc(f["item"])}</div>'
                 f'<img src="{_esc(f["src"])}" />'
                 f'<div class="foto-obs">{_esc(f["obs"] or "—")}</div>'
                 "</td>"
             )
-        # Filas de 2
-        chunks = []
-        for i in range(0, len(cells), 2):
-            pair = cells[i:i + 2]
-            if len(pair) == 1:
-                pair.append('<td class="foto-cell empty"></td>')
-            chunks.append("<tr>" + "".join(pair) + "</tr>")
-        fotos_html = (
-            '<div class="block-title">Registro fotográfico</div>'
-            f'<table class="fotos">{"".join(chunks)}</table>'
-        )
+        else:
+            cells.append(
+                f'<td class="foto-cell empty"><div class="foto-cap">Casilla {i + 1}</div></td>'
+            )
+    chunks = []
+    for i in range(0, len(cells), 3):
+        chunks.append("<tr>" + "".join(cells[i:i + 3]) + "</tr>")
+    fotos_html = (
+        '<div class="fotos-wrap">'
+        '<div class="block-title">Registro fotográfico</div>'
+        f'<table class="fotos">{"".join(chunks)}</table>'
+        '</div>'
+    )
 
     html = f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"/>
@@ -238,18 +248,20 @@ table.grid th, table.grid td {{
 }}
 table.grid th {{ background: #1F4E70; color: #fff; font-weight: bold; }}
 table.grid tr.sec td {{ background: #E8F1F8; font-weight: bold; }}
-table.grid td.c {{ text-align: center; width: 7%; }}
-table.grid td.item {{ width: 42%; }}
-table.grid td.obs {{ width: 30%; }}
+table.grid td.c {{ text-align: center; width: 6%; }}
+table.grid td.n {{ text-align: center; width: 4%; font-weight: bold; }}
+table.grid td.crit {{ color: #b91c1c; font-weight: bold; width: 5%; }}
+table.grid td.item {{ width: 34%; }}
+table.grid td.obs {{ width: 25%; }}
 .block-title {{ font-size: 9pt; font-weight: bold; margin: 6pt 0 3pt 0; color: #1F4E70; }}
 table.fotos {{ width: 100%; border-collapse: collapse; }}
 td.foto-cell {{
-  width: 50%; border: 0.6pt solid #94A3B8; padding: 4pt; vertical-align: top;
-  height: 150pt;
+  width: 33%; border: 0.6pt solid #94A3B8; padding: 3pt; vertical-align: top;
+  height: 78pt;
 }}
-td.foto-cell.empty {{ border: none; }}
+td.foto-cell.empty {{ background: #f8fafc; color: #94A3B8; }}
 td.foto-cell img {{
-  width: 100%; height: 110pt; object-fit: contain; display: block;
+  width: 100%; height: 52pt; object-fit: contain; display: block;
   background: #f8fafc;
 }}
 .foto-cap {{ font-size: 6.5pt; font-weight: bold; margin: 0 0 2pt 0; }}
@@ -291,12 +303,12 @@ Versión {_esc(VERSION_FORMATO)}
 </tr>
 </table>
 
-<div class="leyenda">[C] = ítem crítico. Bueno / Sí · Regular · Malo / No · No aplica</div>
+<div class="leyenda">C = ítem crítico. Bueno / Sí · Regular · Malo / No · No aplica</div>
 
 <table class="grid">
 <thead>
 <tr>
-  <th>Ítem</th><th>Bueno/Sí</th><th>Regular</th><th>Malo/No</th><th>N/A</th><th>Observación</th>
+  <th>No</th><th>Ítem</th><th>Crítico</th><th>Bueno</th><th>Regular</th><th>Malo</th><th>No aplica</th><th>Observación</th>
 </tr>
 </thead>
 <tbody>

@@ -52,14 +52,15 @@ describe('bitacoraPreoperacional', () => {
     ]), 1)
   })
 
-  it('UI cableada en editor y modal', () => {
+  it('UI cableada en editor y modal matricial', () => {
     const editor = readFileSync(join(dir, 'BitacoraEntradaEditor.jsx'), 'utf8')
     const modal = readFileSync(join(dir, 'BitacoraPreoperacionalModal.jsx'), 'utf8')
     assert.match(editor, /BitacoraPreoperacionalModal/)
     assert.match(editor, /bitacora-preop-aviso-faltantes/)
     assert.match(editor, /bitacora-preop-pdf-/)
     assert.match(modal, /bitacora-preoperacional-modal/)
-    assert.match(modal, /CRÍTICO/)
+    assert.match(modal, /bitacora-preop-matriz/)
+    assert.match(modal, /bitacora-preop-fotos-grid/)
     assert.match(modal, /Descargar PDF/)
   })
 })
