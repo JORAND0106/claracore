@@ -170,6 +170,19 @@ def test_editado_por_cruza_con_capitulo():
     assert [r["id"] for r in out] == [1]
 
 
+def test_corte_cruza_con_item():
+    """Criterio corte_id ∩ ítem (AND), espejo del modal."""
+    regs = [
+        {"id": 1, "corte_id": 10, "item_numero": "8.07"},
+        {"id": 2, "corte_id": 10, "item_numero": "8.01"},
+        {"id": 3, "corte_id": 11, "item_numero": "8.07"},
+        {"id": 4, "corte_id": 12, "item_numero": "8.07"},
+    ]
+    por_cortes = [r for r in regs if r.get("corte_id") in (10, 12)]
+    out = [r for r in por_cortes if r.get("item_numero") == "8.07"]
+    assert [r["id"] for r in out] == [1, 4]
+
+
 def test_capitulo_efectivo_coincide_normalizado():
     assert capitulo_efectivo_coincide(ETB, [ETB.lower()], norm_cap=_norm_cap)
     assert not capitulo_efectivo_coincide(CODENSA, [ETB], norm_cap=_norm_cap)

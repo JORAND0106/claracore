@@ -5361,6 +5361,50 @@ def _sicoe_normalize_editado_por_ids(
     return normalize_editado_por_ids(editado_por_filtro, editado_por)
 
 
+def _sicoe_normalize_corte_ids(
+    cortes_filtro: Optional[str] = None,
+    corte_id: Optional[int] = None,
+) -> List[int]:
+    from sicoe_filtro_corte import normalize_corte_ids
+
+    return normalize_corte_ids(cortes_filtro, corte_id)
+
+
+def _sicoe_normalize_subcontratista_ids_filtro(
+    subcontratistas_filtro: Optional[str] = None,
+    subcontratista_id: Optional[int] = None,
+) -> List[int]:
+    from sicoe_filtro_corte import normalize_subcontratista_ids
+
+    return normalize_subcontratista_ids(subcontratistas_filtro, subcontratista_id)
+
+
+def _sicoe_resolver_subcontratista_ids_filtro(
+    current_user,
+    contrato_id: int,
+    *,
+    subcontratista_id: Optional[int] = None,
+    subcontratistas_filtro: Optional[str] = None,
+) -> Optional[List[int]]:
+    """
+    Ids de subcontratista a aplicar en filtros / opciones de corte.
+    Aislamiento por empresa sub → lista de un elemento (o [-1] vacío).
+    Sin aislamiento → lista pedida (puede ser vacía = sin filtro de sub).
+    """
+    _ = contrato_id  # acceso se valida en el caller
+    restricted, forced = _scope_subcontratista_usuario(current_user)
+    if restricted:
+        if forced is None:
+            return [-1]
+        # 403 si piden otro sub distinto al propio.
+        _resolver_param_subcontratista_id(current_user, subcontratista_id)
+        return [int(forced)]
+    multi = _sicoe_normalize_subcontratista_ids_filtro(
+        subcontratistas_filtro, subcontratista_id
+    )
+    return multi or None
+
+
 def _sicoe_aplicar_filtro_editado_por_registros_q(q, uids: Optional[List[int]]):
     """Líneas: modificado_por_reg ∈ uids."""
     if not uids:
@@ -5458,6 +5502,8 @@ def _sicoe_so_registros_q_linea_filtros_busqueda(
     items: Optional[List[str]] = None,
     items_op: Optional[str] = None,
     subcontratista_id: Optional[int] = None,
+    subcontratista_ids: Optional[List[int]] = None,
+    corte_ids: Optional[List[int]] = None,
     tramo: Optional[str] = None,
     costado: Optional[str] = None,
     pk_id: Optional[int] = None,
@@ -5513,8 +5559,23 @@ def _sicoe_so_registros_q_linea_filtros_busqueda(
     if competencia is not None and str(competencia).strip():
         q = q.eq("competencia", str(competencia).strip())
     q = _apply_item_patterns_to_so_registros_q(q, items_eff, items_op)
-    if subcontratista_id is not None:
-        q = q.eq("subcontratista_id", subcontratista_id)
+    _sub_ids_eff: List[int] = []
+    if subcontratista_ids:
+        _sub_ids_eff = [int(x) for x in subcontratista_ids if x is not None]
+    elif subcontratista_id is not None:
+        _sub_ids_eff = [int(subcontratista_id)]
+    if _sub_ids_eff:
+        if len(_sub_ids_eff) == 1:
+            q = q.eq("subcontratista_id", _sub_ids_eff[0])
+        else:
+            q = q.in_("subcontratista_id", _sub_ids_eff)
+    if corte_ids:
+        _cids = [int(x) for x in corte_ids if x is not None]
+        if _cids:
+            if len(_cids) == 1:
+                q = q.eq("corte_id", _cids[0])
+            else:
+                q = q.in_("corte_id", _cids)
     if tramo:
         q = q.eq("tramo", tramo)
     if costado:
@@ -5597,6 +5658,8 @@ def _sicoe_collect_reporte_ids_misma_linea(
     items: Optional[List[str]] = None,
     items_op: Optional[str] = None,
     subcontratista_id: Optional[int] = None,
+    subcontratista_ids: Optional[List[int]] = None,
+    corte_ids: Optional[List[int]] = None,
     tramo: Optional[str] = None,
     costado: Optional[str] = None,
     pk_id: Optional[int] = None,
@@ -5638,7 +5701,11 @@ def _sicoe_collect_reporte_ids_misma_linea(
     # Acta del modal = filtro en línea (so_registros.acta_rpo_id), igual que panel /analisis.
     # No reescribir a cabecera so_reportes: eso dejaba panel con filas y grilla en 0
     # cuando el acta está en la línea y no en la cabecera del reporte.
-    _reg_fu: Dict[str, Any] = {"solo_objeto_pago_sub": bool(solo_objeto_pago_sub)}
+    _reg_fu: Dict[str, Any] = {
+        "solo_objeto_pago_sub": bool(solo_objeto_pago_sub),
+        "subcontratista_ids": subcontratista_ids,
+        "corte_ids": corte_ids,
+    }
     if filtro_fecha_usuario_registro:
         _reg_fu.update({
             "fecha_desde": fecha_desde,
@@ -23046,6 +23113,12 @@ def buscar_reportes_obra(
     semana: Optional[int] = None,
     acta_rpo: Optional[int] = None,
     subcontratista_id: Optional[int] = None,
+    subcontratistas_filtro: Optional[str] = Query(
+        None, description='JSON de subcontratista ids, p.ej. "[1,2]"'
+    ),
+    cortes_filtro: Optional[str] = Query(
+        None, description='JSON de corte ids (subcontratista_cortes.id), p.ej. "[10,11]"'
+    ),
     capitulo: Optional[str] = None,
     capitulos_filtro: Optional[str] = None,
     competencia: Optional[str] = None,
@@ -23088,7 +23161,22 @@ def buscar_reportes_obra(
     limit = min(limit, 100)
     _ocultar_costo_rep = _sicoe_ocultar_costo_directo_reportes(current_user)
     # Aislamiento: cargo subcontratista solo ve su propio subcontratista_id
-    subcontratista_id = _resolver_param_subcontratista_id(current_user, subcontratista_id)
+    _sub_ids_buscar = _sicoe_resolver_subcontratista_ids_filtro(
+        current_user,
+        int(contrato_id),
+        subcontratista_id=subcontratista_id,
+        subcontratistas_filtro=subcontratistas_filtro,
+    )
+    if _sub_ids_buscar == [-1]:
+        subcontratista_id = -1
+    elif _sub_ids_buscar and len(_sub_ids_buscar) == 1:
+        subcontratista_id = int(_sub_ids_buscar[0])
+    elif _sub_ids_buscar and len(_sub_ids_buscar) > 1:
+        subcontratista_id = None  # multi vía subcontratista_ids
+    else:
+        subcontratista_id = _resolver_param_subcontratista_id(current_user, subcontratista_id)
+        _sub_ids_buscar = [int(subcontratista_id)] if subcontratista_id is not None else None
+    _corte_ids_buscar = _sicoe_normalize_corte_ids(cortes_filtro)
     _sub_restricto_buscar, _sub_forced_buscar = _scope_subcontratista_usuario(current_user)
     _mostrar_costo_sub_buscar = bool(_sub_restricto_buscar and _sub_forced_buscar)
     _amb_fu, _tip_fu, _fd_fu, _fh_fu, _uid_fu, _uacc_fu, _tiene_fu = _sicoe_parse_filtros_fecha_usuario(
@@ -23132,7 +23220,9 @@ def buscar_reportes_obra(
         return {"reportes": [], "total": 0, "offset": offset, "limit": limit, "hay_mas": False}
 
     has_reg_f = any([
-        bool(caps_buscar_norm), bool(items_buscar_norm), subcontratista_id is not None,
+        bool(caps_buscar_norm), bool(items_buscar_norm),
+        subcontratista_id is not None or bool(_sub_ids_buscar),
+        bool(_corte_ids_buscar),
         bool(tramo), bool(costado),
         bool(competencia and str(competencia).strip()),
         cantidad_desde is not None, cantidad_hasta is not None,
@@ -23225,6 +23315,7 @@ def buscar_reportes_obra(
         costo_directo_desde is not None or costo_directo_hasta is not None,
         _filtro_fu_reg,
         _rev_modo is not None,
+        bool(_corte_ids_buscar),
     ])
 
     if unified_line:
@@ -23242,6 +23333,12 @@ def buscar_reportes_obra(
             items=items_buscar_norm,
             items_op=items_buscar_op,
             subcontratista_id=subcontratista_id,
+            subcontratista_ids=(
+                _sub_ids_buscar
+                if _sub_ids_buscar and len(_sub_ids_buscar) > 1
+                else None
+            ),
+            corte_ids=_corte_ids_buscar or None,
             tramo=tramo,
             costado=costado,
             pk_id=pk_id,
@@ -24023,6 +24120,8 @@ class ExportarRegistrosBody(BaseModel):
     abs_final: Optional[float] = None
     estado: Optional[str] = None
     editado_por_filtro: Optional[str] = None
+    subcontratistas_filtro: Optional[str] = None
+    cortes_filtro: Optional[str] = None
 
     # Validación por nivel (JSON [{cargo_id, estado}, ...] o capasValidacion[0] vía cargo_id/estado)
     cargo_id: Optional[int] = None
@@ -24052,6 +24151,8 @@ class ValidarNivelMasivoFiltroBody(BaseModel):
     semana: Optional[int] = None
     acta_rpo: Optional[int] = None
     subcontratista_id: Optional[int] = None
+    subcontratistas_filtro: Optional[str] = None
+    cortes_filtro: Optional[str] = None
     capitulo: Optional[str] = None
     item: Optional[str] = None
     items_filtro: Optional[str] = None
@@ -24084,6 +24185,8 @@ class ReversionMasivaFiltroBody(BaseModel):
     semana: Optional[int] = None
     acta_rpo: Optional[int] = None
     subcontratista_id: Optional[int] = None
+    subcontratistas_filtro: Optional[str] = None
+    cortes_filtro: Optional[str] = None
     capitulo: Optional[str] = None
     item: Optional[str] = None
     items_filtro: Optional[str] = None
@@ -24890,8 +24993,23 @@ def _sicoe_colectar_registros_masivo_desde_filtros(
             q = _apply_acta_rpo_ids_to_so_registros_q(q, acta_ids_filtro)
         elif acta_id_filtro is not None:
             q = q.eq("acta_rpo_id", acta_id_filtro)
-        if body.subcontratista_id is not None:
+        _sub_ids_ex = _sicoe_normalize_subcontratista_ids_filtro(
+            getattr(body, "subcontratistas_filtro", None),
+            body.subcontratista_id,
+        )
+        if _sub_ids_ex:
+            if len(_sub_ids_ex) == 1:
+                q = q.eq("subcontratista_id", _sub_ids_ex[0])
+            else:
+                q = q.in_("subcontratista_id", _sub_ids_ex)
+        elif body.subcontratista_id is not None:
             q = q.eq("subcontratista_id", body.subcontratista_id)
+        _corte_ids_ex = _sicoe_normalize_corte_ids(getattr(body, "cortes_filtro", None))
+        if _corte_ids_ex:
+            if len(_corte_ids_ex) == 1:
+                q = q.eq("corte_id", _corte_ids_ex[0])
+            else:
+                q = q.in_("corte_id", _corte_ids_ex)
         if _comp_collect:
             q = q.eq("competencia", _comp_collect)
         if caps_export_norm:
@@ -25840,6 +25958,8 @@ def _sicoe_analisis_response_cache_key(
     acta_rpo=None,
     semana=None,
     subcontratista_id=None,
+    subcontratistas_filtro=None,
+    cortes_filtro=None,
     capitulo=None,
     capitulos_filtro=None,
     competencia=None,
@@ -25884,6 +26004,8 @@ def _sicoe_analisis_response_cache_key(
             "acta_rpo": acta_rpo,
             "semana": semana,
             "subcontratista_id": subcontratista_id,
+            "subcontratistas_filtro": subcontratistas_filtro,
+            "cortes_filtro": cortes_filtro,
             "capitulo": capitulo,
             "capitulos_filtro": capitulos_filtro,
             "competencia": competencia,
@@ -25992,6 +26114,8 @@ def analisis_registros_obra(
     acta_rpo:         Optional[int]   = None,
     semana:           Optional[int]   = None,
     subcontratista_id: Optional[int]  = None,
+    subcontratistas_filtro: Optional[str] = Query(None),
+    cortes_filtro: Optional[str] = Query(None),
     capitulo:         Optional[str]   = None,
     capitulos_filtro: Optional[str]   = None,
     competencia:      Optional[str]   = None,
@@ -26034,7 +26158,22 @@ def analisis_registros_obra(
 ):
     """Agregados del panel dinámico: cada query param activo es un filtro AND sobre el universo de registros."""
     _formato_mapa = (formato or "").strip().lower() == "mapa_calor"
-    subcontratista_id = _resolver_param_subcontratista_id(current_user, subcontratista_id)
+    _sub_ids_ana = _sicoe_resolver_subcontratista_ids_filtro(
+        current_user,
+        int(contrato_id),
+        subcontratista_id=subcontratista_id,
+        subcontratistas_filtro=subcontratistas_filtro,
+    )
+    if _sub_ids_ana == [-1]:
+        subcontratista_id = -1
+    elif _sub_ids_ana and len(_sub_ids_ana) == 1:
+        subcontratista_id = int(_sub_ids_ana[0])
+    elif _sub_ids_ana and len(_sub_ids_ana) > 1:
+        subcontratista_id = None
+    else:
+        subcontratista_id = _resolver_param_subcontratista_id(current_user, subcontratista_id)
+        _sub_ids_ana = [int(subcontratista_id)] if subcontratista_id is not None else None
+    _corte_ids_ana = _sicoe_normalize_corte_ids(cortes_filtro)
     _sub_restricto_ana, _sub_forced_ana = _scope_subcontratista_usuario(current_user)
     _editado_por_ids_ana = _sicoe_normalize_editado_por_ids(editado_por_filtro)
     _analisis_cache_key = _sicoe_analisis_response_cache_key(
@@ -26043,6 +26182,8 @@ def analisis_registros_obra(
         acta_rpo=acta_rpo,
         semana=semana,
         subcontratista_id=subcontratista_id,
+        subcontratistas_filtro=subcontratistas_filtro,
+        cortes_filtro=cortes_filtro,
         capitulo=capitulo,
         capitulos_filtro=capitulos_filtro,
         competencia=competencia,
@@ -26408,6 +26549,12 @@ def analisis_registros_obra(
                 items=items_ana,
                 items_op=items_filtro_op,
                 subcontratista_id=_sub_l,
+                subcontratista_ids=(
+                    _sub_ids_ana
+                    if _sub_ids_ana and len(_sub_ids_ana) > 1
+                    else None
+                ),
+                corte_ids=_corte_ids_ana or None,
                 tramo=tramo,
                 costado=costado,
                 pk_id=pk_id,
@@ -27092,6 +27239,75 @@ def filtros_actas(contrato_id: int, current_user=Depends(get_current_user)):
     ]
 
 
+@app.get("/sicoe-obra/{contrato_id}/filtros/cortes")
+def filtros_cortes_subcontratista(
+    contrato_id: int,
+    subcontratista_id: Optional[int] = None,
+    subcontratistas_filtro: Optional[str] = Query(
+        None, description='JSON de subcontratista ids, p.ej. "[1,2]"'
+    ),
+    current_user=Depends(get_current_user),
+):
+    """
+    Cortes disponibles para el filtro del modal.
+    Solo lista cortes de los subcontratistas indicados (nunca catálogo genérico).
+    Con varios subcontratistas, el label incluye el nombre del sub.
+    """
+    from sicoe_filtro_corte import opciones_cortes_para_subs
+
+    _require_contract_access(current_user, contrato_id)
+    sub_ids = _sicoe_resolver_subcontratista_ids_filtro(
+        current_user,
+        int(contrato_id),
+        subcontratista_id=subcontratista_id,
+        subcontratistas_filtro=subcontratistas_filtro,
+    )
+    if not sub_ids or sub_ids == [-1]:
+        return []
+    # Validar acceso a cada sub (aislamiento / permisos de cortes).
+    for sid in sub_ids:
+        try:
+            _require_acceso_cortes_subcontratista(current_user, int(sid), escribir=False)
+        except HTTPException:
+            raise
+        except Exception:
+            return []
+
+    def _q_cortes():
+        return (
+            supabase.table("subcontratista_cortes")
+            .select("id, subcontratista_id, consecutivo, fecha_inicio, fecha_fin, contrato_id")
+            .eq("contrato_id", int(contrato_id))
+            .in_("subcontratista_id", [int(x) for x in sub_ids])
+            .order("consecutivo")
+            .execute()
+            .data
+        )
+
+    rows = supabase_execute(_q_cortes) or []
+
+    def _q_subs():
+        return (
+            supabase.table("subcontratistas")
+            .select("id, razon_social")
+            .in_("id", [int(x) for x in sub_ids])
+            .execute()
+            .data
+        )
+
+    sub_rows = supabase_execute(_q_subs) or []
+    nombre_por_sub = {
+        int(s["id"]): str(s.get("razon_social") or "").strip()
+        for s in sub_rows
+        if s.get("id") is not None
+    }
+    return opciones_cortes_para_subs(
+        rows,
+        multi_sub=len(sub_ids) > 1,
+        nombre_por_sub=nombre_por_sub,
+    )
+
+
 @app.get("/sicoe-obra/{contrato_id}/filtros/capitulos")
 def filtros_capitulos_reportes(
     contrato_id: int,
@@ -27481,6 +27697,8 @@ def obtener_reporte(
     etiqueta_validacion: Optional[str] = Query(None),
     pendiente_item: bool = Query(False),
     editado_por_filtro: Optional[str] = Query(None),
+    subcontratistas_filtro: Optional[str] = Query(None),
+    cortes_filtro: Optional[str] = Query(None),
     fecha_desde: Optional[str] = Query(None),
     fecha_hasta: Optional[str] = Query(None),
     tipo_fecha: Optional[str] = Query(None),
@@ -27494,7 +27712,22 @@ def obtener_reporte(
     current_user=Depends(get_current_user),
 ):
     # Aislamiento cargo subcontratista: solo su sub + objeto de pago.
-    subcontratista_id = _resolver_param_subcontratista_id(current_user, subcontratista_id)
+    _sub_ids_det = _sicoe_resolver_subcontratista_ids_filtro(
+        current_user,
+        int(contrato_id),
+        subcontratista_id=subcontratista_id,
+        subcontratistas_filtro=subcontratistas_filtro,
+    )
+    if _sub_ids_det == [-1]:
+        subcontratista_id = -1
+    elif _sub_ids_det and len(_sub_ids_det) == 1:
+        subcontratista_id = int(_sub_ids_det[0])
+    elif _sub_ids_det and len(_sub_ids_det) > 1:
+        subcontratista_id = None
+    else:
+        subcontratista_id = _resolver_param_subcontratista_id(current_user, subcontratista_id)
+        _sub_ids_det = [int(subcontratista_id)] if subcontratista_id is not None else None
+    _corte_ids_det = _sicoe_normalize_corte_ids(cortes_filtro)
     _sub_restricto, _sub_forced = _scope_subcontratista_usuario(current_user)
     items_detalle_norm = _normalize_items_filtro_list(items_filtro, item)
     caps_detalle_norm = _normalize_items_filtro_list(capitulos_filtro, capitulo)
@@ -27588,6 +27821,12 @@ def obtener_reporte(
                     items=items_detalle_norm,
                     items_op=items_filtro_op,
                     subcontratista_id=subcontratista_id,
+                    subcontratista_ids=(
+                        _sub_ids_det
+                        if _sub_ids_det and len(_sub_ids_det) > 1
+                        else None
+                    ),
+                    corte_ids=_corte_ids_det or None,
                     tramo=tramo,
                     costado=costado,
                     pk_id=pk_id,
@@ -34572,6 +34811,8 @@ def sicoe_cantidades_por_item(
     usuario_id: Optional[int] = None,
     usuario_accion: Optional[str] = None,
     editado_por_filtro: Optional[str] = Query(None),
+    subcontratistas_filtro: Optional[str] = Query(None),
+    cortes_filtro: Optional[str] = Query(None),
     current_user=Depends(get_current_user),
 ):
     """
@@ -34583,7 +34824,22 @@ def sicoe_cantidades_por_item(
     _require_contract_access(current_user, contrato_id)
     from dashboard_costo_agregado import costo_agregado_cant_vu
 
-    subcontratista_id = _resolver_param_subcontratista_id(current_user, subcontratista_id)
+    _sub_ids_cpi = _sicoe_resolver_subcontratista_ids_filtro(
+        current_user,
+        int(contrato_id),
+        subcontratista_id=subcontratista_id,
+        subcontratistas_filtro=subcontratistas_filtro,
+    )
+    if _sub_ids_cpi == [-1]:
+        subcontratista_id = -1
+    elif _sub_ids_cpi and len(_sub_ids_cpi) == 1:
+        subcontratista_id = int(_sub_ids_cpi[0])
+    elif _sub_ids_cpi and len(_sub_ids_cpi) > 1:
+        subcontratista_id = None
+    else:
+        subcontratista_id = _resolver_param_subcontratista_id(current_user, subcontratista_id)
+        _sub_ids_cpi = [int(subcontratista_id)] if subcontratista_id is not None else None
+    _corte_ids_cpi = _sicoe_normalize_corte_ids(cortes_filtro)
     _sub_restricto_cpi, _sub_forced_cpi = _scope_subcontratista_usuario(current_user)
 
     items_ana = _normalize_items_filtro_list(items_filtro, item)
@@ -34596,7 +34852,8 @@ def sicoe_cantidades_por_item(
             acta_rpo is not None,
             bool(actas_rpo_ana),
             semana is not None,
-            subcontratista_id is not None,
+            subcontratista_id is not None or bool(_sub_ids_cpi),
+            bool(_corte_ids_cpi),
             bool(caps_ana) or bool((capitulo or "").strip()),
             bool(items_ana) or bool((item or "").strip()),
             bool((competencia or "").strip()),
@@ -34817,6 +35074,12 @@ def sicoe_cantidades_por_item(
             items=items_ana or None,
             items_op=items_filtro_op,
             subcontratista_id=subcontratista_id,
+            subcontratista_ids=(
+                _sub_ids_cpi
+                if _sub_ids_cpi and len(_sub_ids_cpi) > 1
+                else None
+            ),
+            corte_ids=_corte_ids_cpi or None,
             tramo=tramo,
             costado=costado,
             pk_id=pk_id,
@@ -38166,6 +38429,8 @@ class MoverRegistrosEntreActasFiltrosMixin(BaseModel):
     abs_final: Optional[float] = None
     estado: Optional[str] = None
     editado_por_filtro: Optional[str] = None
+    subcontratistas_filtro: Optional[str] = None
+    cortes_filtro: Optional[str] = None
     cargo_id: Optional[int] = None
     estado_validacion: Optional[str] = None
     validacion_capas: Optional[str] = None

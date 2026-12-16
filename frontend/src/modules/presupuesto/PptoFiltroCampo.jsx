@@ -275,7 +275,7 @@ function AutocompleteSingle({ opts, value, onChange, t, placeholder }) {
   )
 }
 
-function MultiSelectAdd({ opts, lista, onChangeLista, t, labelFn }) {
+function MultiSelectAdd({ opts, lista, onChangeLista, t, labelFn, disabled = false }) {
   const [pickAdd, setPickAdd] = useState('')
 
   const listaNorm = useMemo(
@@ -295,6 +295,7 @@ function MultiSelectAdd({ opts, lista, onChangeLista, t, labelFn }) {
   }, [pickAdd, disponibles])
 
   const agregar = (val) => {
+    if (disabled) return
     const v = String(val ?? '').trim()
     if (!v || listaNorm.has(v)) return
     onChangeLista([...(lista || []), v])
@@ -305,7 +306,10 @@ function MultiSelectAdd({ opts, lista, onChangeLista, t, labelFn }) {
     <div>
       <TagsLista
         lista={lista}
-        onRemove={(v) => onChangeLista(lista.filter((x) => x !== v))}
+        onRemove={(v) => {
+          if (disabled) return
+          onChangeLista(lista.filter((x) => x !== v))
+        }}
         t={t}
         labelFn={labelFn}
       />
@@ -315,6 +319,7 @@ function MultiSelectAdd({ opts, lista, onChangeLista, t, labelFn }) {
           onChange={(e) => setPickAdd(e.target.value)}
           style={{ ...inp(t), flex: 1, minWidth: 0 }}
           aria-label="Elegir valor para agregar"
+          disabled={disabled}
         >
           <option value="">— Elegir y agregar —</option>
           {disponibles.map((o) => (
@@ -323,7 +328,7 @@ function MultiSelectAdd({ opts, lista, onChangeLista, t, labelFn }) {
         </select>
         <button
           type="button"
-          disabled={!pickAdd || !disponibles.some((o) => o.value === pickAdd)}
+          disabled={disabled || !pickAdd || !disponibles.some((o) => o.value === pickAdd)}
           onClick={() => agregar(pickAdd)}
           title="Agregar valor"
           style={{
@@ -335,8 +340,8 @@ function MultiSelectAdd({ opts, lista, onChangeLista, t, labelFn }) {
             borderRadius: 6,
             fontWeight: 700,
             fontSize: 'var(--cc-md)',
-            cursor: pickAdd ? 'pointer' : 'not-allowed',
-            opacity: pickAdd ? 1 : 0.45,
+            cursor: pickAdd && !disabled ? 'pointer' : 'not-allowed',
+            opacity: pickAdd && !disabled ? 1 : 0.45,
           }}
         >
           +
@@ -354,7 +359,7 @@ function MultiSelectAdd({ opts, lista, onChangeLista, t, labelFn }) {
 /**
  * Campo de filtro inline (modal).
  */
-export default function PptoFiltroCampo({ def, f, onChange, t, opciones, itemLabels, catalogHelpers }) {
+export default function PptoFiltroCampo({ def, f, onChange, t, opciones, itemLabels, catalogHelpers, disabled = false }) {
   const h = catalogHelpers || defaultCatalogHelpers
   const lista = h.filtroValoresLista(def, f)
 
@@ -367,10 +372,12 @@ export default function PptoFiltroCampo({ def, f, onChange, t, opciones, itemLab
   }, [def, opciones])
 
   const patchLista = (nextLista) => {
+    if (disabled) return
     onChange({ ...h.filtroPatchLista(def, nextLista), ...h.filtroPatchActivar(def) })
   }
 
   const limpiarCampo = () => {
+    if (disabled) return
     onChange(h.filtroPatchLimpiar(def))
   }
 
@@ -381,20 +388,24 @@ export default function PptoFiltroCampo({ def, f, onChange, t, opciones, itemLab
   const labelItem = (v) => {
     if (def.key === 'item' && itemLabels?.[v]) return itemLabels[v]
     const found = opts.find((o) => String(o.value) === String(v))
-    if (found?.descripcion) return found.descripcion
     if (found?.label) return found.label
+    if (found?.descripcion) return found.descripcion
     if (def.key === 'editado_por' && f?._editadoPorLabels?.[v]) return f._editadoPorLabels[v]
     if (def.key === 'editado_por' && f?._editadoPorLabels?.[String(v)]) {
       return f._editadoPorLabels[String(v)]
+    }
+    if (def.key === 'corte_id' && f?._corteLabels?.[v]) return f._corteLabels[v]
+    if (def.key === 'corte_id' && f?._corteLabels?.[String(v)]) {
+      return f._corteLabels[String(v)]
     }
     return v
   }
 
   return (
-    <div style={{ marginBottom: 0, minWidth: 0 }}>
+    <div style={{ marginBottom: 0, minWidth: 0, pointerEvents: disabled ? 'none' : undefined }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
         <label style={{ fontSize: 'var(--cc-sm)', fontWeight: 700, color: t.text }}>{def.label}</label>
-        {lista.length > 0 || valorSelect || (def.tipo === 'autocomplete' && String(f[def.campoFObra] ?? '').trim()) ? (
+        {!disabled && (lista.length > 0 || valorSelect || (def.tipo === 'autocomplete' && String(f[def.campoFObra] ?? '').trim())) ? (
           <button
             type="button"
             onClick={limpiarCampo}
@@ -416,7 +427,7 @@ export default function PptoFiltroCampo({ def, f, onChange, t, opciones, itemLab
             placeholder="Escriba para buscar ítem…"
           />
         ) : (
-          <MultiSelectAdd opts={opts} lista={lista} onChangeLista={patchLista} t={t} labelFn={labelItem} />
+          <MultiSelectAdd opts={opts} lista={lista} onChangeLista={patchLista} t={t} labelFn={labelItem} disabled={disabled} />
         )
       )}
 

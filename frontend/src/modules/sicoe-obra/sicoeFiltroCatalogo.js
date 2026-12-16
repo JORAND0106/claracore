@@ -81,6 +81,7 @@ export const SICOE_FILTRO_CATALOGO = [
   { key: 'semana', label: 'Semana', tipo: 'autocomplete', categoria: 'reporte', campoFObra: 'semana', opcionesKey: 'semanas_opts' },
   { key: 'acta_rpo', label: 'Acta RPO', tipo: 'autocomplete', categoria: 'reporte', campoFObra: 'acta_rpo', opcionesKey: 'actas_opts' },
   { key: 'subcontratista_id', label: 'Subcontratista', tipo: 'select', categoria: 'reporte', campoFObra: 'subcontratista_id', opcionesKey: 'subcontratistas_opts' },
+  { key: 'corte_id', label: 'Corte del subcontratista', tipo: 'select_multi', categoria: 'reporte', campoFObra: 'corte_id', campoFObraLista: 'cortes', opcionesKey: 'cortes_opts' },
   { key: 'editado_por', label: 'Editado por', tipo: 'select_multi', categoria: 'reporte', campoFObra: 'editado_por', campoFObraLista: 'editados_por', opcionesKey: 'editores_opts' },
   { key: 'estado', label: 'Estado del reporte', tipo: 'select', categoria: 'reporte', campoFObra: 'estado', opcionesKey: 'estados_reporte' },
   { key: 'capitulo', label: 'Capítulo', tipo: 'select', categoria: 'item', campoFObra: 'capitulo', opcionesKey: 'capitulos' },
@@ -120,6 +121,10 @@ export function sicoeFSicoeVacios() {
     semana: '',
     acta_rpo: '',
     subcontratista_id: '',
+    corte_id: '',
+    cortes: [],
+    _corteLabels: {},
+    _corteSubById: {},
     editado_por: '',
     editados_por: [],
     _editadoPorLabels: {},
@@ -313,6 +318,12 @@ export function sicoeFiltroChipResumen(def, f, itemLabels = {}) {
       if (named.length > 2) return `${named.slice(0, 2).join(', ')} +${named.length - 2}`
       return named.join(', ')
     }
+    if (def.key === 'corte_id') {
+      const labels = f._corteLabels || {}
+      const named = vals.map((v) => labels[v] || labels[String(v)] || `Corte ${v}`)
+      if (named.length > 2) return `${named.slice(0, 2).join(', ')} +${named.length - 2}`
+      return named.join(', ')
+    }
     if (vals.length > 2) return `${vals.slice(0, 2).join(', ')} +${vals.length - 2}`
     return vals.join(', ')
   }
@@ -327,6 +338,9 @@ export function sicoeFiltroPatchLimpiar(def) {
   }
   if (def.key === 'editado_por') {
     return { editado_por: '', editados_por: [], _editadoPorLabels: {} }
+  }
+  if (def.key === 'corte_id') {
+    return { corte_id: '', cortes: [], _corteLabels: {}, _corteSubById: {} }
   }
   if (def.tipo === 'select_multi' && def.campoFObraLista) {
     return { [def.campoFObra]: '', [def.campoFObraLista]: [] }
@@ -352,6 +366,10 @@ export function sicoeFiltrosToFSicoe(filtros = {}, extras = {}) {
     semana: strVal(f.semana),
     acta_rpo: strVal(f.acta_rpo),
     subcontratista_id: strVal(f.subcontratista_id),
+    corte_id: '',
+    cortes: [],
+    _corteLabels: (f._corteLabels && typeof f._corteLabels === 'object') ? { ...f._corteLabels } : {},
+    _corteSubById: (f._corteSubById && typeof f._corteSubById === 'object') ? { ...f._corteSubById } : {},
     editado_por: '',
     editados_por: [],
     _editadoPorLabels: (f._editadoPorLabels && typeof f._editadoPorLabels === 'object')
@@ -390,6 +408,14 @@ export function sicoeFiltrosToFSicoe(filtros = {}, extras = {}) {
       if (edLista.length === 1) return { editado_por: edLista[0], editados_por: edLista }
       return { editado_por: '', editados_por: edLista }
     })(),
+    ...(() => {
+      const cLista = Array.isArray(f.cortes)
+        ? [...new Set(f.cortes.map((x) => String(x ?? '').trim()).filter(Boolean))]
+        : (hasStr(f.corte_id) ? [strVal(f.corte_id)] : [])
+      if (!cLista.length) return {}
+      if (cLista.length === 1) return { corte_id: cLista[0], cortes: cLista }
+      return { corte_id: '', cortes: cLista }
+    })(),
   }
 }
 
@@ -398,12 +424,21 @@ export function sicoeFSicoeToFiltros(fSicoe = {}) {
   const f = { ...fSicoe }
   const itemsLista = sicoeFiltroValoresLista(sicoeFiltroDef('item'), f)
   const editadosLista = sicoeFiltroValoresLista(sicoeFiltroDef('editado_por'), f)
+  const cortesLista = sicoeFiltroValoresLista(sicoeFiltroDef('corte_id'), f)
   return {
     numero_reporte: strVal(f.numero_reporte),
     numero_registro: strVal(f.numero_registro),
     semana: strVal(f.semana),
     acta_rpo: strVal(f.acta_rpo),
     subcontratista_id: strVal(f.subcontratista_id),
+    corte_id: cortesLista.length === 1 ? cortesLista[0] : '',
+    cortes: cortesLista,
+    _corteLabels: (f._corteLabels && typeof f._corteLabels === 'object')
+      ? { ...f._corteLabels }
+      : {},
+    _corteSubById: (f._corteSubById && typeof f._corteSubById === 'object')
+      ? { ...f._corteSubById }
+      : {},
     editado_por: editadosLista.length === 1 ? editadosLista[0] : '',
     editados_por: editadosLista,
     _editadoPorLabels: (f._editadoPorLabels && typeof f._editadoPorLabels === 'object')
@@ -442,7 +477,10 @@ export function sicoeAppendFSicoeToSearchParams(p, fSicoe, ctx = {}) {
   const f = sicoeFSicoeToFiltros(fSicoe)
   Object.entries(f).forEach(([k, v]) => {
     if (k === 'pendiente_item' || k.startsWith('cantidad') || k.startsWith('costo')) return
+    if (k === 'cortes' || k === 'corte_id' || k === 'editados_por' || k === 'editado_por') return
+    if (k.startsWith('_')) return
     if (v === '' || v == null || v === false) return
+    if (typeof v === 'object') return
     p.append(k, v)
   })
   const itemsChips = ctx.itemsChips ?? sicoeItemsChipsFromFSicoe(fSicoe)
@@ -482,6 +520,17 @@ export function sicoeAppendFSicoeToSearchParams(p, fSicoe, ctx = {}) {
   if (editados.length) {
     p.set('editado_por_filtro', JSON.stringify(editados))
   }
+  const cortes = sicoeFiltroValoresLista(sicoeFiltroDef('corte_id'), fSicoe)
+    .map((x) => parseInt(String(x), 10))
+    .filter((n) => Number.isFinite(n) && n > 0)
+  if (cortes.length) {
+    p.set('cortes_filtro', JSON.stringify(cortes))
+  }
+  // Evitar enviar corte_id suelto del round-trip de filtros (la API usa cortes_filtro).
+  p.delete('corte_id')
+  p.delete('cortes')
+  p.delete('_corteLabels')
+  p.delete('_corteSubById')
   sicoeAppendPanelChecksToSearchParams(p, ctx.panelBundle)
 }
 
@@ -515,10 +564,21 @@ export function sicoeFiltroSnapshot(bundle) {
   const fSicoe = { ...sicoeFSicoeVacios(), ...(b.fSicoe || {}) }
   if (Array.isArray(fSicoe.items)) fSicoe.items = [...fSicoe.items]
   if (Array.isArray(fSicoe.editados_por)) fSicoe.editados_por = [...fSicoe.editados_por]
+  if (Array.isArray(fSicoe.cortes)) fSicoe.cortes = [...fSicoe.cortes]
   if (fSicoe._editadoPorLabels && typeof fSicoe._editadoPorLabels === 'object') {
     fSicoe._editadoPorLabels = { ...fSicoe._editadoPorLabels }
   } else {
     fSicoe._editadoPorLabels = {}
+  }
+  if (fSicoe._corteLabels && typeof fSicoe._corteLabels === 'object') {
+    fSicoe._corteLabels = { ...fSicoe._corteLabels }
+  } else {
+    fSicoe._corteLabels = {}
+  }
+  if (fSicoe._corteSubById && typeof fSicoe._corteSubById === 'object') {
+    fSicoe._corteSubById = { ...fSicoe._corteSubById }
+  } else {
+    fSicoe._corteSubById = {}
   }
   return {
     fSicoe,
@@ -552,8 +612,15 @@ export function sicoeFiltroFromSnapshot(snap) {
     const fSicoe = { ...base, ...snap.fSicoe }
     fSicoe.items = Array.isArray(snap.fSicoe.items) ? [...snap.fSicoe.items] : []
     fSicoe.editados_por = Array.isArray(snap.fSicoe.editados_por) ? [...snap.fSicoe.editados_por] : []
+    fSicoe.cortes = Array.isArray(snap.fSicoe.cortes) ? [...snap.fSicoe.cortes] : []
     fSicoe._editadoPorLabels = (snap.fSicoe._editadoPorLabels && typeof snap.fSicoe._editadoPorLabels === 'object')
       ? { ...snap.fSicoe._editadoPorLabels }
+      : {}
+    fSicoe._corteLabels = (snap.fSicoe._corteLabels && typeof snap.fSicoe._corteLabels === 'object')
+      ? { ...snap.fSicoe._corteLabels }
+      : {}
+    fSicoe._corteSubById = (snap.fSicoe._corteSubById && typeof snap.fSicoe._corteSubById === 'object')
+      ? { ...snap.fSicoe._corteSubById }
       : {}
     return {
       fSicoe,

@@ -38,6 +38,7 @@ export default function SicoeFiltroObraVista({
   avisoCapasY,
   filtroSubcList,
   pkList = [],
+  subcontratistaForzadoId = null,
   busquedaRealizada = false,
   itemLabels = {},
   validacionMasivaPanel = null,
@@ -352,6 +353,7 @@ export default function SicoeFiltroObraVista({
         avisoCapasY={avisoCapasY}
         filtroSubcList={filtroSubcList}
         pkList={pkList}
+        subcontratistaForzadoId={subcontratistaForzadoId}
       />
     </>
   )

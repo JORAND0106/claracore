@@ -68,6 +68,8 @@ export default function SicoeFiltroModal({
   avisoCapasY,
   filtroSubcList = [],
   pkList = [],
+  /** Id de sub forzado (usuario empresa=subcontratista); habilita corte sin mostrar filtro Sub. */
+  subcontratistaForzadoId = null,
 }) {
   const [tab, setTab] = useState('plantillas')
   const [draftF, setDraftF] = useState(sicoeFSicoeVacios())
@@ -111,9 +113,18 @@ export default function SicoeFiltroModal({
     setSeccionesAbiertas(Object.fromEntries(seccionIds.map((sid) => [sid, sid === 'reporte'])))
   }, [open, bundleAplicado, seccionIds])
 
+  const subIdEfectivo = useMemo(() => {
+    const elegido = String(draftF.subcontratista_id || '').trim()
+    if (elegido) return elegido
+    if (subcontratistaForzadoId != null && String(subcontratistaForzadoId).trim()) {
+      return String(subcontratistaForzadoId).trim()
+    }
+    return ''
+  }, [draftF.subcontratista_id, subcontratistaForzadoId])
+
   const cascadeKey = useMemo(
-    () => [draftF.capitulo, draftF.acta_rpo, draftF.semana, draftF.subcontratista_id].join('|'),
-    [draftF.capitulo, draftF.acta_rpo, draftF.semana, draftF.subcontratista_id],
+    () => [draftF.capitulo, draftF.acta_rpo, draftF.semana, subIdEfectivo].join('|'),
+    [draftF.capitulo, draftF.acta_rpo, draftF.semana, subIdEfectivo],
   )
 
   useEffect(() => {
@@ -137,7 +148,7 @@ export default function SicoeFiltroModal({
         capitulo: draftF.capitulo || undefined,
         acta_rpo: draftF.acta_rpo || undefined,
         semana: draftF.semana || undefined,
-        subcontratista_id: draftF.subcontratista_id || undefined,
+        subcontratista_id: subIdEfectivo || undefined,
         omitSubcontratistas: !puedeVerSubcontratista,
       })
         .then((data) => { if (!cancelled) setOpciones(data || {}) })
@@ -147,22 +158,70 @@ export default function SicoeFiltroModal({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [open, contratoId, token, cascadeKey, puedeVerSubcontratista])
+  }, [open, contratoId, token, cascadeKey, puedeVerSubcontratista, draftF.capitulo, draftF.acta_rpo, draftF.semana, subIdEfectivo])
+
+  // Cascada: al cambiar/quitar subcontratista, retirar cortes que ya no le corresponden.
+  useEffect(() => {
+    if (!open) return
+    setDraftF((prev) => {
+      const def = sicoeFiltroDef('corte_id')
+      const vals = sicoeFiltroValoresLista(def, prev)
+      if (!vals.length) return prev
+      if (!subIdEfectivo) {
+        return { ...prev, ...sicoeFiltroPatchLimpiar(def) }
+      }
+      const allowSub = String(subIdEfectivo)
+      const subById = prev._corteSubById || {}
+      const kept = vals.filter((cid) => {
+        const sid = subById[cid] ?? subById[String(cid)]
+        // Sin meta aún (carga inicial): conservar hasta que lleguen opciones.
+        if (sid == null || sid === '') return true
+        return String(sid) === allowSub
+      })
+      if (kept.length === vals.length) return prev
+      if (!kept.length) return { ...prev, ...sicoeFiltroPatchLimpiar(def) }
+      const labels = { ...(prev._corteLabels || {}) }
+      const prunedLabels = {}
+      const prunedSub = {}
+      for (const v of kept) {
+        prunedLabels[v] = labels[v] || labels[String(v)] || `Corte ${v}`
+        const sid = subById[v] ?? subById[String(v)]
+        if (sid != null && sid !== '') prunedSub[v] = sid
+      }
+      return {
+        ...prev,
+        ...sicoeFiltroPatchLista(def, kept),
+        _corteLabels: prunedLabels,
+        _corteSubById: prunedSub,
+      }
+    })
+  }, [open, subIdEfectivo])
 
   const opcionesResueltas = useMemo(() => {
     const subOpts = (filtroSubcList.length ? filtroSubcList : opciones.subcontratistas || []).map((s) => ({
       value: String(s.id),
-      label: s.nombre || String(s.id),
+      label: s.nombre || s.razon_social || String(s.id),
     }))
     const editoresOpts = (opciones.editores || []).map((u) => {
       const id = String(u.id ?? '').trim()
       const nom = String(u.nombre || '').trim() || `Usuario ${id}`
       return { value: id, label: nom, descripcion: nom }
     }).filter((o) => o.value)
+    const cortesOpts = (opciones.cortes || []).map((c) => {
+      const id = String(c.id ?? c.value ?? '').trim()
+      if (!id) return null
+      return {
+        value: id,
+        label: String(c.label || `Corte ${id}`).trim(),
+        descripcion: c.subcontratista_nombre || '',
+        subcontratista_id: c.subcontratista_id != null ? String(c.subcontratista_id) : '',
+      }
+    }).filter(Boolean)
     return {
       ...opciones,
       subcontratistas_opts: subOpts,
       editores_opts: editoresOpts,
+      cortes_opts: cortesOpts,
       estados_reporte: estadosReporte.map((e) => ({ value: e, label: e })),
       etiquetas_validacion: etiquetasValidacion.map((e) => ({ value: e, label: e })),
       capitulos: (opciones.capitulos || []).map((c) => ({ value: c, label: c })),
@@ -629,6 +688,51 @@ export default function SicoeFiltroModal({
                                   capitulo={draftF.capitulo}
                                   semana={draftF.semana}
                                   opcionesLocales={opcionesResueltas.items_opciones}
+                                />
+                              </div>
+                            ) : def.key === 'corte_id' ? (
+                              <div
+                                title={
+                                  subIdEfectivo
+                                    ? undefined
+                                    : 'Elija primero el subcontratista'
+                                }
+                                style={{ opacity: subIdEfectivo ? 1 : 0.55 }}
+                              >
+                                <PptoFiltroCampo
+                                  def={def}
+                                  f={draftF}
+                                  onChange={(patch) => {
+                                    if (!subIdEfectivo) return
+                                    setDraftF((prev) => {
+                                      const next = { ...prev, ...patch }
+                                      const vals = sicoeFiltroValoresLista(def, next)
+                                      const labels = { ...(prev._corteLabels || {}) }
+                                      const subBy = { ...(prev._corteSubById || {}) }
+                                      for (const o of opcionesResueltas.cortes_opts || []) {
+                                        if (!o?.value) continue
+                                        labels[String(o.value)] = o.label || String(o.value)
+                                        if (o.subcontratista_id) {
+                                          subBy[String(o.value)] = String(o.subcontratista_id)
+                                        }
+                                      }
+                                      const prunedL = {}
+                                      const prunedS = {}
+                                      for (const v of vals) {
+                                        const k = String(v)
+                                        prunedL[k] = labels[k] || prev._corteLabels?.[k] || `Corte ${k}`
+                                        prunedS[k] = subBy[k] || prev._corteSubById?.[k] || subIdEfectivo
+                                      }
+                                      next._corteLabels = prunedL
+                                      next._corteSubById = prunedS
+                                      return next
+                                    })
+                                  }}
+                                  t={t}
+                                  opciones={subIdEfectivo ? opcionesResueltas : { ...opcionesResueltas, cortes_opts: [] }}
+                                  itemLabels={itemLabels}
+                                  catalogHelpers={sicoeCatalogHelpers}
+                                  disabled={!subIdEfectivo}
                                 />
                               </div>
                             ) : (

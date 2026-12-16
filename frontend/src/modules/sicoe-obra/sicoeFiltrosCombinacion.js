@@ -58,6 +58,13 @@ export function sicoeAplicarFiltrosCombinados(regs, filtros = {}, {
     const eid = Number(filtros.editado_por_id)
     out = out.filter((r) => Number(r?.editado_por_id) === eid)
   }
+  const corteIds = Array.isArray(filtros.corte_ids)
+    ? filtros.corte_ids.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0)
+    : (filtros.corte_id != null ? [Number(filtros.corte_id)].filter((n) => Number.isFinite(n) && n > 0) : [])
+  if (corteIds.length) {
+    const set = new Set(corteIds)
+    out = out.filter((r) => set.has(Number(r?.corte_id)))
+  }
   if (Array.isArray(filtros.capas) && filtros.capas.length && typeof cumpleCapa === 'function') {
     out = out.filter((r) => sicoeRegistroCumpleCapasAgrupadas(r, filtros.capas, cumpleCapa))
   }

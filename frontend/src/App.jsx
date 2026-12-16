@@ -13092,6 +13092,15 @@ function ModuloSicoeObra({
       semana: fNorm.semana ?? null,
       acta_rpo: fNorm.acta_rpo ?? null,
       subcontratista_id: fNorm.subcontratista_id ?? null,
+      cortes_filtro: (() => {
+        const cortes = Array.isArray(fNorm.cortes) && fNorm.cortes.length
+          ? fNorm.cortes
+          : (fNorm.corte_id ? [fNorm.corte_id] : [])
+        const ids = cortes
+          .map((x) => parseInt(String(x), 10))
+          .filter((n) => Number.isFinite(n) && n > 0)
+        return ids.length ? JSON.stringify(ids) : null
+      })(),
       capitulo: fNorm.capitulo ?? null,
       item: itemMasivo,
       items_filtro: itemsFiltroMasivo,
@@ -15670,6 +15679,9 @@ function ModuloSicoeObra({
         avisoCapasY={sicoeAvisoCapasYImposibleMismoNivel}
         filtroSubcList={filtroSubcList}
         pkList={sicoePkList}
+        subcontratistaForzadoId={
+          usuarioAisladoPorEmpresaSub(usuario) ? (subIdUsuario || null) : null
+        }
         busquedaRealizada={busquedaRealizada}
         chipsSuaves={sicoeModuloVista === 'cantidades_item' || sicoeModuloVista === 'ejecucion_consolidada'}
         extraActions={

@@ -64,7 +64,11 @@ export async function fetchSicoeFiltrosOpciones(contratoId, token, ctx = {}) {
   if (ctx.semana) pCap.set('semana', ctx.semana)
   if (ctx.subcontratista_id) pCap.set('subcontratista_id', ctx.subcontratista_id)
 
-  const [caps, tc, actas, subc, semanas, actasFiltro, comps, editores] = await Promise.all([
+  const pCortes = new URLSearchParams()
+  if (ctx.subcontratista_id) pCortes.set('subcontratista_id', ctx.subcontratista_id)
+  if (ctx.subcontratistas_filtro) pCortes.set('subcontratistas_filtro', ctx.subcontratistas_filtro)
+
+  const [caps, tc, actas, subc, semanas, actasFiltro, comps, editores, cortes] = await Promise.all([
     fetch(`${API}/sicoe-obra/${contratoId}/filtros/capitulos?${pCap}`, { headers: hdrs })
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => []),
@@ -89,6 +93,11 @@ export async function fetchSicoeFiltrosOpciones(contratoId, token, ctx = {}) {
     fetch(`${API}/sicoe-obra/${contratoId}/filtros/usuarios-editores`, { headers: hdrs })
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => []),
+    (ctx.subcontratista_id || ctx.subcontratistas_filtro)
+      ? fetch(`${API}/sicoe-obra/${contratoId}/filtros/cortes?${pCortes}`, { headers: hdrs })
+          .then((r) => (r.ok ? r.json() : []))
+          .catch(() => [])
+      : Promise.resolve([]),
   ])
 
   // Prefetch acotado (capítulo/acta/semana). La búsqueda libre de ítem sin capítulo
@@ -125,6 +134,7 @@ export async function fetchSicoeFiltrosOpciones(contratoId, token, ctx = {}) {
     actas: actasRpo,
     subcontratistas: Array.isArray(subc) ? subc : [],
     editores: Array.isArray(editores) ? editores : [],
+    cortes: Array.isArray(cortes) ? cortes : [],
     items_opciones: Array.isArray(items)
       ? items.map((s) => ({
           item: s.item_numero ?? s.item,
