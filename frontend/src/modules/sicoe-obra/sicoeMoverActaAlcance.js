@@ -62,6 +62,13 @@ export function sicoeBundleToMoverActaFiltroPayload(bundle) {
     base.editado_por_filtro = JSON.stringify(editados)
   }
 
+  const cortes = sicoeFiltroValoresLista(sicoeFiltroDef('corte_id'), fNorm)
+    .map((x) => parseInt(String(x), 10))
+    .filter((n) => Number.isFinite(n) && n > 0)
+  if (cortes.length) {
+    base.cortes_filtro = JSON.stringify(cortes)
+  }
+
   const competencia = strVal(fNorm.competencia)
   if (competencia) base.competencia = competencia
 

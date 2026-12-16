@@ -70,6 +70,15 @@ export function sicoeBundleToReasignarPayload(bundle) {
     semana: asIntOrNull(fNorm.semana),
     acta_rpo: asIntOrNull(fNorm.acta_rpo),
     subcontratista_id: asIntOrNull(fNorm.subcontratista_id),
+    cortes_filtro: (() => {
+      const cortes = Array.isArray(fNorm.cortes) && fNorm.cortes.length
+        ? fNorm.cortes
+        : (fNorm.corte_id ? [fNorm.corte_id] : [])
+      const ids = cortes
+        .map((x) => parseInt(String(x), 10))
+        .filter((n) => Number.isFinite(n) && n > 0)
+      return ids.length ? JSON.stringify(ids) : null
+    })(),
     capitulo: fNorm.capitulo || null,
     item: itemMasivo,
     items_filtro: itemsFiltroMasivo,

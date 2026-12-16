@@ -205,3 +205,29 @@ describe('filtro Editado por', () => {
     assert.equal(p.get('editado_por_filtro'), JSON.stringify([12, 34]))
   })
 })
+
+describe('filtro Corte del subcontratista', () => {
+  it('está en catálogo reporte como select_multi tras subcontratista', () => {
+    const def = sicoeFiltroDef('corte_id')
+    assert.equal(def?.categoria, 'reporte')
+    assert.equal(def?.tipo, 'select_multi')
+    assert.equal(def?.campoFObraLista, 'cortes')
+    assert.equal(def?.opcionesKey, 'cortes_opts')
+    assert.equal(def?.label, 'Corte del subcontratista')
+  })
+
+  it('envía cortes_filtro JSON y round-trip', () => {
+    const def = sicoeFiltroDef('corte_id')
+    const f = sicoeFiltrosToFSicoe({
+      cortes: ['10', '20'],
+      _corteLabels: { 10: 'Corte No. 1', 20: 'Corte No. 2' },
+    })
+    assert.equal(sicoeFiltroTieneValor(def, f), true)
+    const round = sicoeFSicoeToFiltros(f)
+    assert.deepEqual(round.cortes, ['10', '20'])
+    const p = new URLSearchParams()
+    sicoeAppendFSicoeToSearchParams(p, f)
+    assert.equal(p.get('cortes_filtro'), JSON.stringify([10, 20]))
+    assert.equal(p.get('corte_id'), null)
+  })
+})
