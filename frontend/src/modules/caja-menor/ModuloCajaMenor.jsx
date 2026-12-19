@@ -708,6 +708,12 @@ export default function ModuloCajaMenor({
           onEditarGasto={editarGasto}
           onGuardarGasto={guardarGasto}
           onDocumento={completarTercero}
+          onBuscarTerceros={(q) => api.buscarTerceros(contratoId, q)}
+          onElegirTercero={(op) => setGasto((prev) => prev ? {
+            ...prev,
+            tercero_documento: op.documento,
+            tercero_razon_social: op.razon_social,
+          } : prev)}
           onTomarRecibo={tomarRecibo}
           onVerSoporte={verSoporte}
           onAprobar={async (row) => {

@@ -8,6 +8,7 @@ import CajaMenorLogo from './CajaMenorLogo'
 import { ETIQUETA_ESTADO, dinero, fmtPct, hoyColombia } from './cajaMenorCalc'
 import { comprimirImagen } from './cajaMenorImagen'
 import { manejarTeclaCajaMenor } from './cajaMenorTeclado'
+import TerceroCampo from './TerceroCampo'
 import { formatearDescripcion, revisarDescripcion } from './cajaMenorLenguaje'
 
 const CM_CSS = `
@@ -461,7 +462,7 @@ export default function CajaMenorDetalle(props) {
     onVolverCajas, onEliminarCaja, onExcel, onPdf, onCierre, onGuardarMeta,
     onAbrirPanel, onCerrarPanel, onVolverVista,
     setIngreso, onGuardarIngreso, onEliminarIngreso,
-    setGasto, onGuardarGasto, onNuevoGasto, onEditarGasto, onDocumento, onTomarRecibo,
+    setGasto, onGuardarGasto, onNuevoGasto, onEditarGasto, onDocumento, onElegirTercero, onBuscarTerceros, onTomarRecibo,
     onAprobar, onPedirRechazo, setRechazo, onConfirmarRechazo, onEliminarGasto,
     onVerSoporte, onCerrarAviso,
   } = props
@@ -703,7 +704,7 @@ export default function CajaMenorDetalle(props) {
                 neto={neto} preview={preview} rechazo={rechazo} setRechazo={setRechazo}
                 ocupado={ocupado} borrarId={borrarId} enLegalizacion={caja?.estado === 'en_legalizacion'}
                 onNuevo={onNuevoGasto} onEditar={onEditarGasto} onGuardar={() => onGuardarGasto(false)}
-                onDocumento={onDocumento} onTomar={onTomarRecibo} onVer={onVerSoporte}
+                onDocumento={onDocumento} onElegirTercero={onElegirTercero} onBuscarTerceros={onBuscarTerceros} onTomar={onTomarRecibo} onVer={onVerSoporte}
                 onAprobar={onAprobar} onPedirRechazo={onPedirRechazo} onConfirmarRechazo={onConfirmarRechazo}
                 onEliminar={onEliminarGasto}
               />
@@ -926,7 +927,7 @@ function PanelGastos(props) {
   const {
     t, movil, leyendo, api, contratoId, caja, gastos, acceso, ind, vista, gasto, setGasto, neto, preview,
     rechazo, setRechazo, ocupado, borrarId, enLegalizacion, onNuevo, onEditar, onGuardar,
-    onDocumento, onTomar, onVer, onAprobar, onPedirRechazo, onConfirmarRechazo, onEliminar,
+    onDocumento, onElegirTercero, onBuscarTerceros, onTomar, onVer, onAprobar, onPedirRechazo, onConfirmarRechazo, onEliminar,
   } = props
   const inputArchivo = useRef(null)
   const inputCamara = useRef(null)
@@ -956,7 +957,7 @@ function PanelGastos(props) {
     return (
       <div className="cm-teclado" onKeyDown={manejarTeclaCajaMenor} style={{ display: 'grid', gridTemplateColumns: movil ? '1fr' : 'minmax(220px, 340px) 1fr', gap: 16 }}>
         <div style={{ gridColumn: movil ? '1' : '2', gridRow: '1', minWidth: 0 }}>
-          <FormularioGasto t={t} movil={movil} gasto={gasto} setGasto={setGasto} neto={neto} leyendo={leyendo} onDocumento={onDocumento} />
+          <FormularioGasto t={t} movil={movil} gasto={gasto} setGasto={setGasto} neto={neto} leyendo={leyendo} onDocumento={onDocumento} onElegirTercero={onElegirTercero} onBuscarTerceros={onBuscarTerceros} />
         </div>
         <div style={{ gridColumn: '1', gridRow: movil ? '2' : '1 / span 2', minWidth: 0 }}>
           <ZonaSoporte t={t} file={gasto.file} onSoltar={onTomar}>
@@ -1264,7 +1265,7 @@ function CampoDescripcion({ t, gasto, setGasto }) {
   )
 }
 
-function FormularioGasto({ t, movil, gasto, setGasto, neto, leyendo, onDocumento }) {
+function FormularioGasto({ t, movil, gasto, setGasto, neto, leyendo, onDocumento, onElegirTercero, onBuscarTerceros }) {
   const set = (clave) => (e) => setGasto({ ...gasto, [clave]: e.target.value })
   const setMoneda = (clave) => (e) => setGasto({ ...gasto, [clave]: String(e.target.value || '').replace(/\D/g, '') })
   const columnas = movil ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)'
@@ -1321,8 +1322,28 @@ function FormularioGasto({ t, movil, gasto, setGasto, neto, leyendo, onDocumento
         <div style={{ display: 'grid', gridTemplateColumns: columnas, gap: 8, minWidth: 0 }}>
           {texto('fecha', 'Fecha', 'date', undefined, { orden: '1' })}
           {texto('documento_no', 'Documento No.', 'text', undefined, { orden: '2' })}
-          {texto('tercero_razon_social', 'Razón Social', 'text', movil ? 'auto' : '1 / -1', { orden: '3' })}
-          {texto('tercero_documento', 'NIT o cédula', 'text', undefined, { orden: '4' })}
+          <TerceroCampo
+            t={t}
+            label="Razón Social"
+            orden="3"
+            span={movil ? 'auto' : '1 / -1'}
+            value={gasto.tercero_razon_social}
+            style={estiloSuave(t, gasto, 'tercero_razon_social')}
+            buscar={onBuscarTerceros}
+            onChange={(valor) => setGasto({ ...gasto, tercero_razon_social: valor })}
+            onElegir={onElegirTercero}
+          />
+          <TerceroCampo
+            t={t}
+            label="NIT o cédula"
+            orden="4"
+            value={gasto.tercero_documento}
+            style={estiloSuave(t, gasto, 'tercero_documento')}
+            buscar={onBuscarTerceros}
+            onChange={(valor) => setGasto({ ...gasto, tercero_documento: valor })}
+            onElegir={onElegirTercero}
+            onBlur={() => onDocumento(gasto.tercero_documento)}
+          />
           {texto('centro_costos', 'Centro de costos', 'text', undefined, { saltar: true })}
         </div>
       </section>

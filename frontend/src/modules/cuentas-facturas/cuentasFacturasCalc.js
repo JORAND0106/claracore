@@ -22,6 +22,50 @@ export function valorNeto(bruto, iva, retenciones, impuesto, otros) {
   return dinero(bruto) + dinero(iva) + dinero(impuesto) - dinero(retenciones) - dinero(otros)
 }
 
+export function lineaDesdeArchivo(file, tipoId) {
+  return {
+    clave: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 8)}`,
+    archivo: file,
+    preview: URL.createObjectURL(file),
+    leyendo: true,
+    tipo_id: tipoId || '',
+    fecha_documento: hoyColombia(),
+    numero_documento: '',
+    tercero_documento: '',
+    tercero_razon_social: '',
+    descripcion: '',
+    observaciones: '',
+    valor_bruto: '',
+    iva: '',
+    retenciones: '',
+    impuesto_consumo: '',
+    otros_deducibles: '',
+    fecha_limite_pago: '',
+    ficha: [],
+    anexos: {},
+    soportes: [],
+    duplicado: false,
+    error: '',
+  }
+}
+
+export function faltantesLinea(linea) {
+  const faltan = []
+  if (!linea?.tipo_id) faltan.push('Tipo')
+  if (!String(linea?.fecha_documento || '').trim()) faltan.push('Fecha')
+  if (!String(linea?.numero_documento || '').trim()) faltan.push('Número')
+  if (!String(linea?.tercero_documento || '').trim()) faltan.push('NIT')
+  if (!String(linea?.tercero_razon_social || '').trim()) faltan.push('Razón social')
+  if (!String(linea?.descripcion || '').trim()) faltan.push('Descripción')
+  if (!linea?.archivo) faltan.push('Archivo')
+  for (const anexo of linea?.ficha || []) {
+    if (!anexo?.obligatorio) continue
+    const cargado = anexo.estado === 'cargado' || Boolean(linea?.anexos?.[anexo.tipo_anexo_id])
+    if (!cargado) faltan.push(anexo.nombre || 'Anexo')
+  }
+  return faltan
+}
+
 export function hoyColombia(fecha = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Bogota',

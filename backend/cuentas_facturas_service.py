@@ -51,6 +51,7 @@ _MIMES = {
     "text/xml",
     "application/xml",
 }
+_MIMES_SOPORTE = {"application/pdf", "image/jpeg", "image/png"}
 _MAX = 12_000_000
 
 
@@ -200,6 +201,27 @@ def _anexos(sb, contrato_id: int, radicado_id: int) -> list:
     )
 
 
+def _soportes(sb, contrato_id: int, radicado_id: int) -> list:
+    filas = _rows(
+        sb.table("cuentas_facturas_soporte")
+        .select("*")
+        .eq("contrato_id", int(contrato_id))
+        .eq("radicado_id", int(radicado_id))
+        .execute()
+    )
+    filas.sort(key=lambda f: str(f.get("cargado_en") or ""))
+    return filas
+
+
+def _soportes_publicos(filas: list) -> list:
+    out = []
+    for fila in filas or []:
+        limpio = dict(fila)
+        limpio.pop("blob", None)
+        out.append(limpio)
+    return out
+
+
 def _publico(doc: dict, destinos: list, hoy, duplicado: bool) -> dict:
     out = dict(doc)
     out.pop("archivo_blob", None)
@@ -315,6 +337,7 @@ def obtener(sb, user, contrato_id: int, radicado_id: int) -> dict:
     doc = _doc(sb, contrato_id, radicado_id)
     _exigir_visible(sb, user, contrato_id, doc, True)
     doc["anexos"] = _anexos(sb, contrato_id, radicado_id)
+    doc["soportes"] = _soportes(sb, contrato_id, radicado_id)
     doc["historial"] = _rows(
         sb.table("cuentas_facturas_historial")
         .select("*")
@@ -326,6 +349,7 @@ def obtener(sb, user, contrato_id: int, radicado_id: int) -> dict:
     dup = buscar_duplicado(_radicados(sb, contrato_id), doc.get("documento_norm"), doc.get("numero_documento"), excluir_id=doc.get("id"))
     publico = _publico(doc, dest, hoy_colombia(), bool(dup))
     publico["historial"] = doc["historial"]
+    publico["soportes"] = _soportes_publicos(doc.get("soportes") or [])
     ctx = _ctx(sb, user, contrato_id)
     publico["puede_validar"] = ctx["puede_validar"] and doc.get("estado") == "radicado"
     publico["puede_aprobar"] = puede_aprobar(
@@ -467,6 +491,13 @@ def eliminar_tipo(sb, user, contrato_id: int, tipo_id: int) -> dict:
         sb.table("cuentas_facturas_tipo").delete().eq("id", int(tipo_id)).eq("contrato_id", int(contrato_id)).execute()
     _log_cambio(user, _contrato(sb, contrato_id), "ELIMINAR", "cuentas_facturas_tipo", int(tipo_id), f"Tipo {tipo.get('nombre')}", {"nombre": tipo.get("nombre")}, {})
     return {"ok": True}
+
+
+def sugerir_terceros(sb, user, contrato_id: int, consulta: str) -> list:
+    require_permiso_cuentas_facturas(user, "ver", contrato_id)
+    from caja_menor_service import sugerir_terceros as sugerir
+
+    return sugerir(sb, consulta)
 
 
 def ficha(sb, user, contrato_id: int, documento: str, tipo_id: int) -> dict:
@@ -640,17 +671,23 @@ def _upsert_tercero(sb, user, documento: str, razon: str) -> tuple:
     return int(creado["id"]), nit, display, razon[:200]
 
 
-def crear(sb, user, contrato_id, campos, archivo, anexos_archivo: dict, *, storage=None) -> dict:
+def crear(sb, user, contrato_id, campos, archivo, anexos_archivo: dict, *, storage=None, soportes=None) -> dict:
     require_permiso_cuentas_facturas(user, "crear", contrato_id)
-    return _guardar(sb, user, contrato_id, None, campos, archivo, anexos_archivo or {}, storage=storage)
+    return _guardar(
+        sb, user, contrato_id, None, campos, archivo, anexos_archivo or {},
+        storage=storage, soportes=soportes or [],
+    )
 
 
-def actualizar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo: dict, *, storage=None) -> dict:
+def actualizar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo: dict, *, storage=None, soportes=None) -> dict:
     require_permiso_cuentas_facturas(user, "crear", contrato_id)
-    return _guardar(sb, user, contrato_id, int(radicado_id), campos, archivo, anexos_archivo or {}, storage=storage)
+    return _guardar(
+        sb, user, contrato_id, int(radicado_id), campos, archivo, anexos_archivo or {},
+        storage=storage, soportes=soportes or [],
+    )
 
 
-def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo, *, storage=None) -> dict:
+def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo, *, storage=None, soportes=None) -> dict:
     campos = campos or {}
     tipo = _tipo(sb, contrato_id, campos.get("tipo_id"))
     checklist = _checklist(sb, contrato_id, tipo["id"])
@@ -768,6 +805,8 @@ def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo
             "vence_en": pieza.get("vence_en"),
             "desde_ficha": bool(pieza.get("desde_ficha")),
         }).execute()
+    for soporte in soportes or []:
+        _insertar_soporte(sb, user, contrato_id, rid, soporte, store)
     _historial(sb, user, contrato_id, rid, "RADICAR", antes.get("estado"), "radicado", "")
     _log_cambio(
         user, _contrato(sb, contrato_id), accion, "cuentas_facturas_radicado", rid,
@@ -945,14 +984,14 @@ def aprobar(sb, user, contrato_id, radicado_id, *, storage=None) -> dict:
         except Exception:
             principal = None
     anexos_bin = []
-    for anexo in doc["anexos"]:
+    for anexo in list(doc["anexos"]) + _soportes(sb, contrato_id, radicado_id):
         if not anexo.get("blob"):
             continue
         try:
             anexos_bin.append({
                 "data": store.read(anexo["blob"]),
                 "mime": anexo.get("mime") or "",
-                "nombre": anexo.get("nombre") or "",
+                "nombre": anexo.get("nombre") or anexo.get("archivo_nombre") or "",
             })
         except Exception:
             continue
@@ -1031,6 +1070,7 @@ def eliminar(sb, user, contrato_id, radicado_id) -> dict:
     if int(doc.get("radicado_por") or 0) != _uid(user) and not es_desarrollador_usuario(user):
         raise ValueError("Solo quien radicó puede eliminar el documento.")
     sb.table("cuentas_facturas_anexo").delete().eq("radicado_id", int(radicado_id)).eq("contrato_id", int(contrato_id)).execute()
+    sb.table("cuentas_facturas_soporte").delete().eq("radicado_id", int(radicado_id)).eq("contrato_id", int(contrato_id)).execute()
     sb.table("cuentas_facturas_destinatario").delete().eq("radicado_id", int(radicado_id)).eq("contrato_id", int(contrato_id)).execute()
     sb.table("cuentas_facturas_historial").delete().eq("radicado_id", int(radicado_id)).eq("contrato_id", int(contrato_id)).execute()
     sb.table("cuentas_facturas_radicado").delete().eq("id", int(radicado_id)).eq("contrato_id", int(contrato_id)).execute()
@@ -1051,6 +1091,73 @@ def archivo(sb, user, contrato_id, radicado_id, *, storage=None):
         raise ValueError("Archivo no encontrado.")
     data = _storage(storage).read(doc["archivo_blob"])
     return data, doc.get("archivo_mime") or "application/octet-stream", doc.get("archivo_nombre") or "documento"
+
+
+def _leer_soporte_extra(archivo) -> tuple:
+    if not archivo:
+        raise ValueError("Falta el soporte.")
+    data, mime, nombre = archivo
+    if not data:
+        raise ValueError("Falta el soporte.")
+    if len(data) > _MAX:
+        raise ValueError("El archivo supera el tamaño permitido.")
+    mime = _mime(mime, nombre)
+    bajo = str(nombre or "").lower()
+    if mime not in _MIMES_SOPORTE and not bajo.endswith((".pdf", ".png", ".jpg", ".jpeg")):
+        raise ValueError("El soporte debe ser PNG, JPG o PDF.")
+    if mime not in _MIMES_SOPORTE:
+        mime = "application/pdf" if bajo.endswith(".pdf") else ("image/png" if bajo.endswith(".png") else "image/jpeg")
+    return data, mime, nombre or "soporte"
+
+
+def _insertar_soporte(sb, user, contrato_id, radicado_id, archivo, store) -> dict:
+    data, mime, nombre = _leer_soporte_extra(archivo)
+    path = store.save(contrato_id, radicado_id, "soporte", data, mime, nombre)
+    ahora = _ahora()
+    creado = _first(sb.table("cuentas_facturas_soporte").insert({
+        "contrato_id": int(contrato_id),
+        "radicado_id": int(radicado_id),
+        "nombre": str(nombre or "soporte")[:120],
+        "blob": path,
+        "mime": mime,
+        "archivo_nombre": nombre,
+        "cargado_en": ahora,
+        "cargado_por": _uid(user),
+        "cargado_nombre": _nombre_usuario(user),
+    }).execute())
+    _log_cambio(
+        user, _contrato(sb, contrato_id), "CREAR", "cuentas_facturas_soporte", int(creado["id"]),
+        f"Soporte {nombre}", {}, {"nombre": nombre, "radicado_id": int(radicado_id)},
+    )
+    return creado
+
+
+def agregar_soporte(sb, user, contrato_id, radicado_id, archivo, *, storage=None) -> dict:
+    require_permiso_cuentas_facturas(user, "ver", contrato_id)
+    doc = _doc(sb, contrato_id, radicado_id)
+    _exigir_visible(sb, user, contrato_id, doc, True)
+    if doc.get("estado") == "aprobado":
+        raise ValueError("El documento aprobado no admite soportes nuevos.")
+    _insertar_soporte(sb, user, contrato_id, int(radicado_id), archivo, _storage(storage))
+    return obtener(sb, user, contrato_id, radicado_id)
+
+
+def soporte_archivo(sb, user, contrato_id, radicado_id, soporte_id, *, storage=None):
+    require_permiso_cuentas_facturas(user, "ver", contrato_id)
+    doc = _doc(sb, contrato_id, radicado_id)
+    _exigir_visible(sb, user, contrato_id, doc, True)
+    row = _first(
+        sb.table("cuentas_facturas_soporte")
+        .select("*")
+        .eq("id", int(soporte_id))
+        .eq("radicado_id", int(radicado_id))
+        .eq("contrato_id", int(contrato_id))
+        .limit(1)
+        .execute()
+    )
+    if not row or not row.get("blob"):
+        raise ValueError("Soporte no encontrado.")
+    return _storage(storage).read(row["blob"]), row.get("mime") or "application/octet-stream", row.get("archivo_nombre") or "soporte"
 
 
 def anexo_archivo(sb, user, contrato_id, radicado_id, anexo_id, *, storage=None):

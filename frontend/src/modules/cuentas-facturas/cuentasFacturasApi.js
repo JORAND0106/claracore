@@ -70,6 +70,10 @@ export function createCuentasFacturasApi(token) {
     ),
     borrarTipo: (contratoId, id) => json(`/${contratoId}/tipos/${id}`, 'DELETE'),
     administradores: (contratoId) => json(`/${contratoId}/administradores`, 'GET'),
+    terceros: (contratoId, q) => json(
+      `/${contratoId}/terceros?q=${encodeURIComponent(q || '')}`,
+      'GET',
+    ),
     ficha: (contratoId, documento, tipoId) => json(
       `/${contratoId}/ficha?documento=${encodeURIComponent(documento || '')}&tipo_id=${tipoId || 0}`,
       'GET',
@@ -96,10 +100,19 @@ export function createCuentasFacturasApi(token) {
       `/${contratoId}/radicados/${id}/autorizacion`,
       `autorizacion-${numero || id}.pdf`,
     ),
-    abrir: async (contratoId, id, anexoId) => {
-      const path = anexoId
-        ? `/${contratoId}/radicados/${id}/anexos/${anexoId}`
-        : `/${contratoId}/radicados/${id}/archivo`
+    soporte: (contratoId, id, archivo) => {
+      const fd = new FormData()
+      fd.append('soporte', archivo)
+      return fetch(`${API_BASE}/cuentas-facturas/${contratoId}/radicados/${id}/soportes`, {
+        method: 'POST', headers: auth(), body: fd,
+      }).then(leer)
+    },
+    abrir: async (contratoId, id, anexoId, soporteId) => {
+      const path = soporteId
+        ? `/${contratoId}/radicados/${id}/soportes/${soporteId}`
+        : anexoId
+          ? `/${contratoId}/radicados/${id}/anexos/${anexoId}`
+          : `/${contratoId}/radicados/${id}/archivo`
       const res = await fetch(`${API_BASE}/cuentas-facturas${path}`, { headers: auth() })
       if (!res.ok) throw new Error('No se pudo abrir el archivo.')
       const url = URL.createObjectURL(await res.blob())
