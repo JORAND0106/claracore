@@ -425,6 +425,45 @@ def listar_responsables(sb, user, contrato_id: int) -> list:
     return out
 
 
+def _texto_tercero(valor: str) -> str:
+    import unicodedata
+
+    texto = unicodedata.normalize("NFD", str(valor or ""))
+    texto = "".join(c for c in texto if unicodedata.category(c) != "Mn")
+    return " ".join(texto.lower().split())
+
+
+def sugerir_terceros(sb, consulta: str, limite: int = 8) -> list:
+    """Terceros de la base única cuyo NIT o razón social coinciden con lo digitado."""
+    q = _texto_tercero(consulta)
+    digitos = "".join(c for c in str(consulta or "") if c.isdigit())
+    if len(q) < 2 and len(digitos) < 2:
+        return []
+    filas = _rows(
+        sb.table("caja_menor_tercero")
+        .select("id, documento_norm, documento_display, razon_social")
+        .execute()
+    )
+    out = []
+    for fila in filas:
+        doc = str(fila.get("documento_norm") or "")
+        razon = _texto_tercero(fila.get("razon_social"))
+        if (digitos and digitos in doc) or (q and (q in razon or q in doc)):
+            out.append({
+                "id": fila.get("id"),
+                "documento": fila.get("documento_display") or doc,
+                "documento_norm": doc,
+                "razon_social": fila.get("razon_social") or "",
+            })
+    out.sort(key=lambda r: _texto_tercero(r.get("razon_social")))
+    return out[: max(1, int(limite or 8))]
+
+
+def buscar_terceros(sb, user, contrato_id: int, consulta: str) -> dict:
+    require_permiso_caja_menor(user, "ver", contrato_id)
+    return {"terceros": sugerir_terceros(sb, consulta)}
+
+
 def buscar_tercero(sb, user, contrato_id: int, documento: str) -> dict:
     require_permiso_caja_menor(user, "ver", contrato_id)
     norm = normalizar_documento(documento)

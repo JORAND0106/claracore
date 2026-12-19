@@ -71,6 +71,13 @@ export function createCajaMenorApi(token) {
       `/${contratoId}/terceros?documento=${encodeURIComponent(documento || '')}`,
       'GET',
     ),
+    buscarTerceros: async (contratoId, q) => {
+      const data = await json(
+        `/${contratoId}/terceros?q=${encodeURIComponent(q || '')}`,
+        'GET',
+      )
+      return data?.terceros || []
+    },
     detalle: (contratoId, cajaId) => json(`/${contratoId}/cajas/${cajaId}`, 'GET'),
     crear: (contratoId, responsableId) => json(`/${contratoId}/cajas`, 'POST', { responsable_id: responsableId }),
     meta: (contratoId, cajaId, body) => json(`/${contratoId}/cajas/${cajaId}`, 'PATCH', body),

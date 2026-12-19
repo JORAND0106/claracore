@@ -94,7 +94,14 @@ async def _formulario(request: Request) -> tuple:
         if not data:
             continue
         anexos[str(clave).split("_", 1)[1]] = (data, item.content_type, item.filename)
-    return campos, principal, anexos
+    soportes = []
+    for item in form.getlist("soporte"):
+        if item is None or not hasattr(item, "read"):
+            continue
+        data = await item.read()
+        if data:
+            soportes.append((data, item.content_type, item.filename))
+    return campos, principal, anexos, soportes
 
 
 @router.get("/{contrato_id}/radicados")
@@ -134,8 +141,8 @@ def detalle(contrato_id: int, radicado_id: int, current_user=Depends(get_current
 async def radicar(contrato_id: int, request: Request, current_user=Depends(get_current_user)):
     _contrato(current_user, contrato_id)
     try:
-        campos, archivo, anexos = await _formulario(request)
-        return _svc().crear(_sb(), current_user, contrato_id, campos, archivo, anexos)
+        campos, archivo, anexos, soportes = await _formulario(request)
+        return _svc().crear(_sb(), current_user, contrato_id, campos, archivo, anexos, soportes=soportes)
     except Exception as exc:
         raise _http(exc) from exc
 
@@ -144,8 +151,10 @@ async def radicar(contrato_id: int, request: Request, current_user=Depends(get_c
 async def corregir(contrato_id: int, radicado_id: int, request: Request, current_user=Depends(get_current_user)):
     _contrato(current_user, contrato_id)
     try:
-        campos, archivo, anexos = await _formulario(request)
-        return _svc().actualizar(_sb(), current_user, contrato_id, radicado_id, campos, archivo, anexos)
+        campos, archivo, anexos, soportes = await _formulario(request)
+        return _svc().actualizar(
+            _sb(), current_user, contrato_id, radicado_id, campos, archivo, anexos, soportes=soportes,
+        )
     except Exception as exc:
         raise _http(exc) from exc
 
@@ -191,6 +200,32 @@ def archivo(contrato_id: int, radicado_id: int, current_user=Depends(get_current
     _contrato(current_user, contrato_id)
     try:
         data, mime, nombre = _svc().archivo(_sb(), current_user, contrato_id, radicado_id)
+        return Response(content=data, media_type=mime, headers={"Content-Disposition": f'inline; filename="{nombre}"'})
+    except Exception as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/{contrato_id}/radicados/{radicado_id}/soportes")
+async def subir_soporte(contrato_id: int, radicado_id: int, request: Request, current_user=Depends(get_current_user)):
+    _contrato(current_user, contrato_id)
+    try:
+        form = await request.form()
+        item = form.get("soporte") or form.get("archivo")
+        if item is None or not hasattr(item, "read"):
+            raise ValueError("Falta el soporte.")
+        data = await item.read()
+        return _svc().agregar_soporte(
+            _sb(), current_user, contrato_id, radicado_id, (data, item.content_type, item.filename),
+        )
+    except Exception as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/{contrato_id}/radicados/{radicado_id}/soportes/{soporte_id}")
+def soporte(contrato_id: int, radicado_id: int, soporte_id: int, current_user=Depends(get_current_user)):
+    _contrato(current_user, contrato_id)
+    try:
+        data, mime, nombre = _svc().soporte_archivo(_sb(), current_user, contrato_id, radicado_id, soporte_id)
         return Response(content=data, media_type=mime, headers={"Content-Disposition": f'inline; filename="{nombre}"'})
     except Exception as exc:
         raise _http(exc) from exc
@@ -289,6 +324,15 @@ def admins(contrato_id: int, current_user=Depends(get_current_user)):
         raise _http(exc) from exc
 
 
+@router.get("/{contrato_id}/terceros")
+def terceros(contrato_id: int, q: str = "", current_user=Depends(get_current_user)):
+    _contrato(current_user, contrato_id)
+    try:
+        return _svc().sugerir_terceros(_sb(), current_user, contrato_id, q)
+    except Exception as exc:
+        raise _http(exc) from exc
+
+
 @router.get("/{contrato_id}/ficha")
 def ficha(contrato_id: int, documento: str = "", tipo_id: int = 0, current_user=Depends(get_current_user)):
     _contrato(current_user, contrato_id)
@@ -302,7 +346,7 @@ def ficha(contrato_id: int, documento: str = "", tipo_id: int = 0, current_user=
 async def leer(contrato_id: int, request: Request, current_user=Depends(get_current_user)):
     _contrato(current_user, contrato_id)
     try:
-        _campos, archivo, _anexos = await _formulario(request)
+        _campos, archivo, _anexos, _soportes = await _formulario(request)
         if not archivo:
             raise ValueError("Falta el archivo.")
         return _svc().leer_soporte(archivo[0], archivo[1], archivo[2])

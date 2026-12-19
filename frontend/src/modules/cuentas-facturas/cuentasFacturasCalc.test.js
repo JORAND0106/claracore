@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
-import { valorNeto } from './cuentasFacturasCalc.js'
+import { faltantesLinea, valorNeto } from './cuentasFacturasCalc.js'
 import { accesoCuentasFacturas } from './cuentasFacturasPermisos.js'
 
 describe('cuentas y facturas', () => {
@@ -28,6 +28,8 @@ describe('cuentas y facturas', () => {
     const app = readFileSync(new URL('../../App.jsx', import.meta.url), 'utf8')
     assert.equal(texto.includes('contabilidad'), false)
     assert.equal(texto.includes('manejarTeclaCajaMenor'), true)
+    assert.equal(texto.includes('multiple'), true)
+    assert.equal(faltantesLinea({ tipo_id: 1, fecha_documento: '2026-12-01', numero_documento: '1', tercero_documento: '900', tercero_razon_social: 'A', descripcion: 'x', archivo: {}, ficha: [{ nombre: 'RUT', obligatorio: true, estado: 'pendiente' }] }).includes('RUT'), true)
     assert.equal(texto.includes('role="dialog"'), true)
     assert.equal(app.includes("['cuentas_facturas'"), true)
   })

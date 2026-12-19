@@ -97,11 +97,13 @@ def responsables(contrato_id: int, current_user=Depends(get_current_user)):
 
 
 @router.get("/{contrato_id}/terceros")
-def terceros(contrato_id: int, documento: str = "", current_user=Depends(get_current_user)):
+def terceros(contrato_id: int, documento: str = "", q: str = "", current_user=Depends(get_current_user)):
     _contrato(current_user, contrato_id)
     try:
         from main import supabase
 
+        if str(q or "").strip():
+            return _svc().buscar_terceros(supabase, current_user, contrato_id, q)
         return _svc().buscar_tercero(supabase, current_user, contrato_id, documento)
     except Exception as exc:
         raise _http(exc) from exc

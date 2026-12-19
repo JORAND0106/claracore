@@ -392,6 +392,45 @@ def test_devolucion_conserva_historial_y_ficha_vigente():
         assert "vencido" in str(exc).lower()
 
 
+def test_terceros_soportes_y_bloqueo_al_aprobar():
+    from caja_menor_service import sugerir_terceros
+
+    sb = _semilla()
+    mem = Memoria()
+    _tipo(sb)
+    ids, tipo_id = _ids_anexo(sb)
+    det = svc.crear(
+        sb, LUIS, 1, _campos(tipo_id=tipo_id, numero_documento="CC-30"),
+        _archivo(),
+        {ids["RUT"]: _archivo("rut.pdf"), ids["Soporte"]: _archivo("soporte.pdf")},
+        storage=mem,
+        soportes=[_archivo("extra.pdf")],
+    )
+    soportes = det["documento"]["soportes"]
+    assert len(soportes) == 1
+    assert soportes[0]["nombre"] == "extra.pdf"
+    assert soportes[0]["cargado_nombre"] == "Luis Pérez"
+    assert "blob" not in soportes[0]
+    hallados = sugerir_terceros(sb, "punto")
+    assert hallados and hallados[0]["razon_social"] == "Ferretería El Punto"
+    assert sugerir_terceros(sb, "900555")[0]["documento_norm"] == "9005556667"
+    rid = det["documento"]["id"]
+    det = svc.agregar_soporte(sb, LUIS, 1, rid, _archivo("otro.png", "image/png", b"png"), storage=mem)
+    assert len(det["documento"]["soportes"]) == 2
+    try:
+        svc.agregar_soporte(sb, LUIS, 1, rid, _archivo("nota.xml", "application/xml", b"<x/>"), storage=mem)
+        raise AssertionError("aceptó un XML como soporte")
+    except ValueError as exc:
+        assert "PNG" in str(exc)
+    svc.validar(sb, VAL, 1, rid, [4])
+    svc.aprobar(sb, MARTA, 1, rid, storage=mem)
+    try:
+        svc.agregar_soporte(sb, LUIS, 1, rid, _archivo("tarde.pdf"), storage=mem)
+        raise AssertionError("agregó soporte a un aprobado")
+    except ValueError as exc:
+        assert "aprobado" in str(exc).lower()
+
+
 def test_no_importa_contabilidad_y_sql_deja_ver_al_cargo():
     raiz = Path(__file__).resolve().parents[1]
     for nombre in (
@@ -406,6 +445,8 @@ def test_no_importa_contabilidad_y_sql_deja_ver_al_cargo():
         assert "import contabilidad" not in texto
         assert "from contabilidad" not in texto
     sql = (raiz / "migrations/20261205120000_cuentas_facturas.sql").read_text(encoding="utf-8")
+    soportes = (raiz / "migrations/20261219120000_cuentas_facturas_soportes.sql").read_text(encoding="utf-8")
+    assert "cuentas_facturas_soporte" in soportes
     assert "CTAFAC" in sql
     assert "GRANT SELECT, INSERT, UPDATE, DELETE" in sql
     assert "'administrador'" in sql

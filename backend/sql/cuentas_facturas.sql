@@ -167,6 +167,22 @@ CREATE TABLE IF NOT EXISTS public.cuentas_facturas_destinatario (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_cf_destinatario
   ON public.cuentas_facturas_destinatario (radicado_id, usuario_id);
 
+CREATE TABLE IF NOT EXISTS public.cuentas_facturas_soporte (
+  id              bigserial PRIMARY KEY,
+  contrato_id     integer NOT NULL REFERENCES public.contratos(id) ON DELETE CASCADE,
+  radicado_id     bigint NOT NULL REFERENCES public.cuentas_facturas_radicado(id) ON DELETE CASCADE,
+  nombre          text NOT NULL,
+  blob            text,
+  mime            text,
+  archivo_nombre  text,
+  cargado_en      timestamptz NOT NULL DEFAULT now(),
+  cargado_por     integer REFERENCES public.usuarios(id) ON DELETE SET NULL,
+  cargado_nombre  text
+);
+
+CREATE INDEX IF NOT EXISTS idx_cf_soporte_radicado
+  ON public.cuentas_facturas_soporte (contrato_id, radicado_id);
+
 CREATE TABLE IF NOT EXISTS public.cuentas_facturas_historial (
   id               bigserial PRIMARY KEY,
   contrato_id      integer NOT NULL REFERENCES public.contratos(id) ON DELETE CASCADE,
@@ -192,6 +208,7 @@ BEGIN
     'cuentas_facturas_radicado',
     'cuentas_facturas_anexo',
     'cuentas_facturas_destinatario',
+    'cuentas_facturas_soporte',
     'cuentas_facturas_historial'
   ]
   LOOP

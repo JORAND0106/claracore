@@ -5,9 +5,11 @@ import {
 import { formatCOP } from '../../utils/formatCOP'
 import { useClaraViewport } from '../../useClaraViewport'
 import { manejarTeclaCajaMenor } from '../caja-menor/cajaMenorTeclado'
+import TerceroCampo from '../caja-menor/TerceroCampo'
+import CuentasFacturasCarga from './CuentasFacturasCarga'
 import CuentasFacturasLogo from './CuentasFacturasLogo'
 import { createCuentasFacturasApi } from './cuentasFacturasApi'
-import { COLOR_ESTADO, ETIQUETA, hoyColombia, valorNeto } from './cuentasFacturasCalc'
+import { COLOR_ESTADO, ETIQUETA, hoyColombia, lineaDesdeArchivo, valorNeto } from './cuentasFacturasCalc'
 import { accesoCuentasFacturas } from './cuentasFacturasPermisos'
 
 const FILTRO_VACIO = {
@@ -32,6 +34,7 @@ function vacio(tipoId = '') {
     fecha_limite_pago: '',
     archivo: null,
     anexos: {},
+    soportes: [],
     ficha: [],
   }
 }
@@ -140,6 +143,7 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
   const [aviso, setAviso] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const [tipoForm, setTipoForm] = useState({ id: null, nombre: '', anexos: [{ nombre: '', obligatorio: true, vigencia_dias: '' }] })
+  const [lineas, setLineas] = useState([])
 
   async function cargar(siguienteConsulta = consulta, siguientes = filtros) {
     if (!contratoId) return
@@ -178,11 +182,26 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
     try {
       const data = await api.ficha(contratoId, base.tercero_documento, base.tipo_id)
       const next = { ...base, ficha: data.anexos?.length ? data.anexos : local }
-      if (data.tercero?.razon_social && !base.tercero_razon_social) next.tercero_razon_social = data.tercero.razon_social
+      if (data.tercero?.razon_social) next.tercero_razon_social = data.tercero.razon_social
       return next
     } catch {
       return { ...base, ficha: local }
     }
+  }
+
+  function abrirCarga(files) {
+    const tipoId = tipos.find((tipo) => tipo.activo !== false)?.id || ''
+    setLineas(files.map((file) => lineaDesdeArchivo(file, tipoId)))
+    setPanel('carga')
+  }
+
+  async function alElegirArchivos(lista) {
+    const files = Array.from(lista || []).filter(Boolean)
+    if (files.length > 1) {
+      abrirCarga(files)
+      return
+    }
+    await alElegirArchivo(files[0] || null)
   }
 
   async function alElegirArchivo(file) {
@@ -192,21 +211,22 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
     try {
       const lectura = await api.leer(contratoId, file)
       const s = lectura.sugerencias || {}
-      setBorrador((prev) => ({
-        ...prev,
+      const leido = {
+        ...borrador,
         archivo: file,
-        numero_documento: s.numero_documento || prev.numero_documento,
-        fecha_documento: s.fecha_documento || prev.fecha_documento,
-        tercero_documento: s.tercero_documento || prev.tercero_documento,
-        tercero_razon_social: s.tercero_razon_social || prev.tercero_razon_social,
-        descripcion: s.descripcion || prev.descripcion,
-        valor_bruto: s.valor_bruto ?? prev.valor_bruto,
-        iva: s.iva ?? prev.iva,
-        retenciones: s.retenciones ?? prev.retenciones,
-        impuesto_consumo: s.impuesto_consumo ?? prev.impuesto_consumo,
-        otros_deducibles: s.otros_deducibles ?? prev.otros_deducibles,
-        fecha_limite_pago: s.fecha_limite_pago || prev.fecha_limite_pago,
-      }))
+        numero_documento: s.numero_documento || borrador.numero_documento,
+        fecha_documento: s.fecha_documento || borrador.fecha_documento,
+        tercero_documento: s.tercero_documento || borrador.tercero_documento,
+        tercero_razon_social: s.tercero_razon_social || borrador.tercero_razon_social,
+        descripcion: s.descripcion || borrador.descripcion,
+        valor_bruto: s.valor_bruto ?? borrador.valor_bruto,
+        iva: s.iva ?? borrador.iva,
+        retenciones: s.retenciones ?? borrador.retenciones,
+        impuesto_consumo: s.impuesto_consumo ?? borrador.impuesto_consumo,
+        otros_deducibles: s.otros_deducibles ?? borrador.otros_deducibles,
+        fecha_limite_pago: s.fecha_limite_pago || borrador.fecha_limite_pago,
+      }
+      setBorrador(await refrescarFicha(leido))
       setAviso(lectura.mensaje || '')
     } catch (e) {
       setAviso(e.message)
@@ -226,6 +246,7 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
       Object.entries(borrador.anexos || {}).forEach(([id, file]) => {
         if (file) fd.append(`anexo_${id}`, file)
       })
+      ;(borrador.soportes || []).forEach((file) => fd.append('soporte', file))
       const det = await api.radicar(contratoId, fd, borrador.id)
       setAviso(det.alerta_duplicado?.mensaje || '')
       setPanel(null)
@@ -422,6 +443,23 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
         </div>
       )}
 
+      {panel === 'carga' && (
+        <CuentasFacturasCarga
+          t={t}
+          movil={movil}
+          api={api}
+          contratoId={contratoId}
+          tipos={tipos}
+          lineas={lineas}
+          setLineas={setLineas}
+          onCerrar={() => setPanel(null)}
+          onListo={async (parcial) => {
+            await cargar(consulta, filtros)
+            if (!parcial) setPanel(null)
+          }}
+        />
+      )}
+
       {panel === 'radicar' && (
         <Marco t={t} movil={movil} titulo={borrador.id ? 'Corregir radicado' : 'Radicar'} onClose={() => setPanel(null)}>
           <form onKeyDown={manejarTeclaCajaMenor} onPaste={(e) => {
@@ -443,13 +481,32 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
                 <IconBtn title="Tomar foto" t={t} onClick={() => document.getElementById('cf-foto').click()}><FileText size={16} /></IconBtn>
                 <span style={{ alignSelf: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{borrador.archivo?.name || 'PDF, imagen o XML. También Ctrl+V.'}</span>
               </div>
-              <input id="cf-archivo" hidden type="file" accept="application/pdf,image/*,.xml,text/xml" onChange={(e) => alElegirArchivo(e.target.files?.[0] || null)} />
+              <input id="cf-archivo" hidden type="file" multiple accept="application/pdf,image/*,.xml,text/xml" onChange={(e) => alElegirArchivos(e.target.files)} />
               <input id="cf-foto" hidden type="file" accept="image/*" capture="environment" onChange={(e) => alElegirArchivo(e.target.files?.[0] || null)} />
             </Campo>
             <Campo label="Fecha del documento"><input data-cm-orden="2" type="date" value={borrador.fecha_documento} onChange={(e) => setBorrador({ ...borrador, fecha_documento: e.target.value })} style={estilo} /></Campo>
             <Campo label="Número"><input data-cm-orden="3" value={borrador.numero_documento} onChange={(e) => setBorrador({ ...borrador, numero_documento: e.target.value })} style={estilo} /></Campo>
-            <Campo label="NIT o cédula"><input data-cm-orden="4" value={borrador.tercero_documento} onChange={(e) => setBorrador({ ...borrador, tercero_documento: e.target.value })} onBlur={async () => setBorrador(await refrescarFicha(borrador))} style={estilo} /></Campo>
-            <Campo label="Razón social"><input data-cm-orden="5" value={borrador.tercero_razon_social} onChange={(e) => setBorrador({ ...borrador, tercero_razon_social: e.target.value })} style={estilo} /></Campo>
+            <TerceroCampo
+              t={t}
+              label="NIT o cédula"
+              orden="4"
+              value={borrador.tercero_documento}
+              style={estilo}
+              buscar={(q) => api.terceros(contratoId, q)}
+              onChange={(valor) => setBorrador({ ...borrador, tercero_documento: valor })}
+              onElegir={async (op) => setBorrador(await refrescarFicha({ ...borrador, tercero_documento: op.documento, tercero_razon_social: op.razon_social }))}
+              onBlur={async () => setBorrador(await refrescarFicha(borrador))}
+            />
+            <TerceroCampo
+              t={t}
+              label="Razón social"
+              orden="5"
+              value={borrador.tercero_razon_social}
+              style={estilo}
+              buscar={(q) => api.terceros(contratoId, q)}
+              onChange={(valor) => setBorrador({ ...borrador, tercero_razon_social: valor })}
+              onElegir={async (op) => setBorrador(await refrescarFicha({ ...borrador, tercero_documento: op.documento, tercero_razon_social: op.razon_social }))}
+            />
             <Campo label="Descripción"><textarea data-cm-orden="6" value={borrador.descripcion} onChange={(e) => setBorrador({ ...borrador, descripcion: e.target.value })} style={{ ...estilo, minHeight: 64 }} /></Campo>
             <Campo label="Observaciones"><textarea data-cm-orden="7" value={borrador.observaciones} onChange={(e) => setBorrador({ ...borrador, observaciones: e.target.value })} style={{ ...estilo, minHeight: 64 }} /></Campo>
             {['valor_bruto', 'iva', 'retenciones', 'impuesto_consumo', 'otros_deducibles'].map((clave, i) => (
@@ -470,6 +527,16 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
                   {borrador.anexos[anexo.tipo_anexo_id] && <span>{borrador.anexos[anexo.tipo_anexo_id].name}</span>}
                 </div>
               ))}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <IconBtn title="Adjuntar soporte PNG, JPG o PDF" t={t} onClick={() => document.getElementById('cf-soporte').click()}><Paperclip size={16} /></IconBtn>
+                <IconBtn title="Foto del soporte" t={t} onClick={() => document.getElementById('cf-soporte-foto').click()}><FileText size={16} /></IconBtn>
+                <input id="cf-soporte" hidden type="file" accept="application/pdf,image/png,image/jpeg" multiple onChange={(e) => setBorrador({ ...borrador, soportes: [...(borrador.soportes || []), ...Array.from(e.target.files || [])] })} />
+                <input id="cf-soporte-foto" hidden type="file" accept="image/png,image/jpeg" capture="environment" onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) setBorrador({ ...borrador, soportes: [...(borrador.soportes || []), file] })
+                }} />
+                {(borrador.soportes || []).map((file) => <span key={`${file.name}-${file.size}`}>{file.name}</span>)}
+              </div>
             </div>
             <div>
               <IconBtn title="Guardar radicado" t={t} tono="#059669" disabled={ocupado} onClick={guardarRadicado}><Check size={16} color="#fff" /></IconBtn>
@@ -480,6 +547,18 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
 
       {panel === 'detalle' && detalle && (
         <Marco t={t} movil={movil} titulo={`Radicado ${detalle.consecutivo}`} onClose={() => setPanel(null)}>
+          <div onPaste={async (e) => {
+            if (detalle.estado === 'aprobado') return
+            const file = archivoDePortapapeles(e)
+            if (!file) return
+            e.preventDefault()
+            try {
+              const data = await api.soporte(contratoId, detalle.id, file)
+              setDetalle(data.documento)
+            } catch (err) {
+              setAviso(err.message)
+            }
+          }}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
             <Etiqueta estado={detalle.estado} />
             {detalle.alerta_duplicado && <span style={{ color: '#D97706' }}>Posible duplicado</span>}
@@ -499,6 +578,31 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
                 <Paperclip size={16} />
               </IconBtn>
             ))}
+            {(detalle.soportes || []).map((soporte) => (
+              <IconBtn
+                key={soporte.id}
+                title={`${soporte.nombre} · ${soporte.cargado_nombre || ''} · ${String(soporte.cargado_en || '').slice(0, 16)}`}
+                t={t}
+                onClick={() => api.abrir(contratoId, detalle.id, null, soporte.id).catch((e) => setAviso(e.message))}
+              >
+                <Paperclip size={16} color="#0E7490" />
+              </IconBtn>
+            ))}
+            {detalle.estado !== 'aprobado' && (
+              <>
+                <IconBtn title="Adjuntar soporte" t={t} onClick={() => document.getElementById('cf-detalle-soporte').click()}><Plus size={16} /></IconBtn>
+                <input id="cf-detalle-soporte" hidden type="file" accept="application/pdf,image/png,image/jpeg" onChange={async (e) => {
+                  const file = e.target.files?.[0]
+                  if (!file) return
+                  try {
+                    const data = await api.soporte(contratoId, detalle.id, file)
+                    setDetalle(data.documento)
+                  } catch (err) {
+                    setAviso(err.message)
+                  }
+                }} />
+              </>
+            )}
             {detalle.estado === 'aprobado' && (
               <IconBtn title="Autorización de pago" t={t} onClick={() => api.autorizacion(contratoId, detalle.id, detalle.consecutivo).catch((e) => setAviso(e.message))}>
                 <FileSpreadsheet size={16} color="#E5252A" />
@@ -549,6 +653,7 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
                 setPanel('radicar')
               }}><Plus size={16} /></IconBtn>
             )}
+          </div>
           </div>
         </Marco>
       )}
