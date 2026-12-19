@@ -31,6 +31,8 @@ describe('cuentas y facturas', () => {
     const carga = readFileSync(new URL('./CuentasFacturasCarga.jsx', import.meta.url), 'utf8')
     assert.equal(carga.includes('multiple'), true)
     assert.equal(carga.includes('Suelte los archivos'), true)
+    assert.equal(carga.includes('Crear tipo'), true)
+    assert.equal(carga.includes('api.tipos'), true)
     assert.equal(texto.includes('Razón social'), true)
     assert.equal(texto.includes('>Tercero<'), false)
     assert.equal(faltantesLinea({ tipo_id: 1, fecha_documento: '2026-12-01', numero_documento: '1', tercero_documento: '900', tercero_razon_social: 'A', descripcion: 'x', archivo: {}, ficha: [{ nombre: 'RUT', obligatorio: true, estado: 'pendiente' }] }).includes('RUT'), true)

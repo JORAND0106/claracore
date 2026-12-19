@@ -38,6 +38,32 @@ function campo(t, alerta) {
   }
 }
 
+function campoSelect(t, alerta) {
+  return { ...campo(t, alerta), overflow: 'visible', whiteSpace: 'normal' }
+}
+
+function tiposActivos(tipos) {
+  return (Array.isArray(tipos) ? tipos : []).filter((tipo) => tipo && tipo.activo !== false && tipo.activo !== 0 && tipo.activo !== 'false')
+}
+
+function TipoSelect({ t, tipos, value, orden, alerta, puedeCrear, onChange }) {
+  return (
+    <select
+      data-cm-orden={orden}
+      title={tiposActivos(tipos).find((tipo) => String(tipo.id) === String(value))?.nombre || 'Tipo'}
+      value={value || ''}
+      style={campoSelect(t, alerta)}
+      onChange={(e) => onChange(e.target.value)}
+    >
+      <option value="" style={{ color: t.text, background: t.bgCard }}></option>
+      {tiposActivos(tipos).map((tipo) => (
+        <option key={tipo.id} value={tipo.id} style={{ color: t.text, background: t.bgCard }}>{tipo.nombre}</option>
+      ))}
+      {puedeCrear && <option value="__crear__" style={{ color: t.text, background: t.bgCard }}>＋ Crear tipo</option>}
+    </select>
+  )
+}
+
 function IconBtn({ title, onClick, disabled, children, t }) {
   return (
     <button
@@ -127,15 +153,31 @@ function netoDifiere(linea) {
 }
 
 export default function CuentasFacturasCarga({
-  t, movil, api, contratoId, tipos, lineas, setLineas, onCerrar, onListo,
+  t, movil, api, contratoId, tipos, lineas, setLineas, onCerrar, onListo, puedeCrear = false, onTipos,
 }) {
   const [ocupado, setOcupado] = useState(false)
   const [arrastre, setArrastre] = useState(false)
   const [detalle, setDetalle] = useState(null)
   const [zoom, setZoom] = useState(1)
   const [pagina, setPagina] = useState(1)
+  const [tiposLocales, setTiposLocales] = useState(() => (Array.isArray(tipos) ? tipos : []))
+  const [crear, setCrear] = useState(null)
   const leidas = useRef(new Set())
   const tipoInicial = ''
+
+  useEffect(() => {
+    if (Array.isArray(tipos) && tipos.length) setTiposLocales(tipos)
+  }, [tipos])
+
+  useEffect(() => {
+    let vivo = true
+    api.tipos(contratoId).then((lista) => {
+      if (!vivo || !Array.isArray(lista)) return
+      setTiposLocales(lista)
+      onTipos?.(lista)
+    }).catch(() => {})
+    return () => { vivo = false }
+  }, [api, contratoId])
 
   useEffect(() => {
     if (!lineas.length) document.getElementById('cf-radicar-archivos')?.click()
@@ -232,18 +274,52 @@ export default function CuentasFacturasCarga({
     }
   }, [lineas, api, contratoId])
 
+  function fichaDeTipo(tipoId) {
+    const tipo = tiposLocales.find((item) => String(item.id) === String(tipoId))
+    return (tipo?.anexos || []).map((anexo) => ({
+      tipo_anexo_id: anexo.id, nombre: anexo.nombre, obligatorio: anexo.obligatorio, estado: 'pendiente',
+    }))
+  }
+
   async function cambiarTipo(linea, tipoId) {
-    actualizar(linea.clave, { tipo_id: tipoId, anexos: {} })
+    if (tipoId === '__crear__') {
+      if (puedeCrear) setCrear({ clave: linea.clave, nombre: '', anexos: [{ nombre: '', obligatorio: true, vigencia_dias: '' }] })
+      return
+    }
+    actualizar(linea.clave, { tipo_id: tipoId, anexos: {}, ficha: fichaDeTipo(tipoId) })
+    if (!tipoId) return
     try {
       const data = await api.ficha(contratoId, linea.tercero_documento, tipoId)
-      actualizar(linea.clave, { tipo_id: tipoId, ficha: data.anexos || [] })
+      if (data.anexos?.length) actualizar(linea.clave, { tipo_id: tipoId, ficha: data.anexos })
     } catch {
-      const tipo = tipos.find((item) => String(item.id) === String(tipoId))
-      actualizar(linea.clave, {
-        ficha: (tipo?.anexos || []).map((anexo) => ({
-          tipo_anexo_id: anexo.id, nombre: anexo.nombre, obligatorio: anexo.obligatorio, estado: 'pendiente',
+      actualizar(linea.clave, { ficha: fichaDeTipo(tipoId) })
+    }
+  }
+
+  async function guardarTipoNuevo() {
+    if (!crear?.nombre?.trim()) return
+    setOcupado(true)
+    try {
+      const creado = await api.guardarTipo(contratoId, {
+        nombre: crear.nombre.trim(),
+        anexos: crear.anexos.filter((anexo) => anexo.nombre.trim()).map((anexo) => ({
+          nombre: anexo.nombre.trim(),
+          obligatorio: !!anexo.obligatorio,
+          vigencia_dias: anexo.vigencia_dias === '' ? null : Number(anexo.vigencia_dias),
         })),
       })
+      const lista = await api.tipos(contratoId)
+      const tiposNuevos = Array.isArray(lista) ? lista : []
+      setTiposLocales(tiposNuevos)
+      onTipos?.(tiposNuevos)
+      const linea = lineas.find((item) => item.clave === crear.clave)
+      const tipoId = creado?.id
+      setCrear(null)
+      if (linea && tipoId) await cambiarTipo({ ...linea, tipo_id: tipoId }, tipoId)
+    } catch (e) {
+      setCrear((prev) => (prev ? { ...prev, error: e.message } : prev))
+    } finally {
+      setOcupado(false)
     }
   }
 
@@ -339,8 +415,8 @@ export default function CuentasFacturasCarga({
           </div>
         )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-          {lineaDetalle && <IconBtn title="Volver a la tabla" t={t} onClick={() => setDetalle(null)}><ChevronLeft size={16} /></IconBtn>}
-          <strong style={{ flex: 1 }}>Radicar</strong>
+          {(lineaDetalle || crear) && <IconBtn title="Volver a la tabla" t={t} onClick={() => { setCrear(null); setDetalle(null) }}><ChevronLeft size={16} /></IconBtn>}
+          <strong style={{ flex: 1 }}>{crear ? 'Crear tipo' : 'Radicar'}</strong>
           {lineaDetalle && (
             <>
               <IconBtn title="Documento anterior" t={t} disabled={indiceDetalle <= 0} onClick={() => abrir(lineas[indiceDetalle - 1])}><ChevronLeft size={16} /></IconBtn>
@@ -367,12 +443,44 @@ export default function CuentasFacturasCarga({
           </button>
         )}
 
-        {lineaDetalle ? (
+        {crear ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <input aria-label="Tipo de documento" value={crear.nombre} onChange={(e) => setCrear({ ...crear, nombre: e.target.value })} placeholder="Tipo de documento" style={campo(t, !crear.nombre.trim())} />
+            {crear.error && <div title={crear.error} style={{ color: '#E5252A', fontSize: 'var(--cc-sm)' }}>{crear.error}</div>}
+            {crear.anexos.map((anexo, i) => (
+              <div key={i} style={{ display: 'grid', gridTemplateColumns: movil ? '1fr' : '2fr auto 1fr', gap: 6, alignItems: 'center' }}>
+                <input aria-label="Anexo" value={anexo.nombre} placeholder="Anexo" onChange={(e) => {
+                  const anexos = [...crear.anexos]
+                  anexos[i] = { ...anexo, nombre: e.target.value }
+                  setCrear({ ...crear, anexos })
+                }} style={campo(t, false)} />
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 'var(--cc-sm)' }}>
+                  <input type="checkbox" checked={!!anexo.obligatorio} onChange={(e) => {
+                    const anexos = [...crear.anexos]
+                    anexos[i] = { ...anexo, obligatorio: e.target.checked }
+                    setCrear({ ...crear, anexos })
+                  }} />
+                  Obligatorio
+                </label>
+                <input aria-label="Vigencia días" inputMode="numeric" placeholder="Vigencia días" value={anexo.vigencia_dias} onChange={(e) => {
+                  const anexos = [...crear.anexos]
+                  anexos[i] = { ...anexo, vigencia_dias: e.target.value }
+                  setCrear({ ...crear, anexos })
+                }} style={campo(t, false)} />
+              </div>
+            ))}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <IconBtn title="Agregar anexo" t={t} onClick={() => setCrear({ ...crear, anexos: [...crear.anexos, { nombre: '', obligatorio: true, vigencia_dias: '' }] })}><Plus size={16} /></IconBtn>
+              <IconBtn title="Guardar tipo" t={t} disabled={ocupado || !crear.nombre.trim()} onClick={guardarTipoNuevo}><Check size={16} color="#059669" /></IconBtn>
+            </div>
+          </div>
+        ) : lineaDetalle ? (
           <VistaDocumento
             t={t}
             movil={movil}
             linea={lineaDetalle}
-            tipos={tipos}
+            tipos={tiposLocales}
+            puedeCrear={puedeCrear}
             api={api}
             contratoId={contratoId}
             zoom={zoom}
@@ -389,7 +497,7 @@ export default function CuentasFacturasCarga({
             {movil ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {lineas.map((linea) => (
-                  <Tarjeta key={linea.clave} t={t} linea={linea} tipos={tipos} abrir={abrir} quitar={quitar} actualizar={actualizar} cambiarTipo={cambiarTipo} />
+                  <Tarjeta key={linea.clave} t={t} linea={linea} tipos={tiposLocales} puedeCrear={puedeCrear} abrir={abrir} quitar={quitar} actualizar={actualizar} cambiarTipo={cambiarTipo} />
                 ))}
               </div>
             ) : (
@@ -408,7 +516,8 @@ export default function CuentasFacturasCarga({
                       t={t}
                       linea={linea}
                       indice={indice}
-                      tipos={tipos}
+                      tipos={tiposLocales}
+                      puedeCrear={puedeCrear}
                       api={api}
                       contratoId={contratoId}
                       actualizar={actualizar}
@@ -457,7 +566,7 @@ function Miniatura({ linea, t, abrir }) {
   )
 }
 
-function Fila({ t, linea, indice, tipos, api, contratoId, actualizar, cambiarTipo, completarTercero, marcarDuplicado, abrir, quitar }) {
+function Fila({ t, linea, indice, tipos, puedeCrear, api, contratoId, actualizar, cambiarTipo, completarTercero, marcarDuplicado, abrir, quitar }) {
   const faltan = faltantesLinea(linea)
   const falta = (nombre) => faltan.includes(nombre)
   const base = indice * 20
@@ -470,10 +579,7 @@ function Fila({ t, linea, indice, tipos, api, contratoId, actualizar, cambiarTip
     <tr title={aviso || undefined}>
       <td style={td()}><Miniatura linea={linea} t={t} abrir={abrir} /></td>
       <td style={td()}>
-        <select data-cm-orden={base + 1} title={tipos.find((tipo) => String(tipo.id) === String(linea.tipo_id))?.nombre || 'Tipo'} value={linea.tipo_id} style={campo(t, falta('Tipo'))} onChange={(e) => cambiarTipo(linea, e.target.value)}>
-          <option value=""></option>
-          {tipos.filter((tipo) => tipo.activo !== false).map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre}</option>)}
-        </select>
+        <TipoSelect t={t} tipos={tipos} value={linea.tipo_id} orden={base + 1} alerta={falta('Tipo')} puedeCrear={puedeCrear} onChange={(valor) => cambiarTipo(linea, valor)} />
       </td>
       <td style={td()}><input data-cm-orden={base + 2} type="date" title={linea.fecha_documento} value={linea.fecha_documento} onChange={(e) => actualizar(linea.clave, { fecha_documento: e.target.value })} style={campo(t, falta('Fecha'))} /></td>
       <td style={td()}><input data-cm-orden={base + 3} title={linea.numero_documento} value={linea.numero_documento} onChange={(e) => actualizar(linea.clave, { numero_documento: e.target.value })} onBlur={() => marcarDuplicado(linea.clave, linea.tercero_documento, linea.numero_documento)} style={campo(t, falta('Número') || linea.duplicado)} /></td>
@@ -505,7 +611,7 @@ function Fila({ t, linea, indice, tipos, api, contratoId, actualizar, cambiarTip
   )
 }
 
-function Tarjeta({ t, linea, tipos, abrir, quitar, actualizar, cambiarTipo }) {
+function Tarjeta({ t, linea, tipos, puedeCrear, abrir, quitar, actualizar, cambiarTipo }) {
   const faltan = faltantesLinea(linea)
   const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
   const cuenta = anexosCuenta(linea)
@@ -513,10 +619,7 @@ function Tarjeta({ t, linea, tipos, abrir, quitar, actualizar, cambiarTipo }) {
     <article title={faltan.length ? `Falta ${faltan.join(', ')}` : undefined} style={{ border: `1px solid ${faltan.length ? '#E5252A' : t.border}`, borderRadius: 10, padding: 8, display: 'grid', gap: 6 }}>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
         <div style={{ width: 48 }}><Miniatura linea={linea} t={t} abrir={abrir} /></div>
-        <select value={linea.tipo_id} style={campo(t, faltan.includes('Tipo'))} onChange={(e) => cambiarTipo(linea, e.target.value)}>
-          <option value=""></option>
-          {tipos.filter((tipo) => tipo.activo !== false).map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre}</option>)}
-        </select>
+        <TipoSelect t={t} tipos={tipos} value={linea.tipo_id} alerta={faltan.includes('Tipo')} puedeCrear={puedeCrear} onChange={(valor) => cambiarTipo(linea, valor)} />
         <IconBtn title="Ver documento" t={t} onClick={() => abrir(linea)}><FileText size={14} /></IconBtn>
         <IconBtn title="Quitar fila" t={t} onClick={() => quitar(linea)}><Trash2 size={14} /></IconBtn>
       </div>
@@ -533,7 +636,7 @@ function Tarjeta({ t, linea, tipos, abrir, quitar, actualizar, cambiarTipo }) {
   )
 }
 
-function VistaDocumento({ t, movil, linea, tipos, api, contratoId, zoom, pagina, setZoom, setPagina, actualizar, cambiarTipo, completarTercero, marcarDuplicado }) {
+function VistaDocumento({ t, movil, linea, tipos, puedeCrear, api, contratoId, zoom, pagina, setZoom, setPagina, actualizar, cambiarTipo, completarTercero, marcarDuplicado }) {
   const faltan = faltantesLinea(linea)
   const falta = (nombre) => faltan.includes(nombre)
   const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
@@ -556,10 +659,7 @@ function VistaDocumento({ t, movil, linea, tipos, api, contratoId, zoom, pagina,
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: movil ? '1fr' : '1fr 1fr', gap: 6, alignContent: 'start' }}>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)' }}>Tipo
-          <select data-cm-orden="1" value={linea.tipo_id} style={campo(t, falta('Tipo'))} onChange={(e) => cambiarTipo(linea, e.target.value)}>
-            <option value=""></option>
-            {tipos.filter((tipo) => tipo.activo !== false).map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre}</option>)}
-          </select>
+          <TipoSelect t={t} tipos={tipos} value={linea.tipo_id} orden="1" alerta={falta('Tipo')} puedeCrear={puedeCrear} onChange={(valor) => cambiarTipo(linea, valor)} />
         </label>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)' }}>Fecha
           <input data-cm-orden="2" type="date" value={linea.fecha_documento} onChange={(e) => actualizar(linea.clave, { fecha_documento: e.target.value })} style={campo(t, falta('Fecha'))} />
