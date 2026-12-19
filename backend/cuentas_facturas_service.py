@@ -568,21 +568,38 @@ def _vence(cargado_en, vigencia_dias):
     return (base.date() + timedelta(days=int(vigencia_dias))).isoformat()
 
 
-def leer_soporte(data: bytes, mime: str, nombre: str) -> dict:
+def leer_soporte(data: bytes, mime: str, nombre: str, *, contratista_nit: str = "", contratista_nombre: str = "", tipos=None, contenido_tipos: str = "") -> dict:
     if not data:
         raise ValueError("Falta el archivo.")
     mime = _mime(mime, nombre)
-    if _es_xml(mime, nombre):
-        return leer_factura_xml(data)
-    from caja_menor_ocr import analyze_recibo_bytes
+    from caja_menor_ocr import _mismo_documento, sugerir_tipo
 
-    lectura = analyze_recibo_bytes(data, mime if mime.startswith("image/") or mime == "application/pdf" else "application/pdf")
-    lectura["origen"] = "ocr"
+    if _es_xml(mime, nombre):
+        lectura = leer_factura_xml(data)
+    else:
+        from caja_menor_ocr import analyze_recibo_bytes
+
+        lectura = analyze_recibo_bytes(
+            data,
+            mime if mime.startswith("image/") or mime == "application/pdf" else "application/pdf",
+            contratista_nit,
+            contratista_nombre,
+        )
+        lectura["origen"] = "ocr"
     sug = dict(lectura.get("sugerencias") or {})
     if sug.get("documento_no") and not sug.get("numero_documento"):
         sug["numero_documento"] = sug["documento_no"]
     if sug.get("fecha") and not sug.get("fecha_documento"):
         sug["fecha_documento"] = sug["fecha"]
+    if contratista_nit and _mismo_documento(sug.get("tercero_documento"), contratista_nit):
+        sug.pop("tercero_documento", None)
+        sug.pop("tercero_razon_social", None)
+    texto = contenido_tipos or str(lectura.get("texto") or "")
+    if not texto and _es_xml(mime, nombre):
+        texto = data.decode("utf-8", errors="ignore")
+    tipo_id = sugerir_tipo(texto or nombre, tipos or [])
+    if tipo_id:
+        sug["tipo_id"] = tipo_id
     lectura["sugerencias"] = sug
     return lectura
 

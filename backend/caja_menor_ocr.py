@@ -101,25 +101,28 @@ def _field(fields: dict, name: str) -> Any:
     return None
 
 
-def _monto(valor) -> Optional[int]:
+def _parece_miles(texto: str) -> bool:
+    limpio = re.sub(r"[^\d.,]", "", str(texto or ""))
+    return bool(re.fullmatch(r"\d{1,3}(\.\d{3})+(,\d{1,2})?", limpio))
+
+
+def _monto(valor):
+    """Interpreta montos en formato colombiano: el punto separa miles y la coma, decimales."""
     if valor is None or valor == "":
         return None
     if isinstance(valor, (int, float)):
         n = float(valor)
-        return int(round(n)) if n >= 0 else None
-    texto = str(valor).strip()
-    texto = texto.replace("$", "").replace("COP", "").replace(" ", "")
-    if re.fullmatch(r"\d{1,3}(\.\d{3})+", texto):
+        if n < 0:
+            return None
+        return int(n) if n == int(n) else round(n, 2)
+    texto = str(valor).strip().replace("$", "").replace("COP", "").replace(" ", "")
+    if not texto:
+        return None
+    if "," in texto:
+        texto = texto.replace(".", "").replace(",", ".")
+    elif _parece_miles(texto) or texto.count(".") > 1:
         texto = texto.replace(".", "")
-    elif "," in texto and "." in texto:
-        if texto.rfind(",") > texto.rfind("."):
-            texto = texto.replace(".", "").replace(",", ".")
-        else:
-            texto = texto.replace(",", "")
-    elif "," in texto:
-        partes = texto.split(",")
-        texto = texto.replace(".", "").replace(",", ".") if len(partes[-1]) != 3 else texto.replace(",", "")
-    elif texto.count(".") > 1:
+    elif re.fullmatch(r"\d+\.\d{3}", texto):
         texto = texto.replace(".", "")
     texto = re.sub(r"[^\d.]", "", texto)
     if not texto:
@@ -130,7 +133,26 @@ def _monto(valor) -> Optional[int]:
         return None
     if n < 0:
         return None
-    return int(round(n))
+    return int(n) if n == int(n) else round(n, 2)
+
+
+def _monto_campo(fields: dict, name: str):
+    campo = fields.get(name) or {}
+    if not isinstance(campo, dict):
+        return _monto(campo)
+    contenido = str(campo.get("content") or "")
+    leido = _monto(contenido) if contenido else None
+    if leido is not None and (_parece_miles(contenido) or "," in contenido):
+        return leido
+    cur = campo.get("valueCurrency")
+    if isinstance(cur, dict) and cur.get("amount") is not None:
+        numerico = _monto(cur.get("amount"))
+        if leido is not None and numerico is not None and leido >= numerico * 100:
+            return leido
+        return numerico if numerico is not None else leido
+    if campo.get("valueNumber") is not None:
+        return _monto(campo.get("valueNumber"))
+    return leido
 
 
 def _buscar_etiqueta(texto: str, etiquetas: tuple) -> Optional[int]:
@@ -146,34 +168,142 @@ def _buscar_etiqueta(texto: str, etiquetas: tuple) -> Optional[int]:
     return None
 
 
-def mapear_analisis(analyze: dict) -> dict:
+_PAGO = (
+    "nequi", "daviplata", "bancolombia", "davivienda", "bbva", "banco de bogota",
+    "banco de bogotá", "davibank", "pse", "efectivo", "transferencia", "consignacion",
+    "consignación", "tarjeta", "medio de pago", "forma de pago",
+)
+
+
+def _digitos(valor) -> str:
+    return re.sub(r"\D", "", str(valor or ""))
+
+
+def _mismo_documento(a, b) -> bool:
+    na, nb = _digitos(a), _digitos(b)
+    if len(na) < 5 or len(nb) < 5:
+        return False
+    if na == nb:
+        return True
+    corto, largo = (na, nb) if len(na) <= len(nb) else (nb, na)
+    return len(corto) >= 8 and largo.startswith(corto)
+
+
+def _es_pago(texto: str) -> bool:
+    plano = re.sub(r"\s+", " ", str(texto or "")).strip().lower()
+    if not plano:
+        return True
+    return any(plano == p or plano.startswith(p + " ") for p in _PAGO)
+
+
+def _nits_en(texto: str) -> list:
+    hallados = []
+    for m in re.finditer(r"\b(?:NIT|C\.?C\.?|c[eé]dula)?[:\s]*(\d{1,3}(?:\.\d{3}){1,3}-?\d?|\d{6,12}-?\d?)\b", texto or "", flags=re.I):
+        hallados.append(m.group(1))
+    return hallados
+
+
+def _razon_cerca(contenido: str, nit: str) -> str:
+    digitos = _digitos(nit)
+    if not digitos:
+        return ""
+    lineas = [ln.strip() for ln in str(contenido or "").splitlines() if ln.strip()]
+    for i, linea in enumerate(lineas):
+        if digitos[:8] not in _digitos(linea):
+            continue
+        for candidata in reversed(lineas[max(0, i - 3):i]):
+            if _es_pago(candidata) or re.search(r"\d{5,}", candidata):
+                continue
+            if len(candidata) >= 4:
+                return candidata[:200]
+    return ""
+
+
+def elegir_emisor(fields: dict, content: str, contratista_nit: str = "", contratista_nombre: str = "") -> tuple:
+    """NIT y razón social de quien emite. Descarta al contratista y los medios de pago."""
+    vendor_nit = _field(fields, "VendorTaxId")
+    customer_nit = _field(fields, "CustomerTaxId")
+    vendor_nombre = _field(fields, "VendorName") or _field(fields, "MerchantName") or ""
+    customer_nombre = _field(fields, "CustomerName") or ""
+    candidatos = []
+    for nit in (vendor_nit, customer_nit, *_nits_en(content)):
+        if nit and re.search(r"\d", str(nit)) and not any(_mismo_documento(nit, visto) for visto in candidatos):
+            candidatos.append(str(nit))
+    emisor = ""
+    for nit in candidatos:
+        if contratista_nit and _mismo_documento(nit, contratista_nit):
+            continue
+        emisor = nit
+        break
+    nombre = ""
+    if emisor and vendor_nit and _mismo_documento(emisor, vendor_nit):
+        nombre = vendor_nombre
+    elif emisor and customer_nit and _mismo_documento(emisor, customer_nit):
+        nombre = customer_nombre
+    if not nombre:
+        nombre = vendor_nombre if not (contratista_nombre and contratista_nombre.lower() in str(vendor_nombre).lower()) else customer_nombre
+    nombre = recuperar_razon_social(nombre or "", content)
+    if _es_pago(nombre) or (contratista_nombre and contratista_nombre.strip().lower() == str(nombre).strip().lower()):
+        nombre = _razon_cerca(content, emisor)
+    if _es_pago(nombre):
+        nombre = ""
+    if not emisor:
+        nombre = "" if (contratista_nit or _es_pago(vendor_nombre)) else nombre
+    return emisor, nombre
+
+
+def numero_documento(fields: dict, content: str) -> str:
+    directo = _field(fields, "InvoiceId") or _field(fields, "ReceiptNumber")
+    if directo:
+        return str(directo)[:80]
+    patrones = (
+        r"cuenta de cobro\s*(?:n[o°º.]|n[uú]mero)?\s*[:.#-]?\s*([A-Z0-9][A-Z0-9\-]{0,20})",
+        r"factura(?:\s+electr[oó]nica)?(?:\s+de\s+venta)?\s*(?:n[o°º.]|n[uú]mero)?\s*[:.#-]?\s*([A-Z0-9][A-Z0-9\-]{1,20})",
+        r"\b(?:no\.|n[°º]|n[uú]mero)\s*[:.#-]?\s*([A-Z]{0,6}-?\d{1,12})\b",
+    )
+    for patron in patrones:
+        m = re.search(patron, content or "", flags=re.I)
+        if m:
+            return m.group(1)[:80]
+    return ""
+
+
+def sugerir_tipo(content: str, tipos) -> Optional[int]:
+    plano = re.sub(r"\s+", " ", str(content or "")).lower()
+    if not plano or not tipos:
+        return None
+    for tipo in tipos:
+        nombre = str((tipo or {}).get("nombre") or "").strip().lower()
+        if nombre and nombre in plano:
+            return int(tipo["id"])
+    if "cuenta de cobro" in plano:
+        for tipo in tipos:
+            if "cuenta de cobro" in str(tipo.get("nombre") or "").lower():
+                return int(tipo["id"])
+    if "factura" in plano:
+        for tipo in tipos:
+            if "factura" in str(tipo.get("nombre") or "").lower():
+                return int(tipo["id"])
+    return None
+
+
+def mapear_analisis(analyze: dict, contratista_nit: str = "", contratista_nombre: str = "") -> dict:
     """Traduce el JSON de Document Intelligence a campos del gasto. No guarda nada."""
     docs = (analyze or {}).get("documents") or []
     fields = (docs[0].get("fields") if docs else None) or {}
     content = (analyze or {}).get("content") or ""
 
-    tercero_crudo = _field(fields, "VendorName") or _field(fields, "MerchantName")
-    tercero_contenido = ""
-    for nombre in ("VendorName", "MerchantName"):
-        campo = fields.get(nombre) or {}
-        if isinstance(campo, dict) and campo.get("content"):
-            tercero_contenido = str(campo.get("content"))
-            break
-    tercero = recuperar_razon_social(tercero_crudo or "", f"{tercero_contenido}\n{content}")
-    nit = _field(fields, "VendorTaxId") or _field(fields, "VendorAddressRecipient")
-    if nit and not re.search(r"\d", str(nit)):
-        nit = None
-    if not nit:
-        m = re.search(r"\bNIT[:\s]*([\d.\-]+)", content, flags=re.I)
-        if not m:
-            m = re.search(r"\b(?:C\.?C\.?|c[eé]dula)[:\s]*([\d.\-]+)", content, flags=re.I)
-        nit = m.group(1) if m else None
+    nit, tercero = elegir_emisor(fields, content, contratista_nit, contratista_nombre)
 
     fecha = _field(fields, "InvoiceDate") or _field(fields, "TransactionDate")
-    documento = _field(fields, "InvoiceId") or _field(fields, "ReceiptNumber")
-    bruto = _monto(_field(fields, "SubTotal"))
-    iva = _monto(_field(fields, "TotalTax"))
-    total = _monto(_field(fields, "InvoiceTotal") or _field(fields, "AmountDue") or _field(fields, "Total"))
+    documento = numero_documento(fields, content)
+    bruto = _monto_campo(fields, "SubTotal")
+    iva = _monto_campo(fields, "TotalTax")
+    total = _monto_campo(fields, "InvoiceTotal")
+    if total is None:
+        total = _monto_campo(fields, "AmountDue")
+    if total is None:
+        total = _monto_campo(fields, "Total")
 
     if iva is None:
         iva = _buscar_etiqueta(content, ("iva", "i\\.v\\.a"))
@@ -200,6 +330,10 @@ def mapear_analisis(analyze: dict) -> dict:
         bruto = total - (iva or 0) - (impoconsumo or 0) + (retenciones or 0) + (otros or 0)
         if bruto < 0:
             bruto = total
+    if bruto is None:
+        bruto = _buscar_etiqueta(content, ("valor bruto", "subtotal", "sub total"))
+    if total is None:
+        total = _buscar_etiqueta(content, ("valor total", "total a pagar", "total"))
 
     sugerencias = {}
     if fecha:
@@ -231,6 +365,7 @@ def mapear_analisis(analyze: dict) -> dict:
         "mensaje": "Revise los datos antes de guardar." if sugerencias else "No se leyeron datos. Complételos.",
         "sugerencias": sugerencias,
         "campos_detectados": [k for k in sugerencias.keys() if k != "total_leido"],
+        "texto": content,
     }
 
 
@@ -245,7 +380,7 @@ def cuerpo_analisis(data: bytes) -> dict:
     return {"base64Source": base64.b64encode(data).decode("ascii")}
 
 
-def analyze_recibo_bytes(data: bytes, content_type: str = "image/jpeg") -> dict:
+def analyze_recibo_bytes(data: bytes, content_type: str = "image/jpeg", contratista_nit: str = "", contratista_nombre: str = "") -> dict:
     if not data:
         return {"ok": False, "configured": ocr_configured(), "mensaje": "Falta la imagen.", "sugerencias": {}, "campos_detectados": []}
     if not ocr_configured():
@@ -290,7 +425,7 @@ def analyze_recibo_bytes(data: bytes, content_type: str = "image/jpeg") -> dict:
             op = res.headers.get("operation-location") or res.headers.get("Operation-Location")
             if not op:
                 body = res.json() if res.content else {}
-                return mapear_analisis(body.get("analyzeResult") or body)
+                return mapear_analisis(body.get("analyzeResult") or body, contratista_nit, contratista_nombre)
             deadline = time.time() + MAX_WAIT_SEC
             while time.time() < deadline:
                 time.sleep(POLL_INTERVAL_SEC)
@@ -298,7 +433,7 @@ def analyze_recibo_bytes(data: bytes, content_type: str = "image/jpeg") -> dict:
                 body = poll.json() if poll.content else {}
                 status = (body.get("status") or "").lower()
                 if status == "succeeded":
-                    return mapear_analisis(body.get("analyzeResult") or {})
+                    return mapear_analisis(body.get("analyzeResult") or {}, contratista_nit, contratista_nombre)
                 if status in ("failed", "canceled"):
                     break
     except Exception as exc:

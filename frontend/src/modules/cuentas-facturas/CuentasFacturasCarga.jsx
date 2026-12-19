@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronUp, FileText, Paperclip, Trash2, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, FileText, Minus, Paperclip, Plus, Trash2, X } from 'lucide-react'
 import { formatCOP } from '../../utils/formatCOP'
 import TerceroCampo from '../caja-menor/TerceroCampo'
 import { anexosCuenta, faltantesLinea, hoyColombia, lineaDesdeArchivo, valorNeto } from './cuentasFacturasCalc'
@@ -10,9 +10,11 @@ const TEAL = '#0E7490'
 function celda(t, extra = {}) {
   return {
     border: `1px solid ${t.border}`,
-    padding: 4,
-    verticalAlign: 'top',
+    padding: '2px 3px',
+    verticalAlign: 'middle',
     minWidth: 0,
+    height: 36,
+    overflow: 'hidden',
     background: extra.fondo,
     ...extra,
   }
@@ -23,13 +25,16 @@ function campo(t, alerta) {
     width: '100%',
     boxSizing: 'border-box',
     minWidth: 0,
-    minHeight: 28,
+    height: 28,
     borderRadius: 4,
     border: `1px solid ${alerta ? '#E5252A' : t.border}`,
     background: t.inputBg || t.bg,
     color: t.text,
     fontSize: 'var(--cc-sm)',
-    padding: '2px 4px',
+    padding: '0 4px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
   }
 }
 
@@ -42,8 +47,8 @@ function IconBtn({ title, onClick, disabled, children, t }) {
       disabled={disabled}
       onClick={onClick}
       style={{
-        width: 32, height: 32, minWidth: 32, display: 'inline-flex', alignItems: 'center',
-        justifyContent: 'center', borderRadius: 8, border: `1px solid ${t.border}`,
+        width: 28, height: 28, minWidth: 28, display: 'inline-flex', alignItems: 'center',
+        justifyContent: 'center', borderRadius: 6, border: `1px solid ${t.border}`,
         background: t.bgCard, color: disabled ? t.textMuted : t.text,
         cursor: disabled ? 'default' : 'pointer', padding: 0,
       }}
@@ -73,6 +78,17 @@ function archivoDePortapapeles(event) {
   return files
 }
 
+function esXml(linea) {
+  const nombre = String(linea?.archivo?.name || '').toLowerCase()
+  const tipo = String(linea?.archivo?.type || '')
+  return nombre.endsWith('.xml') || tipo.includes('xml')
+}
+
+function esPdf(linea) {
+  const nombre = String(linea?.archivo?.name || '').toLowerCase()
+  return nombre.endsWith('.pdf') || String(linea?.archivo?.type || '') === 'application/pdf'
+}
+
 function moverCelda(evento) {
   const el = evento.target
   if (!el?.hasAttribute?.('data-cm-orden')) return
@@ -80,16 +96,13 @@ function moverCelda(evento) {
   if (!teclas.includes(evento.key)) return
   if (evento.key === 'Tab') return
   if (el.tagName === 'TEXTAREA' && evento.key === 'Enter') return
-  if (el.tagName !== 'SELECT' && evento.key.startsWith('Arrow') && el.tagName !== 'INPUT') return
   if (el.tagName === 'INPUT' && evento.key.startsWith('Arrow') && el.type !== 'date') {
     const start = el.selectionStart
     const end = el.selectionEnd
     const len = String(el.value || '').length
     if (evento.key === 'ArrowLeft' && start > 0) return
     if (evento.key === 'ArrowRight' && end < len) return
-    if (evento.key === 'ArrowUp' || evento.key === 'ArrowDown') {
-      /* en una celda de una línea las flechas verticales cambian de celda */
-    } else if (start !== end) return
+    if (!(evento.key === 'ArrowUp' || evento.key === 'ArrowDown') && start !== end) return
   }
   const root = el.closest('[data-cf-tabla]')
   const campos = [...(root?.querySelectorAll('[data-cm-orden]') || [])]
@@ -103,23 +116,36 @@ function moverCelda(evento) {
   if (typeof siguiente.select === 'function' && siguiente.tagName === 'INPUT') siguiente.select()
 }
 
+function impuestosDe(linea) {
+  return Number(linea.iva || 0) + Number(linea.retenciones || 0) + Number(linea.impuesto_consumo || 0) + Number(linea.otros_deducibles || 0)
+}
+
+function netoDifiere(linea) {
+  if (linea.total_leido == null || linea.total_leido === '') return false
+  const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
+  return Math.abs(Number(linea.total_leido) - neto) > 1
+}
+
 export default function CuentasFacturasCarga({
   t, movil, api, contratoId, tipos, lineas, setLineas, onCerrar, onListo,
 }) {
-  const [ampliada, setAmpliada] = useState(null)
   const [ocupado, setOcupado] = useState(false)
   const [arrastre, setArrastre] = useState(false)
-  const [abiertas, setAbiertas] = useState({})
-  const [impuestos, setImpuestos] = useState({})
+  const [detalle, setDetalle] = useState(null)
+  const [zoom, setZoom] = useState(1)
+  const [pagina, setPagina] = useState(1)
   const leidas = useRef(new Set())
-  const tipoInicial = tipos.find((tipo) => tipo.activo !== false)?.id || ''
+  const tipoInicial = ''
 
   useEffect(() => {
     if (!lineas.length) document.getElementById('cf-radicar-archivos')?.click()
     // Solo al abrir el popup vacío.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
   const totalNeto = lineas.reduce((suma, linea) => suma + valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles), 0)
+  const indiceDetalle = lineas.findIndex((linea) => linea.clave === detalle)
+  const lineaDetalle = indiceDetalle >= 0 ? lineas[indiceDetalle] : null
 
   function actualizar(clave, cambio) {
     setLineas((prev) => prev.map((linea) => (linea.clave === clave ? { ...linea, ...cambio } : linea)))
@@ -134,7 +160,7 @@ export default function CuentasFacturasCarga({
   async function completarTercero(clave, documento, razonLeida) {
     const linea = lineas.find((item) => item.clave === clave)
     try {
-      const data = await api.ficha(contratoId, documento, linea?.tipo_id || tipoInicial)
+      const data = await api.ficha(contratoId, documento, linea?.tipo_id || '')
       setLineas((prev) => prev.map((item) => {
         if (item.clave !== clave) return item
         return {
@@ -166,18 +192,14 @@ export default function CuentasFacturasCarga({
         if (!linea.leyendo || !vivo || leidas.current.has(linea.clave)) continue
         leidas.current.add(linea.clave)
         try {
-          try {
-            const base = await api.ficha(contratoId, '', linea.tipo_id)
-            if (vivo) actualizar(linea.clave, { ficha: base.anexos || [] })
-          } catch {
-            /* el checklist se completa al elegir el tipo */
-          }
           const lectura = await api.leer(contratoId, linea.archivo)
           const s = lectura.sugerencias || {}
           if (!vivo) return
           const documento = s.tercero_documento || ''
+          const tipoId = s.tipo_id || ''
           actualizar(linea.clave, {
             leyendo: false,
+            tipo_id: tipoId,
             numero_documento: s.numero_documento || '',
             fecha_documento: s.fecha_documento || hoyColombia(),
             tercero_documento: documento,
@@ -189,8 +211,17 @@ export default function CuentasFacturasCarga({
             impuesto_consumo: s.impuesto_consumo ?? '',
             otros_deducibles: s.otros_deducibles ?? '',
             fecha_limite_pago: s.fecha_limite_pago || '',
-            error: lectura.mensaje || '',
+            total_leido: s.total_leido ?? null,
+            error: '',
           })
+          if (tipoId) {
+            try {
+              const base = await api.ficha(contratoId, documento, tipoId)
+              if (vivo) actualizar(linea.clave, { ficha: base.anexos || [] })
+            } catch {
+              /* el checklist se completa al elegir el tipo */
+            }
+          }
           if (documento) await completarTercero(linea.clave, documento, s.tercero_razon_social || '')
           if (documento && s.numero_documento) await marcarDuplicado(linea.clave, documento, s.numero_documento)
         } catch (e) {
@@ -200,7 +231,7 @@ export default function CuentasFacturasCarga({
     }
     leerPendientes()
     return () => { vivo = false }
-  }, [lineas, api, contratoId, tipoInicial])
+  }, [lineas, api, contratoId])
 
   async function cambiarTipo(linea, tipoId) {
     actualizar(linea.clave, { tipo_id: tipoId, anexos: {} })
@@ -223,7 +254,7 @@ export default function CuentasFacturasCarga({
     for (const linea of lineas) {
       const faltan = faltantesLinea(linea)
       if (faltan.length || linea.leyendo) {
-        quedan.push({ ...linea, error: faltan.length ? `Falta ${faltan.join(', ')}` : linea.error })
+        quedan.push(linea)
         continue
       }
       try {
@@ -236,8 +267,8 @@ export default function CuentasFacturasCarga({
         ;(linea.soportes || []).forEach((file) => fd.append('soporte', file))
         await api.radicar(contratoId, fd, linea.id)
         if (linea.preview) URL.revokeObjectURL(linea.preview)
-      } catch (e) {
-        quedan.push({ ...linea, error: e.message })
+      } catch {
+        quedan.push(linea)
       }
     }
     setLineas(quedan)
@@ -249,21 +280,16 @@ export default function CuentasFacturasCarga({
   function quitar(linea) {
     if (linea.preview) URL.revokeObjectURL(linea.preview)
     setLineas((prev) => prev.filter((item) => item.clave !== linea.clave))
+    if (detalle === linea.clave) setDetalle(null)
   }
 
-  const encabezados = ['Documento', 'Tipo', 'Fecha y número', 'Razón social y NIT', 'Descripción', 'Valor bruto', 'Impuestos', 'Valor neto', 'Límite de pago', 'Anexos', '']
-
-  function filaEditor(linea, indice) {
-    const faltan = faltantesLinea(linea)
-    const falta = (nombre) => faltan.includes(nombre)
-    const base = indice * 30
-    const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
-    const impuestosValor = Number(linea.iva || 0) + Number(linea.retenciones || 0) + Number(linea.impuesto_consumo || 0) + Number(linea.otros_deducibles || 0)
-    const cuenta = anexosCuenta(linea)
-    const fondo = linea.duplicado || faltan.length ? 'rgba(217,119,6,0.08)' : (indice % 2 ? (t.bg || 'transparent') : t.bgCard)
-    const estilo = (alerta) => campo(t, alerta)
-    return { faltan, falta, base, neto, impuestosValor, cuenta, fondo, estilo }
+  function abrir(linea) {
+    setDetalle(linea.clave)
+    setZoom(1)
+    setPagina(1)
   }
+
+  const encabezados = ['Documento', 'Tipo', 'Fecha', 'Número', 'NIT o cédula', 'Razón Social', 'Descripción', 'Valor bruto', 'Impuestos', 'Valor neto', 'Límite de pago', 'Anexos', '']
 
   return (
     <div
@@ -276,13 +302,20 @@ export default function CuentasFacturasCarga({
       onDrop={(e) => {
         e.preventDefault()
         setArrastre(false)
-        agregarArchivos(e.dataTransfer?.files)
+        const files = Array.from(e.dataTransfer?.files || [])
+        if (lineaDetalle) {
+          const soportes = files.filter((file) => /pdf|png|jpe?g/i.test(file.type) || /\.(pdf|png|jpe?g)$/i.test(file.name))
+          if (soportes.length) actualizar(lineaDetalle.clave, { soportes: [...(lineaDetalle.soportes || []), ...soportes] })
+          return
+        }
+        agregarArchivos(files)
       }}
       onPaste={(e) => {
         const files = archivoDePortapapeles(e)
         if (!files.length) return
         e.preventDefault()
-        agregarArchivos(files)
+        if (lineaDetalle) actualizar(lineaDetalle.clave, { soportes: [...(lineaDetalle.soportes || []), ...files] })
+        else agregarArchivos(files)
       }}
       style={{
         position: 'fixed', inset: 0, zIndex: 80, background: t.overlay || 'rgba(15,23,42,0.45)',
@@ -307,7 +340,14 @@ export default function CuentasFacturasCarga({
           </div>
         )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+          {lineaDetalle && <IconBtn title="Volver a la tabla" t={t} onClick={() => setDetalle(null)}><ChevronLeft size={16} /></IconBtn>}
           <strong style={{ flex: 1 }}>Radicar</strong>
+          {lineaDetalle && (
+            <>
+              <IconBtn title="Documento anterior" t={t} disabled={indiceDetalle <= 0} onClick={() => abrir(lineas[indiceDetalle - 1])}><ChevronLeft size={16} /></IconBtn>
+              <IconBtn title="Documento siguiente" t={t} disabled={indiceDetalle >= lineas.length - 1} onClick={() => abrir(lineas[indiceDetalle + 1])}><ChevronRight size={16} /></IconBtn>
+            </>
+          )}
           <IconBtn title="Elegir archivos" t={t} onClick={() => document.getElementById('cf-radicar-archivos').click()}><Paperclip size={16} /></IconBtn>
           <IconBtn title="Guardar filas completas" t={t} disabled={ocupado || !lineas.length} onClick={guardar}><Check size={16} color="#059669" /></IconBtn>
           <IconBtn title="Cerrar" t={t} onClick={onCerrar}><X size={16} /></IconBtn>
@@ -328,70 +368,68 @@ export default function CuentasFacturasCarga({
           </button>
         )}
 
-        <div data-cf-tabla="" onKeyDown={moverCelda} style={{ overflowX: 'hidden', width: '100%' }}>
-          {movil ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {lineas.map((linea, indice) => {
-                const vista = filaEditor(linea, indice)
-                return (
-                  <article key={linea.clave} style={{ border: `1px solid ${vista.faltan.length || linea.duplicado ? '#D97706' : t.border}`, borderRadius: 10, padding: 8, background: vista.fondo }}>
-                    <FilaCampos
-                      t={t} linea={linea} vista={vista} tipos={tipos} api={api} contratoId={contratoId}
-                      actualizar={actualizar} cambiarTipo={cambiarTipo} completarTercero={completarTercero}
-                      marcarDuplicado={marcarDuplicado} setAmpliada={setAmpliada} quitar={quitar}
-                      abierta={!!abiertas[linea.clave]} impuestos={!!impuestos[linea.clave]}
-                      onExpandir={() => setAbiertas((prev) => ({ ...prev, [linea.clave]: !prev[linea.clave] }))}
-                      onImpuestos={() => setImpuestos((prev) => ({ ...prev, [linea.clave]: !prev[linea.clave] }))}
-                      movil
-                    />
-                  </article>
-                )
-              })}
-            </div>
-          ) : (
-            <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse' }}>
-              <thead>
-                <tr>
-                  {encabezados.map((h) => (
-                    <th key={h || 'acciones'} style={{ ...celda(t), background: NAVY, color: '#fff', fontWeight: 700, textAlign: 'left', fontSize: 'var(--cc-xs, 12px)' }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {lineas.map((linea, indice) => {
-                  const vista = filaEditor(linea, indice)
-                  return (
-                    <FilaTabla
+        {lineaDetalle ? (
+          <VistaDocumento
+            t={t}
+            movil={movil}
+            linea={lineaDetalle}
+            tipos={tipos}
+            api={api}
+            contratoId={contratoId}
+            zoom={zoom}
+            pagina={pagina}
+            setZoom={setZoom}
+            setPagina={setPagina}
+            actualizar={actualizar}
+            cambiarTipo={cambiarTipo}
+            completarTercero={completarTercero}
+            marcarDuplicado={marcarDuplicado}
+          />
+        ) : (
+          <div data-cf-tabla="" onKeyDown={moverCelda} style={{ overflowX: 'hidden', width: '100%' }}>
+            {movil ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {lineas.map((linea) => (
+                  <Tarjeta key={linea.clave} t={t} linea={linea} tipos={tipos} abrir={abrir} quitar={quitar} actualizar={actualizar} cambiarTipo={cambiarTipo} />
+                ))}
+              </div>
+            ) : (
+              <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    {encabezados.map((h) => (
+                      <th key={h || 'acciones'} style={{ ...celda(t), background: NAVY, color: '#fff', fontWeight: 700, textAlign: 'left', fontSize: 'var(--cc-xs, 11px)', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {lineas.map((linea, indice) => (
+                    <Fila
                       key={linea.clave}
-                      t={t} linea={linea} vista={vista} tipos={tipos} api={api} contratoId={contratoId}
-                      actualizar={actualizar} cambiarTipo={cambiarTipo} completarTercero={completarTercero}
-                      marcarDuplicado={marcarDuplicado} setAmpliada={setAmpliada} quitar={quitar}
-                      abierta={!!abiertas[linea.clave]} impuestos={!!impuestos[linea.clave]}
-                      onExpandir={() => setAbiertas((prev) => ({ ...prev, [linea.clave]: !prev[linea.clave] }))}
-                      onImpuestos={() => setImpuestos((prev) => ({ ...prev, [linea.clave]: !prev[linea.clave] }))}
+                      t={t}
+                      linea={linea}
+                      indice={indice}
+                      tipos={tipos}
+                      api={api}
+                      contratoId={contratoId}
+                      actualizar={actualizar}
+                      cambiarTipo={cambiarTipo}
+                      completarTercero={completarTercero}
+                      marcarDuplicado={marcarDuplicado}
+                      abrir={abrir}
+                      quitar={quitar}
                     />
-                  )
-                })}
-              </tbody>
-              <tfoot>
-                <tr>
-                  <td colSpan={11} style={{ ...celda(t), background: TEAL, color: '#fff', fontWeight: 700 }}>
-                    {lineas.length} · {formatCOP(totalNeto)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          )}
-        </div>
-
-        {ampliada && (
-          <div style={{ marginTop: 8, border: `1px solid ${t.border}`, borderRadius: 8, padding: 8 }}>
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <IconBtn title="Cerrar vista" t={t} onClick={() => setAmpliada(null)}><X size={16} /></IconBtn>
-            </div>
-            {String(ampliada.archivo?.type || '').startsWith('image/')
-              ? <img src={ampliada.preview} alt="" style={{ width: '100%', maxHeight: '70vh', objectFit: 'contain' }} />
-              : <iframe title="Documento" src={ampliada.preview} style={{ width: '100%', height: '70vh', border: 0 }} />}
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td colSpan={13} style={{ ...celda(t), background: TEAL, color: '#fff', fontWeight: 700 }}>
+                      {lineas.length} · {formatCOP(totalNeto)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            )}
           </div>
         )}
       </div>
@@ -399,190 +437,186 @@ export default function CuentasFacturasCarga({
   )
 }
 
-function Miniatura({ linea, t, setAmpliada }) {
+function Miniatura({ linea, t, abrir }) {
+  const titulo = linea.leyendo ? 'Leyendo el documento' : (linea.archivo?.name || 'Documento')
   return (
     <button
       type="button"
-      title="Ampliar documento"
-      onClick={() => linea.preview && setAmpliada(linea)}
-      style={{ border: `1px solid ${t.border}`, borderRadius: 6, padding: 0, background: t.bg, width: '100%', minHeight: 44, cursor: 'pointer', overflow: 'hidden' }}
+      title={titulo}
+      onClick={() => abrir(linea)}
+      style={{ border: `1px solid ${t.border}`, borderRadius: 4, padding: 0, background: t.bg, width: '100%', height: 30, cursor: 'pointer', overflow: 'hidden' }}
     >
-      {linea.leyendo ? <span style={{ color: TEAL, fontWeight: 700 }}>Leyendo…</span>
-        : String(linea.archivo?.type || '').startsWith('image/') && linea.preview
-          ? <img src={linea.preview} alt="" style={{ width: '100%', height: 44, objectFit: 'cover' }} />
-          : <FileText size={20} />}
+      {linea.leyendo ? <span style={{ color: TEAL, fontWeight: 700, fontSize: 10 }}>…</span>
+        : esXml(linea) ? <FileText size={16} color={TEAL} />
+          : esPdf(linea) && linea.preview
+            ? <iframe title="" src={`${linea.preview}#page=1&toolbar=0&navpanes=0`} style={{ width: '140%', height: 46, border: 0, pointerEvents: 'none', transform: 'scale(0.7)', transformOrigin: 'top left' }} />
+            : linea.preview && String(linea.archivo?.type || '').startsWith('image/')
+              ? <img src={linea.preview} alt="" style={{ width: '100%', height: 30, objectFit: 'cover' }} />
+              : <FileText size={16} />}
     </button>
   )
 }
 
-function DetalleFila({ t, linea, actualizar }) {
+function Fila({ t, linea, indice, tipos, api, contratoId, actualizar, cambiarTipo, completarTercero, marcarDuplicado, abrir, quitar }) {
+  const faltan = faltantesLinea(linea)
+  const falta = (nombre) => faltan.includes(nombre)
+  const base = indice * 20
+  const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
+  const cuenta = anexosCuenta(linea)
+  const fondo = indice % 2 ? (t.bg || 'transparent') : t.bgCard
+  const td = (extra) => celda(t, { fondo, ...extra })
+  const aviso = [faltan.length ? `Falta ${faltan.join(', ')}` : '', linea.duplicado ? 'Posible duplicado' : '', netoDifiere(linea) ? 'El total leído no coincide' : ''].filter(Boolean).join('. ')
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 6 }}>
-      <textarea
-        data-cm-orden="900"
-        aria-label="Observaciones"
-        value={linea.observaciones}
-        onChange={(e) => actualizar(linea.clave, { observaciones: e.target.value })}
-        placeholder="Observaciones"
-        style={{ ...campo(t), minHeight: 56 }}
-      />
-      {(linea.ficha || []).map((anexo) => {
-        const cargado = anexo.estado === 'cargado' || Boolean(linea.anexos?.[anexo.tipo_anexo_id])
-        const color = cargado ? '#059669' : anexo.estado === 'vencido' ? '#E5252A' : '#D97706'
-        return (
-          <div key={anexo.tipo_anexo_id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span title={cargado ? 'Cargado' : anexo.estado === 'vencido' ? 'Vencido' : 'Pendiente'} style={{ width: 8, height: 8, borderRadius: 99, background: color }} />
-            <span>{anexo.nombre}{anexo.obligatorio ? '' : ' · Opcional'}</span>
-            <IconBtn title={`Cargar ${anexo.nombre}`} t={t} onClick={() => document.getElementById(`cf-anexo-${linea.clave}-${anexo.tipo_anexo_id}`).click()}><Paperclip size={14} /></IconBtn>
-            <input id={`cf-anexo-${linea.clave}-${anexo.tipo_anexo_id}`} hidden type="file" accept="application/pdf,image/png,image/jpeg" onChange={(e) => actualizar(linea.clave, { anexos: { ...linea.anexos, [anexo.tipo_anexo_id]: e.target.files?.[0] || null } })} />
-            {linea.anexos?.[anexo.tipo_anexo_id] && <span>{linea.anexos[anexo.tipo_anexo_id].name}</span>}
-          </div>
-        )
-      })}
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-        <IconBtn title="Adjuntar soporte" t={t} onClick={() => document.getElementById(`cf-soporte-${linea.clave}`).click()}><Paperclip size={14} /></IconBtn>
-        <input id={`cf-soporte-${linea.clave}`} hidden type="file" accept="application/pdf,image/png,image/jpeg" multiple onChange={(e) => actualizar(linea.clave, { soportes: [...(linea.soportes || []), ...Array.from(e.target.files || [])] })} />
-        {(linea.soportes || []).map((file, i) => (
-          <span key={`${file.name}-${i}`} style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
-            <button type="button" title="Previsualizar soporte" onClick={() => window.open(URL.createObjectURL(file), '_blank', 'noopener')} style={{ border: 0, background: 'transparent', color: t.text, cursor: 'pointer', fontSize: 'var(--cc-sm)' }}>{file.name}</button>
-            <IconBtn title="Quitar soporte" t={t} onClick={() => actualizar(linea.clave, { soportes: linea.soportes.filter((_, j) => j !== i) })}><X size={12} /></IconBtn>
-          </span>
-        ))}
-      </div>
-    </div>
+    <tr title={aviso || undefined}>
+      <td style={td()}><Miniatura linea={linea} t={t} abrir={abrir} /></td>
+      <td style={td()}>
+        <select data-cm-orden={base + 1} title={tipos.find((tipo) => String(tipo.id) === String(linea.tipo_id))?.nombre || 'Tipo'} value={linea.tipo_id} style={campo(t, falta('Tipo'))} onChange={(e) => cambiarTipo(linea, e.target.value)}>
+          <option value=""></option>
+          {tipos.filter((tipo) => tipo.activo !== false).map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre}</option>)}
+        </select>
+      </td>
+      <td style={td()}><input data-cm-orden={base + 2} type="date" title={linea.fecha_documento} value={linea.fecha_documento} onChange={(e) => actualizar(linea.clave, { fecha_documento: e.target.value })} style={campo(t, falta('Fecha'))} /></td>
+      <td style={td()}><input data-cm-orden={base + 3} title={linea.numero_documento} value={linea.numero_documento} onChange={(e) => actualizar(linea.clave, { numero_documento: e.target.value })} onBlur={() => marcarDuplicado(linea.clave, linea.tercero_documento, linea.numero_documento)} style={campo(t, falta('Número') || linea.duplicado)} /></td>
+      <td style={td()}>
+        <TerceroCampo t={t} label="NIT o cédula" ocultarEtiqueta orden={base + 4} value={linea.tercero_documento} style={campo(t, falta('NIT'))} buscar={(q) => api.terceros(contratoId, q)} onChange={(valor) => actualizar(linea.clave, { tercero_documento: valor })} onElegir={async (op) => { actualizar(linea.clave, { tercero_documento: op.documento, tercero_razon_social: op.razon_social }); await completarTercero(linea.clave, op.documento, op.razon_social) }} onBlur={() => completarTercero(linea.clave, linea.tercero_documento, linea.tercero_razon_social)} />
+      </td>
+      <td style={td()}>
+        <TerceroCampo t={t} label="Razón Social" ocultarEtiqueta orden={base + 5} value={linea.tercero_razon_social} style={campo(t, falta('Razón social'))} buscar={(q) => api.terceros(contratoId, q)} onChange={(valor) => actualizar(linea.clave, { tercero_razon_social: valor })} onElegir={async (op) => { actualizar(linea.clave, { tercero_documento: op.documento, tercero_razon_social: op.razon_social }); await completarTercero(linea.clave, op.documento, op.razon_social) }} />
+      </td>
+      <td style={td()}><input data-cm-orden={base + 6} title={linea.descripcion} value={linea.descripcion} onChange={(e) => actualizar(linea.clave, { descripcion: e.target.value })} style={campo(t, falta('Descripción'))} /></td>
+      <td style={td()}><input data-cm-orden={base + 7} inputMode="decimal" title={String(linea.valor_bruto)} value={linea.valor_bruto} onChange={(e) => actualizar(linea.clave, { valor_bruto: e.target.value })} style={campo(t, false)} /></td>
+      <td style={td()} title={`IVA ${linea.iva || 0} · Retenciones ${linea.retenciones || 0} · Impuesto al consumo ${linea.impuesto_consumo || 0} · Otros deducibles ${linea.otros_deducibles || 0}`}>
+        <button type="button" data-cm-orden={base + 8} title="Impuestos" onClick={() => abrir(linea)} style={{ ...campo(t, false), cursor: 'pointer', textAlign: 'right' }}>{formatCOP(impuestosDe(linea))}</button>
+      </td>
+      <td style={td({ textAlign: 'right', color: netoDifiere(linea) ? '#E5252A' : t.text, fontWeight: netoDifiere(linea) ? 700 : 400 })} title={netoDifiere(linea) ? `Total leído ${formatCOP(linea.total_leido)}` : formatCOP(neto)}>{formatCOP(neto)}</td>
+      <td style={td()}><input data-cm-orden={base + 9} type="date" value={linea.fecha_limite_pago} onChange={(e) => actualizar(linea.clave, { fecha_limite_pago: e.target.value })} style={campo(t, false)} /></td>
+      <td style={td()}>
+        <button type="button" title={cuenta.cargados < cuenta.requeridos ? 'Faltan anexos obligatorios' : 'Anexos'} onClick={() => abrir(linea)} style={{ border: 0, background: 'transparent', color: cuenta.cargados < cuenta.requeridos ? '#E5252A' : '#059669', fontWeight: 700, cursor: 'pointer' }}>
+          {cuenta.cargados}/{cuenta.requeridos}
+        </button>
+      </td>
+      <td style={td()}>
+        <div style={{ display: 'flex', gap: 2 }}>
+          <IconBtn title="Ver documento" t={t} onClick={() => abrir(linea)}><FileText size={14} /></IconBtn>
+          <IconBtn title="Quitar fila" t={t} onClick={() => quitar(linea)}><Trash2 size={14} /></IconBtn>
+        </div>
+      </td>
+    </tr>
   )
 }
 
-function ImpuestosDetalle({ t, linea, vista, actualizar }) {
+function Tarjeta({ t, linea, tipos, abrir, quitar, actualizar, cambiarTipo }) {
+  const faltan = faltantesLinea(linea)
+  const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
+  const cuenta = anexosCuenta(linea)
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 4 }}>
-      {[
-        ['iva', 'IVA'],
-        ['retenciones', 'Retenciones'],
-        ['impuesto_consumo', 'Impuesto al consumo'],
-        ['otros_deducibles', 'Otros deducibles'],
-      ].map(([clave, label], i) => (
-        <label key={clave} style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-xs, 12px)' }}>
-          <span style={{ color: t.textMuted }}>{label}</span>
-          <input data-cm-orden={vista.base + 20 + i} inputMode="decimal" value={linea[clave]} onChange={(e) => actualizar(linea.clave, { [clave]: e.target.value })} style={vista.estilo(false)} />
-        </label>
-      ))}
-    </div>
-  )
-}
-
-function CamposTercero({ t, linea, vista, api, contratoId, actualizar, completarTercero }) {
-  return (
-    <>
-      <TerceroCampo
-        t={t}
-        label="Razón social"
-        orden={vista.base + 4}
-        value={linea.tercero_razon_social}
-        style={vista.estilo(vista.falta('Razón social'))}
-        buscar={(q) => api.terceros(contratoId, q)}
-        onChange={(valor) => actualizar(linea.clave, { tercero_razon_social: valor })}
-        onElegir={async (op) => {
-          actualizar(linea.clave, { tercero_documento: op.documento, tercero_razon_social: op.razon_social })
-          await completarTercero(linea.clave, op.documento, op.razon_social)
-        }}
-      />
-      <TerceroCampo
-        t={t}
-        label="NIT o cédula"
-        orden={vista.base + 5}
-        value={linea.tercero_documento}
-        style={vista.estilo(vista.falta('NIT'))}
-        buscar={(q) => api.terceros(contratoId, q)}
-        onChange={(valor) => actualizar(linea.clave, { tercero_documento: valor })}
-        onElegir={async (op) => {
-          actualizar(linea.clave, { tercero_documento: op.documento, tercero_razon_social: op.razon_social })
-          await completarTercero(linea.clave, op.documento, op.razon_social)
-        }}
-        onBlur={() => completarTercero(linea.clave, linea.tercero_documento, linea.tercero_razon_social)}
-      />
-    </>
-  )
-}
-
-function FilaTabla(props) {
-  const { t, linea, vista, tipos, actualizar, cambiarTipo, marcarDuplicado, setAmpliada, quitar, abierta, impuestos, onExpandir, onImpuestos } = props
-  const td = (extra) => celda(t, { fondo: vista.fondo, ...extra })
-  return (
-    <>
-      <tr>
-        <td style={td()}><Miniatura linea={linea} t={t} setAmpliada={setAmpliada} /></td>
-        <td style={td()}>
-          <select data-cm-orden={vista.base + 1} value={linea.tipo_id} style={vista.estilo(vista.falta('Tipo'))} onChange={(e) => cambiarTipo(linea, e.target.value)}>
-            <option value="">Tipo</option>
-            {tipos.filter((tipo) => tipo.activo !== false).map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre}</option>)}
-          </select>
-        </td>
-        <td style={td()}>
-          <input data-cm-orden={vista.base + 2} type="date" value={linea.fecha_documento} onChange={(e) => actualizar(linea.clave, { fecha_documento: e.target.value })} style={vista.estilo(vista.falta('Fecha'))} />
-          <input data-cm-orden={vista.base + 3} value={linea.numero_documento} onChange={(e) => actualizar(linea.clave, { numero_documento: e.target.value })} onBlur={() => marcarDuplicado(linea.clave, linea.tercero_documento, linea.numero_documento)} style={{ ...vista.estilo(vista.falta('Número')), marginTop: 4 }} />
-        </td>
-        <td style={td()}><CamposTercero {...props} /></td>
-        <td style={td()}>
-          <input data-cm-orden={vista.base + 6} value={linea.descripcion} onChange={(e) => actualizar(linea.clave, { descripcion: e.target.value })} style={vista.estilo(vista.falta('Descripción'))} />
-          {linea.duplicado && <div style={{ color: '#D97706', fontSize: 'var(--cc-xs, 12px)' }}>Posible duplicado</div>}
-          {linea.error && <div style={{ color: '#D97706', fontSize: 'var(--cc-xs, 12px)' }}>{linea.error}</div>}
-        </td>
-        <td style={td()}><input data-cm-orden={vista.base + 7} inputMode="decimal" value={linea.valor_bruto} onChange={(e) => actualizar(linea.clave, { valor_bruto: e.target.value })} style={vista.estilo(false)} /></td>
-        <td style={td()}>
-          <button type="button" title="Impuestos" data-cm-orden={vista.base + 8} onClick={onImpuestos} style={{ ...vista.estilo(false), cursor: 'pointer', textAlign: 'right' }}>{formatCOP(vista.impuestosValor)}</button>
-          {impuestos && <ImpuestosDetalle t={t} linea={linea} vista={vista} actualizar={actualizar} />}
-        </td>
-        <td style={td({ textAlign: 'right' })}>{formatCOP(vista.neto)}</td>
-        <td style={td()}><input data-cm-orden={vista.base + 9} type="date" value={linea.fecha_limite_pago} onChange={(e) => actualizar(linea.clave, { fecha_limite_pago: e.target.value })} style={vista.estilo(false)} /></td>
-        <td style={td()}>
-          <button type="button" title="Anexos" onClick={onExpandir} style={{ border: 0, background: 'transparent', color: vista.cuenta.cargados < vista.cuenta.requeridos ? '#E5252A' : '#059669', fontWeight: 700, cursor: 'pointer' }}>
-            {vista.cuenta.cargados}/{vista.cuenta.requeridos}
-          </button>
-          <IconBtn title="Adjuntar anexo" t={t} onClick={onExpandir}><Paperclip size={14} /></IconBtn>
-        </td>
-        <td style={td()}>
-          <div style={{ display: 'flex', gap: 4 }}>
-            <IconBtn title={abierta ? 'Contraer fila' : 'Expandir fila'} t={t} onClick={onExpandir}>{abierta ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</IconBtn>
-            <IconBtn title="Quitar fila" t={t} onClick={() => quitar(linea)}><Trash2 size={14} /></IconBtn>
-          </div>
-        </td>
-      </tr>
-      {abierta && (
-        <tr>
-          <td colSpan={11} style={td()}><DetalleFila t={t} linea={linea} actualizar={actualizar} /></td>
-        </tr>
-      )}
-    </>
-  )
-}
-
-function FilaCampos(props) {
-  const { t, linea, vista, tipos, actualizar, cambiarTipo, marcarDuplicado, setAmpliada, quitar, abierta, impuestos, onExpandir, onImpuestos } = props
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <Miniatura linea={linea} t={t} setAmpliada={setAmpliada} />
-      <select data-cm-orden={vista.base + 1} value={linea.tipo_id} style={vista.estilo(vista.falta('Tipo'))} onChange={(e) => cambiarTipo(linea, e.target.value)}>
-        <option value="">Tipo</option>
-        {tipos.filter((tipo) => tipo.activo !== false).map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre}</option>)}
-      </select>
-      <input data-cm-orden={vista.base + 2} type="date" value={linea.fecha_documento} onChange={(e) => actualizar(linea.clave, { fecha_documento: e.target.value })} style={vista.estilo(vista.falta('Fecha'))} />
-      <input data-cm-orden={vista.base + 3} value={linea.numero_documento} placeholder="Número" onChange={(e) => actualizar(linea.clave, { numero_documento: e.target.value })} onBlur={() => marcarDuplicado(linea.clave, linea.tercero_documento, linea.numero_documento)} style={vista.estilo(vista.falta('Número'))} />
-      <CamposTercero {...props} />
-      <input data-cm-orden={vista.base + 6} value={linea.descripcion} placeholder="Descripción" onChange={(e) => actualizar(linea.clave, { descripcion: e.target.value })} style={vista.estilo(vista.falta('Descripción'))} />
-      <input data-cm-orden={vista.base + 7} inputMode="decimal" value={linea.valor_bruto} placeholder="Valor bruto" onChange={(e) => actualizar(linea.clave, { valor_bruto: e.target.value })} style={vista.estilo(false)} />
-      <button type="button" title="Impuestos" onClick={onImpuestos} style={{ ...vista.estilo(false), textAlign: 'left' }}>Impuestos {formatCOP(vista.impuestosValor)}</button>
-      {impuestos && <ImpuestosDetalle t={t} linea={linea} vista={vista} actualizar={actualizar} />}
-      <div>Valor neto {formatCOP(vista.neto)}</div>
-      <input data-cm-orden={vista.base + 9} type="date" value={linea.fecha_limite_pago} onChange={(e) => actualizar(linea.clave, { fecha_limite_pago: e.target.value })} style={vista.estilo(false)} />
-      {linea.duplicado && <div style={{ color: '#D97706' }}>Posible duplicado</div>}
-      {linea.error && <div style={{ color: '#D97706' }}>{linea.error}</div>}
-      <div style={{ display: 'flex', gap: 6 }}>
-        <span style={{ fontWeight: 700, color: vista.cuenta.cargados < vista.cuenta.requeridos ? '#E5252A' : '#059669' }}>{vista.cuenta.cargados}/{vista.cuenta.requeridos}</span>
-        <IconBtn title={abierta ? 'Contraer fila' : 'Expandir fila'} t={t} onClick={onExpandir}>{abierta ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</IconBtn>
+    <article title={faltan.length ? `Falta ${faltan.join(', ')}` : undefined} style={{ border: `1px solid ${faltan.length ? '#E5252A' : t.border}`, borderRadius: 10, padding: 8, display: 'grid', gap: 6 }}>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <div style={{ width: 48 }}><Miniatura linea={linea} t={t} abrir={abrir} /></div>
+        <select value={linea.tipo_id} style={campo(t, faltan.includes('Tipo'))} onChange={(e) => cambiarTipo(linea, e.target.value)}>
+          <option value=""></option>
+          {tipos.filter((tipo) => tipo.activo !== false).map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre}</option>)}
+        </select>
+        <IconBtn title="Ver documento" t={t} onClick={() => abrir(linea)}><FileText size={14} /></IconBtn>
         <IconBtn title="Quitar fila" t={t} onClick={() => quitar(linea)}><Trash2 size={14} /></IconBtn>
       </div>
-      {abierta && <DetalleFila t={t} linea={linea} actualizar={actualizar} />}
+      <input type="date" value={linea.fecha_documento} onChange={(e) => actualizar(linea.clave, { fecha_documento: e.target.value })} style={campo(t, faltan.includes('Fecha'))} />
+      <input value={linea.numero_documento} title={linea.numero_documento} onChange={(e) => actualizar(linea.clave, { numero_documento: e.target.value })} style={campo(t, faltan.includes('Número'))} />
+      <input value={linea.tercero_documento} title={linea.tercero_documento} onChange={(e) => actualizar(linea.clave, { tercero_documento: e.target.value })} style={campo(t, faltan.includes('NIT'))} />
+      <input value={linea.tercero_razon_social} title={linea.tercero_razon_social} onChange={(e) => actualizar(linea.clave, { tercero_razon_social: e.target.value })} style={campo(t, faltan.includes('Razón social'))} />
+      <input value={linea.descripcion} title={linea.descripcion} onChange={(e) => actualizar(linea.clave, { descripcion: e.target.value })} style={campo(t, faltan.includes('Descripción'))} />
+      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <span>{formatCOP(neto)}</span>
+        <span style={{ color: cuenta.cargados < cuenta.requeridos ? '#E5252A' : '#059669' }}>{cuenta.cargados}/{cuenta.requeridos}</span>
+      </div>
+    </article>
+  )
+}
+
+function VistaDocumento({ t, movil, linea, tipos, api, contratoId, zoom, pagina, setZoom, setPagina, actualizar, cambiarTipo, completarTercero, marcarDuplicado }) {
+  const faltan = faltantesLinea(linea)
+  const falta = (nombre) => faltan.includes(nombre)
+  const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
+  const src = linea.preview ? `${linea.preview}${esPdf(linea) ? `#page=${pagina}` : ''}` : ''
+  return (
+    <div data-cf-tabla="" onKeyDown={moverCelda} style={{ display: 'grid', gridTemplateColumns: movil ? '1fr' : 'minmax(0, 1.1fr) minmax(0, 0.9fr)', gap: 10, minHeight: '70vh' }}>
+      <div style={{ border: `1px solid ${t.border}`, borderRadius: 8, overflow: 'auto', background: t.bg, minHeight: 280 }}>
+        <div style={{ display: 'flex', gap: 4, padding: 6 }}>
+          <IconBtn title="Alejar" t={t} onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}><Minus size={14} /></IconBtn>
+          <IconBtn title="Acercar" t={t} onClick={() => setZoom((z) => Math.min(3, z + 0.25))}><Plus size={14} /></IconBtn>
+          {esPdf(linea) && <IconBtn title="Página anterior" t={t} disabled={pagina <= 1} onClick={() => setPagina((p) => Math.max(1, p - 1))}><ChevronLeft size={14} /></IconBtn>}
+          {esPdf(linea) && <IconBtn title="Página siguiente" t={t} onClick={() => setPagina((p) => p + 1)}><ChevronRight size={14} /></IconBtn>}
+        </div>
+        <div style={{ transform: `scale(${zoom})`, transformOrigin: 'top left', width: `${100 / zoom}%` }}>
+          {esXml(linea) ? <div style={{ padding: 16 }}><FileText size={48} color={TEAL} /></div>
+            : String(linea.archivo?.type || '').startsWith('image/') ? <img src={src} alt="" style={{ width: '100%' }} />
+              : src ? <iframe title="Documento" src={src} style={{ width: '100%', height: '70vh', border: 0 }} />
+                : null}
+        </div>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: movil ? '1fr' : '1fr 1fr', gap: 6, alignContent: 'start' }}>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)' }}>Tipo
+          <select data-cm-orden="1" value={linea.tipo_id} style={campo(t, falta('Tipo'))} onChange={(e) => cambiarTipo(linea, e.target.value)}>
+            <option value=""></option>
+            {tipos.filter((tipo) => tipo.activo !== false).map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre}</option>)}
+          </select>
+        </label>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)' }}>Fecha
+          <input data-cm-orden="2" type="date" value={linea.fecha_documento} onChange={(e) => actualizar(linea.clave, { fecha_documento: e.target.value })} style={campo(t, falta('Fecha'))} />
+        </label>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)' }}>Número
+          <input data-cm-orden="3" value={linea.numero_documento} onChange={(e) => actualizar(linea.clave, { numero_documento: e.target.value })} onBlur={() => marcarDuplicado(linea.clave, linea.tercero_documento, linea.numero_documento)} style={campo(t, falta('Número'))} />
+        </label>
+        <TerceroCampo t={t} label="NIT o cédula" orden="4" value={linea.tercero_documento} style={campo(t, falta('NIT'))} buscar={(q) => api.terceros(contratoId, q)} onChange={(valor) => actualizar(linea.clave, { tercero_documento: valor })} onElegir={async (op) => { actualizar(linea.clave, { tercero_documento: op.documento, tercero_razon_social: op.razon_social }); await completarTercero(linea.clave, op.documento, op.razon_social) }} onBlur={() => completarTercero(linea.clave, linea.tercero_documento, linea.tercero_razon_social)} />
+        <TerceroCampo t={t} label="Razón Social" orden="5" value={linea.tercero_razon_social} style={campo(t, falta('Razón social'))} buscar={(q) => api.terceros(contratoId, q)} onChange={(valor) => actualizar(linea.clave, { tercero_razon_social: valor })} onElegir={async (op) => { actualizar(linea.clave, { tercero_documento: op.documento, tercero_razon_social: op.razon_social }); await completarTercero(linea.clave, op.documento, op.razon_social) }} />
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)', gridColumn: '1 / -1' }}>Descripción
+          <input data-cm-orden="6" value={linea.descripcion} onChange={(e) => actualizar(linea.clave, { descripcion: e.target.value })} style={campo(t, falta('Descripción'))} />
+        </label>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)', gridColumn: '1 / -1' }}>Observaciones
+          <textarea data-cm-orden="7" value={linea.observaciones} onChange={(e) => actualizar(linea.clave, { observaciones: e.target.value })} style={{ ...campo(t, false), height: 64, whiteSpace: 'normal' }} />
+        </label>
+        {[
+          ['valor_bruto', 'Valor bruto', '8'],
+          ['iva', 'IVA', '9'],
+          ['retenciones', 'Retenciones', '10'],
+          ['impuesto_consumo', 'Impuesto al consumo', '11'],
+          ['otros_deducibles', 'Otros deducibles', '12'],
+        ].map(([clave, label, orden]) => (
+          <label key={clave} style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)' }}>{label}
+            <input data-cm-orden={orden} inputMode="decimal" value={linea[clave]} onChange={(e) => actualizar(linea.clave, { [clave]: e.target.value })} style={campo(t, false)} />
+          </label>
+        ))}
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)' }}>Valor neto
+          <input readOnly value={formatCOP(neto)} title={netoDifiere(linea) ? `Total leído ${formatCOP(linea.total_leido)}` : formatCOP(neto)} style={{ ...campo(t, netoDifiere(linea)), color: netoDifiere(linea) ? '#E5252A' : t.text }} />
+        </label>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 'var(--cc-sm)' }}>Límite de pago
+          <input data-cm-orden="13" type="date" value={linea.fecha_limite_pago} onChange={(e) => actualizar(linea.clave, { fecha_limite_pago: e.target.value })} style={campo(t, false)} />
+        </label>
+        <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {(linea.ficha || []).map((anexo) => {
+            const cargado = anexo.estado === 'cargado' || Boolean(linea.anexos?.[anexo.tipo_anexo_id])
+            const color = cargado ? '#059669' : anexo.estado === 'vencido' ? '#E5252A' : '#D97706'
+            return (
+              <div key={anexo.tipo_anexo_id} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <span title={cargado ? 'Cargado' : anexo.estado === 'vencido' ? 'Vencido' : 'Pendiente'} style={{ width: 8, height: 8, borderRadius: 99, background: color }} />
+                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={anexo.nombre}>{anexo.nombre}</span>
+                <IconBtn title={`Cargar ${anexo.nombre}`} t={t} onClick={() => document.getElementById(`cf-anexo-${linea.clave}-${anexo.tipo_anexo_id}`).click()}><Paperclip size={14} /></IconBtn>
+                <input id={`cf-anexo-${linea.clave}-${anexo.tipo_anexo_id}`} hidden type="file" accept="application/pdf,image/png,image/jpeg" onChange={(e) => actualizar(linea.clave, { anexos: { ...linea.anexos, [anexo.tipo_anexo_id]: e.target.files?.[0] || null } })} />
+              </div>
+            )
+          })}
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <IconBtn title="Adjuntar soporte" t={t} onClick={() => document.getElementById(`cf-soporte-${linea.clave}`).click()}><Paperclip size={14} /></IconBtn>
+            <input id={`cf-soporte-${linea.clave}`} hidden type="file" accept="application/pdf,image/png,image/jpeg" multiple onChange={(e) => actualizar(linea.clave, { soportes: [...(linea.soportes || []), ...Array.from(e.target.files || [])] })} />
+            {(linea.soportes || []).map((file, i) => (
+              <span key={`${file.name}-${i}`} style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+                <button type="button" title="Previsualizar soporte" onClick={() => window.open(URL.createObjectURL(file), '_blank', 'noopener')} style={{ border: 0, background: 'transparent', color: t.text, cursor: 'pointer' }}>{file.name}</button>
+                <IconBtn title="Quitar soporte" t={t} onClick={() => actualizar(linea.clave, { soportes: linea.soportes.filter((_, j) => j !== i) })}><X size={12} /></IconBtn>
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

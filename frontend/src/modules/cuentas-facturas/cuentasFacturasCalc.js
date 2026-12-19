@@ -15,7 +15,7 @@ export const COLOR_ESTADO = {
 export function dinero(valor) {
   const n = Number(String(valor ?? '').replace(',', '.'))
   if (!Number.isFinite(n)) return 0
-  return Math.round(n)
+  return Math.round(n * 100) / 100
 }
 
 export function valorNeto(bruto, iva, retenciones, impuesto, otros) {
@@ -45,6 +45,7 @@ export function lineaDesdeArchivo(file, tipoId) {
     anexos: {},
     soportes: [],
     duplicado: false,
+    total_leido: null,
     error: '',
   }
 }
