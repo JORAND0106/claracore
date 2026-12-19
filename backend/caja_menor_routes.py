@@ -213,7 +213,18 @@ async def ocr(
         if not archivo:
             raise ValueError("Falta la imagen del soporte.")
         data, mime, _nombre = archivo
-        return analyze_recibo_bytes(data, mime or "image/jpeg")
+        nit = ""
+        nombre = ""
+        try:
+            from main import supabase
+
+            contrato = _svc()._contrato(supabase, contrato_id)
+            nit = contrato.get("nit") or ""
+            nombre = contrato.get("contratista") or ""
+        except Exception:
+            nit = ""
+            nombre = ""
+        return analyze_recibo_bytes(data, mime or "image/jpeg", nit, nombre)
     except Exception as exc:
         raise _http(exc) from exc
 

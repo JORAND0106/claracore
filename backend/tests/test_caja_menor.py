@@ -283,6 +283,22 @@ def test_ocr_extrae_impuestos_sin_red():
     })
     assert partido["sugerencias"]["tercero_razon_social"] == "FERRETERÍA INDUSTRIALIZADA"
     assert partido["sugerencias"]["descripcion"] == "Tornillos; Tuercas"
+    assert ocr._monto("$450.000") == 450000
+    assert ocr._monto("$1.250.000,50") == 1250000.5
+    mal = ocr.mapear_analisis({
+        "content": "Cuenta de cobro No. 18\nJUAN PEREZ\nNIT 800111222-3\nCONSORCIO SILVANIA MC\nNIT 902019788-0\nValor $450.000\nPago Nequi",
+        "documents": [{"fields": {
+            "VendorName": {"valueString": "CONSORCIO SILVANIA MC"},
+            "VendorTaxId": {"valueString": "902019788-0"},
+            "CustomerName": {"valueString": "Nequi"},
+            "SubTotal": {"valueCurrency": {"amount": 450}, "content": "$450.000"},
+        }}],
+    }, "902019788-0", "CONSORCIO SILVANIA MC")
+    assert "800111222" in calc.normalizar_documento(mal["sugerencias"]["tercero_documento"])
+    assert mal["sugerencias"]["tercero_razon_social"] != "Nequi"
+    assert "902019788" not in calc.normalizar_documento(mal["sugerencias"].get("tercero_documento"))
+    assert mal["sugerencias"]["valor_bruto"] == 450000
+    assert mal["sugerencias"]["documento_no"] == "18"
     assert "locale=es-ES" in ocr.url_analisis()
     cuerpo = ocr.cuerpo_analisis(b"factura")
     assert cuerpo["base64Source"]

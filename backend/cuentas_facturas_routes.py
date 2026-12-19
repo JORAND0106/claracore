@@ -349,6 +349,21 @@ async def leer(contrato_id: int, request: Request, current_user=Depends(get_curr
         _campos, archivo, _anexos, _soportes = await _formulario(request)
         if not archivo:
             raise ValueError("Falta el archivo.")
-        return _svc().leer_soporte(archivo[0], archivo[1], archivo[2])
+        nit = ""
+        nombre = ""
+        tipos = []
+        try:
+            contrato = _svc()._contrato(_sb(), contrato_id)
+            nit = contrato.get("nit") or ""
+            nombre = contrato.get("contratista") or ""
+            tipos = _svc().listar_tipos(_sb(), current_user, contrato_id)
+        except Exception:
+            tipos = []
+        return _svc().leer_soporte(
+            archivo[0], archivo[1], archivo[2],
+            contratista_nit=nit,
+            contratista_nombre=nombre,
+            tipos=tipos,
+        )
     except Exception as exc:
         raise _http(exc) from exc

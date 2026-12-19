@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 
 export default function TerceroCampo({
-  t, label, value, onChange, onElegir, buscar, orden, onBlur, style, span,
+  t, label, value, onChange, onElegir, buscar, orden, onBlur, style, span, ocultarEtiqueta = false,
 }) {
   const [ops, setOps] = useState([])
   const [abierto, setAbierto] = useState(false)
@@ -35,7 +35,7 @@ export default function TerceroCampo({
 
   return (
     <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, position: 'relative', gridColumn: span || 'auto' }}>
-      <span style={{ color: t.textMuted, fontSize: 'var(--cc-sm)' }}>{label}</span>
+      {!ocultarEtiqueta && <span style={{ color: t.textMuted, fontSize: 'var(--cc-sm)' }}>{label}</span>}
       <input
         aria-label={label}
         aria-autocomplete="list"
