@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronLeft, ChevronRight, FileText, Minus, Paperclip, Plus, Trash2, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CircleAlert, FileText, Minus, Paperclip, Plus, Trash2, X } from 'lucide-react'
 import { formatCOP } from '../../utils/formatCOP'
 import TerceroCampo from '../caja-menor/TerceroCampo'
 import { anexosCuenta, faltantesLinea, hoyColombia, lineaDesdeArchivo, valorNeto } from './cuentasFacturasCalc'
@@ -186,51 +186,50 @@ export default function CuentasFacturasCarga({
   }
 
   useEffect(() => {
-    let vivo = true
-    async function leerPendientes() {
-      for (const linea of lineas) {
-        if (!linea.leyendo || !vivo || leidas.current.has(linea.clave)) continue
-        leidas.current.add(linea.clave)
-        try {
-          const lectura = await api.leer(contratoId, linea.archivo)
-          const s = lectura.sugerencias || {}
-          if (!vivo) return
-          const documento = s.tercero_documento || ''
-          const tipoId = s.tipo_id || ''
-          actualizar(linea.clave, {
-            leyendo: false,
-            tipo_id: tipoId,
-            numero_documento: s.numero_documento || '',
-            fecha_documento: s.fecha_documento || hoyColombia(),
-            tercero_documento: documento,
-            tercero_razon_social: s.tercero_razon_social || '',
-            descripcion: s.descripcion || '',
-            valor_bruto: s.valor_bruto ?? '',
-            iva: s.iva ?? '',
-            retenciones: s.retenciones ?? '',
-            impuesto_consumo: s.impuesto_consumo ?? '',
-            otros_deducibles: s.otros_deducibles ?? '',
-            fecha_limite_pago: s.fecha_limite_pago || '',
-            total_leido: s.total_leido ?? null,
-            error: '',
-          })
-          if (tipoId) {
-            try {
-              const base = await api.ficha(contratoId, documento, tipoId)
-              if (vivo) actualizar(linea.clave, { ficha: base.anexos || [] })
-            } catch {
-              /* el checklist se completa al elegir el tipo */
-            }
+    async function leerUna(linea) {
+      try {
+        const lectura = await api.leer(contratoId, linea.archivo)
+        const s = lectura.sugerencias || {}
+        const documento = s.tercero_documento || ''
+        const tipoId = s.tipo_id || ''
+        const hubo = Boolean(documento || s.tercero_razon_social || s.numero_documento || s.descripcion || s.valor_bruto || s.total_leido)
+        actualizar(linea.clave, {
+          leyendo: false,
+          tipo_id: tipoId,
+          numero_documento: s.numero_documento || '',
+          fecha_documento: s.fecha_documento || hoyColombia(),
+          tercero_documento: documento,
+          tercero_razon_social: s.tercero_razon_social || '',
+          descripcion: s.descripcion || '',
+          valor_bruto: s.valor_bruto ?? '',
+          iva: s.iva ?? '',
+          retenciones: s.retenciones ?? '',
+          impuesto_consumo: s.impuesto_consumo ?? '',
+          otros_deducibles: s.otros_deducibles ?? '',
+          fecha_limite_pago: s.fecha_limite_pago || '',
+          total_leido: s.total_leido ?? null,
+          sinLectura: !hubo,
+          error: '',
+        })
+        if (tipoId) {
+          try {
+            const base = await api.ficha(contratoId, documento, tipoId)
+            actualizar(linea.clave, { ficha: base.anexos || [] })
+          } catch {
+            /* el checklist se completa al elegir el tipo */
           }
-          if (documento) await completarTercero(linea.clave, documento, s.tercero_razon_social || '')
-          if (documento && s.numero_documento) await marcarDuplicado(linea.clave, documento, s.numero_documento)
-        } catch (e) {
-          if (vivo) actualizar(linea.clave, { leyendo: false, error: e.message })
         }
+        if (documento) await completarTercero(linea.clave, documento, s.tercero_razon_social || '')
+        if (documento && s.numero_documento) await marcarDuplicado(linea.clave, documento, s.numero_documento)
+      } catch {
+        actualizar(linea.clave, { leyendo: false, sinLectura: true, error: '' })
       }
     }
-    leerPendientes()
-    return () => { vivo = false }
+    for (const linea of lineas) {
+      if (!linea.leyendo || leidas.current.has(linea.clave)) continue
+      leidas.current.add(linea.clave)
+      leerUna(linea)
+    }
   }, [lineas, api, contratoId])
 
   async function cambiarTipo(linea, tipoId) {
@@ -438,7 +437,7 @@ export default function CuentasFacturasCarga({
 }
 
 function Miniatura({ linea, t, abrir }) {
-  const titulo = linea.leyendo ? 'Leyendo el documento' : (linea.archivo?.name || 'Documento')
+  const titulo = linea.leyendo ? 'Leyendo el documento' : linea.sinLectura ? 'No se pudo leer el documento' : (linea.archivo?.name || 'Documento')
   return (
     <button
       type="button"
@@ -447,6 +446,7 @@ function Miniatura({ linea, t, abrir }) {
       style={{ border: `1px solid ${t.border}`, borderRadius: 4, padding: 0, background: t.bg, width: '100%', height: 30, cursor: 'pointer', overflow: 'hidden' }}
     >
       {linea.leyendo ? <span style={{ color: TEAL, fontWeight: 700, fontSize: 10 }}>…</span>
+        : linea.sinLectura ? <CircleAlert size={16} color="#D97706" />
         : esXml(linea) ? <FileText size={16} color={TEAL} />
           : esPdf(linea) && linea.preview
             ? <iframe title="" src={`${linea.preview}#page=1&toolbar=0&navpanes=0`} style={{ width: '140%', height: 46, border: 0, pointerEvents: 'none', transform: 'scale(0.7)', transformOrigin: 'top left' }} />

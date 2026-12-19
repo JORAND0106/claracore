@@ -19,7 +19,7 @@ _log = logging.getLogger("claracore.caja_menor.ocr")
 API_VERSION = "2024-11-30"
 MODEL_ID = "prebuilt-invoice"
 POLL_INTERVAL_SEC = 0.8
-MAX_WAIT_SEC = 45.0
+MAX_WAIT_SEC = 90.0
 
 
 def ocr_configured() -> bool:
@@ -151,7 +151,14 @@ def _monto_campo(fields: dict, name: str):
             return leido
         return numerico if numerico is not None else leido
     if campo.get("valueNumber") is not None:
-        return _monto(campo.get("valueNumber"))
+        numerico = _monto(campo.get("valueNumber"))
+        if leido is not None and numerico is not None and leido >= numerico * 100:
+            return leido
+        return numerico if numerico is not None else leido
+    if campo.get("valueInteger") is not None:
+        return _monto(campo.get("valueInteger"))
+    if campo.get("valueString"):
+        return _monto(campo.get("valueString"))
     return leido
 
 
@@ -287,6 +294,131 @@ def sugerir_tipo(content: str, tipos) -> Optional[int]:
     return None
 
 
+_UNIDADES = {
+    "cero": 0, "un": 1, "uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5,
+    "seis": 6, "siete": 7, "ocho": 8, "nueve": 9, "diez": 10, "once": 11, "doce": 12,
+    "trece": 13, "catorce": 14, "quince": 15, "dieciseis": 16, "diecisiete": 17,
+    "dieciocho": 18, "diecinueve": 19, "veinte": 20, "veintiun": 21, "veintiuno": 21,
+    "veintidos": 22, "veintitres": 23, "veinticuatro": 24, "veinticinco": 25,
+    "veintiseis": 26, "veintisiete": 27, "veintiocho": 28, "veintinueve": 29,
+    "treinta": 30, "cuarenta": 40, "cincuenta": 50, "sesenta": 60, "setenta": 70,
+    "ochenta": 80, "noventa": 90, "cien": 100, "ciento": 100, "doscientos": 200,
+    "doscientas": 200, "trescientos": 300, "trescientas": 300, "cuatrocientos": 400,
+    "cuatrocientas": 400, "quinientos": 500, "quinientas": 500, "seiscientos": 600,
+    "seiscientas": 600, "setecientos": 700, "setecientas": 700, "ochocientos": 800,
+    "ochocientas": 800, "novecientos": 900, "novecientas": 900,
+}
+
+
+def _sin_tildes(texto: str) -> str:
+    tabla = str.maketrans("áéíóúüñ", "aeiouun")
+    return str(texto or "").lower().translate(tabla)
+
+
+def monto_en_letras(texto: str):
+    """Lee un valor escrito en letras, por ejemplo cuatrocientos cincuenta mil pesos."""
+    plano = _sin_tildes(texto)
+    m = re.search(r"([a-z\s]{8,80}?)\s+pesos", plano)
+    if not m:
+        return None
+    palabras = [p for p in re.split(r"\s+", m.group(1).strip()) if p and p not in ("de", "con", "y", "son", "la", "suma")]
+    if not palabras or not any(p in _UNIDADES or p in ("mil", "millon", "millones") for p in palabras):
+        return None
+    total = 0
+    actual = 0
+    visto = False
+    for palabra in palabras:
+        if palabra in _UNIDADES:
+            actual += _UNIDADES[palabra]
+            visto = True
+        elif palabra == "mil":
+            actual = (actual or 1) * 1000
+            total += actual
+            actual = 0
+            visto = True
+        elif palabra in ("millon", "millones"):
+            actual = (actual or 1) * 1000000
+            total += actual
+            actual = 0
+            visto = True
+        else:
+            if visto:
+                break
+    if not visto:
+        return None
+    return total + actual
+
+
+def _montos_etiquetados(texto: str, etiquetas: tuple):
+    plano = texto or ""
+    for et in etiquetas:
+        m = re.search(rf"{et}[^\d$]{{0,40}}((?:\$|COP)?\s*\d[\d.,]*)", plano, flags=re.I)
+        if m:
+            valor = _monto(m.group(1))
+            if valor:
+                return valor
+    return None
+
+
+def _corregir_miles(valor, content: str):
+    if valor is None or not content:
+        return valor
+    try:
+        base = float(valor)
+    except (TypeError, ValueError):
+        return valor
+    if base <= 0:
+        return valor
+    esperado = base * 1000
+    for m in re.finditer(r"\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?", content):
+        leido = _monto(m.group(0))
+        if leido is not None and abs(float(leido) - esperado) < 1:
+            return leido
+    return valor
+
+
+def descripcion_desde_texto(content: str) -> str:
+    m = re.search(
+        r"(?:por concepto de|concepto|descripci[oó]n|detalle)\s*[:\-]?\s*([^\n]{4,180})",
+        content or "",
+        flags=re.I,
+    )
+    if not m:
+        return ""
+    texto = re.sub(r"\s+", " ", m.group(1)).strip(" .:-")
+    if not texto or _monto(texto):
+        return ""
+    return texto[:1].upper() + texto[1:]
+
+
+def fecha_desde_texto(content: str) -> str:
+    m = re.search(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b", content or "")
+    if not m:
+        return ""
+    dia, mes, anio = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if anio < 100:
+        anio += 2000
+    if not (1 <= mes <= 12 and 1 <= dia <= 31):
+        return ""
+    return f"{anio:04d}-{mes:02d}-{dia:02d}"
+
+
+def texto_pdf(data: bytes) -> str:
+    if not data or not data.startswith(b"%PDF"):
+        return ""
+    try:
+        import fitz
+    except ImportError:
+        return ""
+    try:
+        doc = fitz.open(stream=data, filetype="pdf")
+        partes = [page.get_text() or "" for page in doc]
+        doc.close()
+        return "\n".join(partes).strip()
+    except Exception:
+        return ""
+
+
 def mapear_analisis(analyze: dict, contratista_nit: str = "", contratista_nombre: str = "") -> dict:
     """Traduce el JSON de Document Intelligence a campos del gasto. No guarda nada."""
     docs = (analyze or {}).get("documents") or []
@@ -331,9 +463,32 @@ def mapear_analisis(analyze: dict, contratista_nit: str = "", contratista_nombre
         if bruto < 0:
             bruto = total
     if bruto is None:
-        bruto = _buscar_etiqueta(content, ("valor bruto", "subtotal", "sub total"))
+        bruto = _montos_etiquetados(content, ("valor bruto", "subtotal", "sub total", "valor a pagar", "valor"))
     if total is None:
-        total = _buscar_etiqueta(content, ("valor total", "total a pagar", "total"))
+        total = _montos_etiquetados(content, ("valor total", "total a pagar", "neto a pagar", "total", "valor"))
+    if bruto is None and total is None:
+        letras = monto_en_letras(content)
+        if letras:
+            bruto = letras
+            total = letras
+    bruto = _corregir_miles(bruto, content)
+    total = _corregir_miles(total, content)
+    iva = _corregir_miles(iva, content)
+    retenciones = _corregir_miles(retenciones, content)
+    impoconsumo = _corregir_miles(impoconsumo, content)
+    otros = _corregir_miles(otros, content)
+    if bruto is None and total is not None and not iva and not retenciones and not impoconsumo and not otros:
+        bruto = total
+    if total is None and bruto is not None and not iva and not retenciones and not impoconsumo and not otros:
+        total = bruto
+    if not descripcion:
+        descripcion = descripcion_desde_texto(content) or None
+    elif descripcion:
+        descripcion = descripcion[:1].upper() + descripcion[1:]
+    if not fecha:
+        fecha = fecha_desde_texto(content) or None
+    if not documento:
+        documento = numero_documento({}, content)
 
     sugerencias = {}
     if fecha:
@@ -384,6 +539,10 @@ def analyze_recibo_bytes(data: bytes, content_type: str = "image/jpeg", contrati
     if not data:
         return {"ok": False, "configured": ocr_configured(), "mensaje": "Falta la imagen.", "sugerencias": {}, "campos_detectados": []}
     if not ocr_configured():
+        local = _lectura_o_texto({}, data, contratista_nit, contratista_nombre)
+        if local.get("sugerencias"):
+            local["configured"] = False
+            return local
         return {
             "ok": False,
             "configured": False,
@@ -415,17 +574,11 @@ def analyze_recibo_bytes(data: bytes, content_type: str = "image/jpeg", contrati
             res = client.post(url, json=cuerpo_analisis(data), headers=headers)
             if res.status_code not in (200, 202):
                 _log.warning("ocr caja menor status %s", res.status_code)
-                return {
-                    "ok": False,
-                    "configured": True,
-                    "mensaje": "No se pudo leer el recibo. Complete los datos.",
-                    "sugerencias": {},
-                    "campos_detectados": [],
-                }
+                return _lectura_o_texto({}, data, contratista_nit, contratista_nombre)
             op = res.headers.get("operation-location") or res.headers.get("Operation-Location")
             if not op:
                 body = res.json() if res.content else {}
-                return mapear_analisis(body.get("analyzeResult") or body, contratista_nit, contratista_nombre)
+                return _lectura_o_texto(body.get("analyzeResult") or body, data, contratista_nit, contratista_nombre)
             deadline = time.time() + MAX_WAIT_SEC
             while time.time() < deadline:
                 time.sleep(POLL_INTERVAL_SEC)
@@ -433,15 +586,24 @@ def analyze_recibo_bytes(data: bytes, content_type: str = "image/jpeg", contrati
                 body = poll.json() if poll.content else {}
                 status = (body.get("status") or "").lower()
                 if status == "succeeded":
-                    return mapear_analisis(body.get("analyzeResult") or {}, contratista_nit, contratista_nombre)
+                    return _lectura_o_texto(body.get("analyzeResult") or {}, data, contratista_nit, contratista_nombre)
                 if status in ("failed", "canceled"):
                     break
     except Exception as exc:
         _log.warning("ocr caja menor: %s", exc)
-    return {
-        "ok": False,
-        "configured": True,
-        "mensaje": "No se pudo leer el recibo. Complete los datos.",
-        "sugerencias": {},
-        "campos_detectados": [],
-    }
+    return _lectura_o_texto({}, data, contratista_nit, contratista_nombre)
+
+
+def _lectura_o_texto(analyze: dict, data: bytes, contratista_nit: str, contratista_nombre: str) -> dict:
+    lectura = mapear_analisis(analyze or {}, contratista_nit, contratista_nombre)
+    if lectura.get("sugerencias"):
+        return lectura
+    texto = texto_pdf(data)
+    if not texto:
+        lectura["mensaje"] = "No se pudo leer el documento"
+        return lectura
+    local = mapear_analisis({"content": texto, "documents": []}, contratista_nit, contratista_nombre)
+    if local.get("sugerencias"):
+        return local
+    local["mensaje"] = "No se pudo leer el documento"
+    return local

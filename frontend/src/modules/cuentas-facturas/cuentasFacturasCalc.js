@@ -46,6 +46,7 @@ export function lineaDesdeArchivo(file, tipoId) {
     soportes: [],
     duplicado: false,
     total_leido: null,
+    sinLectura: false,
     error: '',
   }
 }
