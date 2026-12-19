@@ -340,6 +340,11 @@ def test_flujo_radicar_validar_aprobar_y_aislar():
     dev = svc.listar(sb, DEV, 1, {"consulta": True})
     assert len(dev["radicados"]) == 2
     assert all(t["cantidad"] >= 0 for t in dev["tarjetas"])
+    por_estado = {t["estado"]: t for t in dev["tarjetas"]}
+    assert por_estado["aprobado"]["cantidad"] == 1
+    assert por_estado["aprobado"]["valor"] == 119000
+    assert por_estado["radicado"]["cantidad"] == 1
+    assert por_estado["radicado"]["valor"] == 119000
 
 
 def test_devolucion_conserva_historial_y_ficha_vigente():

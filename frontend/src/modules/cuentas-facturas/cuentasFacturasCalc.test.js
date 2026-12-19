@@ -43,6 +43,8 @@ describe('cuentas y facturas', () => {
     assert.equal(faltantesLinea({ tipo_id: 1, fecha_documento: '2026-12-01', numero_documento: '1', tercero_documento: '900', tercero_razon_social: 'A', descripcion: 'x', archivo: {}, ficha: [{ nombre: 'RUT', obligatorio: true, estado: 'pendiente' }] }).includes('RUT'), true)
     assert.equal(texto.includes('role="dialog"'), true)
     assert.equal(texto.includes('Seleccionar todas'), true)
+    assert.equal(texto.includes('Valor acumulado'), true)
+    assert.equal(texto.includes('card.valor'), true)
     assert.equal(texto.includes('validarBloque'), true)
     assert.equal(texto.includes('Confirmar eliminación'), true)
     const detalle = readFileSync(new URL('./CuentasFacturasDetalle.jsx', import.meta.url), 'utf8')
