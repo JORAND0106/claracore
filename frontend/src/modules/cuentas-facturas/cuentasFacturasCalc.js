@@ -49,6 +49,13 @@ export function lineaDesdeArchivo(file, tipoId) {
   }
 }
 
+export function anexosCuenta(linea) {
+  const items = linea?.ficha || []
+  const requeridos = items.filter((anexo) => anexo.obligatorio).length
+  const cargados = items.filter((anexo) => anexo.obligatorio && (anexo.estado === 'cargado' || linea?.anexos?.[anexo.tipo_anexo_id])).length
+  return { cargados, requeridos }
+}
+
 export function faltantesLinea(linea) {
   const faltan = []
   if (!linea?.tipo_id) faltan.push('Tipo')
@@ -57,7 +64,7 @@ export function faltantesLinea(linea) {
   if (!String(linea?.tercero_documento || '').trim()) faltan.push('NIT')
   if (!String(linea?.tercero_razon_social || '').trim()) faltan.push('Razón social')
   if (!String(linea?.descripcion || '').trim()) faltan.push('Descripción')
-  if (!linea?.archivo) faltan.push('Archivo')
+  if (!linea?.archivo && !linea?.id) faltan.push('Archivo')
   for (const anexo of linea?.ficha || []) {
     if (!anexo?.obligatorio) continue
     const cargado = anexo.estado === 'cargado' || Boolean(linea?.anexos?.[anexo.tipo_anexo_id])
