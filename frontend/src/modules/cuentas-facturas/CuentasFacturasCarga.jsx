@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronLeft, ChevronRight, CircleAlert, FileText, Minus, Paperclip, Plus, Trash2, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CircleAlert, FileText, LoaderCircle, Minus, Paperclip, Plus, Trash2, X } from 'lucide-react'
 import { formatCOP } from '../../utils/formatCOP'
 import TerceroCampo from '../caja-menor/TerceroCampo'
 import { anexosCuenta, faltantesLinea, hoyColombia, lineaDesdeArchivo, valorNeto } from './cuentasFacturasCalc'
@@ -93,12 +93,25 @@ function archivosDeLista(lista) {
 }
 
 function archivoDePortapapeles(event) {
-  const items = event.clipboardData?.items || []
+  const vistos = new Set()
   const files = []
-  for (const item of items) {
-    if (String(item.type || '').startsWith('image/') || item.type === 'application/pdf') {
-      const file = item.getAsFile()
-      if (file) files.push(file)
+  const agregar = (file) => {
+    if (!file) return
+    const clave = `${file.name}-${file.size}-${file.type}`
+    if (vistos.has(clave)) return
+    const nombre = String(file.name || '').toLowerCase()
+    const tipo = String(file.type || '')
+    const ok = tipo === 'application/pdf' || tipo.startsWith('image/') || tipo.includes('xml')
+      || nombre.endsWith('.xml') || nombre.endsWith('.pdf') || nombre.endsWith('.png')
+      || nombre.endsWith('.jpg') || nombre.endsWith('.jpeg')
+    if (!ok) return
+    vistos.add(clave)
+    files.push(file)
+  }
+  for (const file of Array.from(event.clipboardData?.files || [])) agregar(file)
+  for (const item of event.clipboardData?.items || []) {
+    if (item.kind === 'file' || String(item.type || '').startsWith('image/') || item.type === 'application/pdf' || String(item.type || '').includes('xml')) {
+      agregar(item.getAsFile())
     }
   }
   return files
@@ -162,12 +175,32 @@ export default function CuentasFacturasCarga({
   const [pagina, setPagina] = useState(1)
   const [tiposLocales, setTiposLocales] = useState(() => (Array.isArray(tipos) ? tipos : []))
   const [crear, setCrear] = useState(null)
+  const [avisoCarga, setAvisoCarga] = useState('')
   const leidas = useRef(new Set())
+  const guardando = useRef(false)
   const tipoInicial = ''
 
   useEffect(() => {
     if (Array.isArray(tipos) && tipos.length) setTiposLocales(tipos)
   }, [tipos])
+
+  useEffect(() => {
+    if (!tiposLocales.length) return
+    setLineas((prev) => {
+      let cambio = false
+      const next = prev.map((linea) => {
+        if (!linea.tipo_id || (linea.ficha && linea.ficha.length)) return linea
+        const tipo = tiposLocales.find((item) => String(item.id) === String(linea.tipo_id))
+        const ficha = (tipo?.anexos || []).map((anexo) => ({
+          tipo_anexo_id: anexo.id, nombre: anexo.nombre, obligatorio: anexo.obligatorio, estado: 'pendiente',
+        }))
+        if (!ficha.length) return linea
+        cambio = true
+        return { ...linea, ficha }
+      })
+      return cambio ? next : prev
+    })
+  }, [tiposLocales, setLineas])
 
   useEffect(() => {
     let vivo = true
@@ -256,9 +289,9 @@ export default function CuentasFacturasCarga({
         if (tipoId) {
           try {
             const base = await api.ficha(contratoId, documento, tipoId)
-            actualizar(linea.clave, { ficha: base.anexos || [] })
+            actualizar(linea.clave, { ficha: base.anexos?.length ? base.anexos : fichaDeTipo(tipoId) })
           } catch {
-            /* el checklist se completa al elegir el tipo */
+            actualizar(linea.clave, { ficha: fichaDeTipo(tipoId) })
           }
         }
         if (documento) await completarTercero(linea.clave, documento, s.tercero_razon_social || '')
@@ -324,32 +357,61 @@ export default function CuentasFacturasCarga({
   }
 
   async function guardar() {
+    if (guardando.current) return
+    guardando.current = true
     setOcupado(true)
+    setAvisoCarga('')
     const quedan = []
-    for (const linea of lineas) {
-      const faltan = faltantesLinea(linea)
-      if (faltan.length || linea.leyendo) {
-        quedan.push(linea)
-        continue
+    const avisos = []
+    let guardadas = 0
+    try {
+      for (let i = 0; i < lineas.length; i += 1) {
+        const base = lineas[i]
+        const linea = (!base.ficha?.length && base.tipo_id) ? { ...base, ficha: fichaDeTipo(base.tipo_id) } : base
+        const faltan = faltantesLinea(linea)
+        if (linea.leyendo) {
+          quedan.push(linea)
+          avisos.push(`Fila ${i + 1}: todavía se está leyendo`)
+          continue
+        }
+        if (faltan.length) {
+          quedan.push({ ...linea, error: '' })
+          avisos.push(`Fila ${i + 1}: falta ${faltan.join(', ')}`)
+          continue
+        }
+        try {
+          const fd = new FormData()
+          ;['tipo_id', 'fecha_documento', 'numero_documento', 'tercero_documento', 'tercero_razon_social', 'descripcion', 'observaciones', 'valor_bruto', 'iva', 'retenciones', 'impuesto_consumo', 'otros_deducibles', 'fecha_limite_pago'].forEach((k) => {
+            fd.append(k, linea[k] ?? '')
+          })
+          if (linea.archivo) fd.append('archivo', linea.archivo)
+          Object.entries(linea.anexos || {}).forEach(([id, file]) => { if (file) fd.append(`anexo_${id}`, file) })
+          ;(linea.soportes || []).forEach((file) => fd.append('soporte', file))
+          await api.radicar(contratoId, fd, linea.id)
+          if (linea.preview) URL.revokeObjectURL(linea.preview)
+          guardadas += 1
+        } catch (e) {
+          quedan.push({ ...linea, error: e.message || 'No se pudo guardar.' })
+          avisos.push(`Fila ${i + 1}: ${e.message || 'No se pudo guardar.'}`)
+        }
       }
-      try {
-        const fd = new FormData()
-        ;['tipo_id', 'fecha_documento', 'numero_documento', 'tercero_documento', 'tercero_razon_social', 'descripcion', 'observaciones', 'valor_bruto', 'iva', 'retenciones', 'impuesto_consumo', 'otros_deducibles', 'fecha_limite_pago'].forEach((k) => {
-          fd.append(k, linea[k] ?? '')
-        })
-        if (linea.archivo) fd.append('archivo', linea.archivo)
-        Object.entries(linea.anexos || {}).forEach(([id, file]) => { if (file) fd.append(`anexo_${id}`, file) })
-        ;(linea.soportes || []).forEach((file) => fd.append('soporte', file))
-        await api.radicar(contratoId, fd, linea.id)
-        if (linea.preview) URL.revokeObjectURL(linea.preview)
-      } catch {
-        quedan.push(linea)
+      setLineas(quedan)
+      const partes = []
+      if (guardadas) partes.push(guardadas === 1 ? '1 fila guardada' : `${guardadas} filas guardadas`)
+      if (avisos.length) partes.push(avisos.join('. '))
+      const mensaje = partes.join('. ') || 'No hay filas para guardar.'
+      setAvisoCarga(mensaje)
+      if (guardadas) {
+        try {
+          await onListo(quedan.length > 0, mensaje)
+        } catch (e) {
+          setAvisoCarga(`${mensaje}. No se pudo actualizar la lista${e?.message ? `: ${e.message}` : ''}.`)
+        }
       }
+    } finally {
+      guardando.current = false
+      setOcupado(false)
     }
-    setLineas(quedan)
-    setOcupado(false)
-    if (!quedan.length) onListo()
-    else onListo(true)
   }
 
   function quitar(linea) {
@@ -376,6 +438,7 @@ export default function CuentasFacturasCarga({
       onDragLeave={(e) => { if (e.currentTarget === e.target) setArrastre(false) }}
       onDrop={(e) => {
         e.preventDefault()
+        e.stopPropagation()
         setArrastre(false)
         const files = Array.from(e.dataTransfer?.files || [])
         if (lineaDetalle) {
@@ -389,8 +452,13 @@ export default function CuentasFacturasCarga({
         const files = archivoDePortapapeles(e)
         if (!files.length) return
         e.preventDefault()
-        if (lineaDetalle) actualizar(lineaDetalle.clave, { soportes: [...(lineaDetalle.soportes || []), ...files] })
-        else agregarArchivos(files)
+        e.stopPropagation()
+        if (lineaDetalle) {
+          const soportes = files.filter((file) => /pdf|png|jpe?g/i.test(file.type) || /\.(pdf|png|jpe?g)$/i.test(file.name))
+          if (soportes.length) actualizar(lineaDetalle.clave, { soportes: [...(lineaDetalle.soportes || []), ...soportes] })
+          return
+        }
+        agregarArchivos(files)
       }}
       style={{
         position: 'fixed', inset: 0, zIndex: 80, background: t.overlay || 'rgba(15,23,42,0.45)',
@@ -424,10 +492,12 @@ export default function CuentasFacturasCarga({
             </>
           )}
           <IconBtn title="Elegir archivos" t={t} onClick={() => document.getElementById('cf-radicar-archivos').click()}><Paperclip size={16} /></IconBtn>
-          <IconBtn title="Guardar filas completas" t={t} disabled={ocupado || !lineas.length} onClick={guardar}><Check size={16} color="#059669" /></IconBtn>
-          <IconBtn title="Cerrar" t={t} onClick={onCerrar}><X size={16} /></IconBtn>
+          <IconBtn title={ocupado ? 'Guardando' : 'Guardar filas completas'} t={t} disabled={ocupado || !lineas.length} onClick={guardar}>{ocupado ? <LoaderCircle size={16} style={{ animation: 'cf-spin 0.8s linear infinite' }} /> : <Check size={16} color="#059669" />}</IconBtn>
+          <IconBtn title="Cerrar" t={t} disabled={ocupado} onClick={onCerrar}><X size={16} /></IconBtn>
         </div>
+        <style>{'@keyframes cf-spin{to{transform:rotate(360deg)}}'}</style>
         <input id="cf-radicar-archivos" hidden type="file" multiple accept="application/pdf,image/png,image/jpeg,.xml,text/xml,application/xml" onChange={(e) => { agregarArchivos(e.target.files); e.target.value = '' }} />
+        {avisoCarga && <div role="status" style={{ marginBottom: 8, padding: 8, borderRadius: 8, border: `1px solid ${t.border}`, background: t.bg, color: t.text }}>{avisoCarga}</div>}
 
         {!lineas.length && (
           <button
@@ -497,7 +567,7 @@ export default function CuentasFacturasCarga({
             {movil ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {lineas.map((linea) => (
-                  <Tarjeta key={linea.clave} t={t} linea={linea} tipos={tiposLocales} puedeCrear={puedeCrear} abrir={abrir} quitar={quitar} actualizar={actualizar} cambiarTipo={cambiarTipo} />
+                  <Tarjeta key={linea.clave} t={t} linea={linea} tipos={tiposLocales} puedeCrear={puedeCrear} api={api} contratoId={contratoId} abrir={abrir} quitar={quitar} actualizar={actualizar} cambiarTipo={cambiarTipo} completarTercero={completarTercero} marcarDuplicado={marcarDuplicado} />
                 ))}
               </div>
             ) : (
@@ -574,9 +644,9 @@ function Fila({ t, linea, indice, tipos, puedeCrear, api, contratoId, actualizar
   const cuenta = anexosCuenta(linea)
   const fondo = indice % 2 ? (t.bg || 'transparent') : t.bgCard
   const td = (extra) => celda(t, { fondo, ...extra })
-  const aviso = [faltan.length ? `Falta ${faltan.join(', ')}` : '', linea.duplicado ? 'Posible duplicado' : '', netoDifiere(linea) ? 'El total leído no coincide' : ''].filter(Boolean).join('. ')
+  const aviso = [linea.error, faltan.length ? `Falta ${faltan.join(', ')}` : '', linea.duplicado ? 'Posible duplicado' : '', netoDifiere(linea) ? 'El total leído no coincide' : ''].filter(Boolean).join('. ')
   return (
-    <tr title={aviso || undefined}>
+    <tr title={aviso || undefined} style={linea.error ? { outline: '1px solid #E5252A' } : undefined}>
       <td style={td()}><Miniatura linea={linea} t={t} abrir={abrir} /></td>
       <td style={td()}>
         <TipoSelect t={t} tipos={tipos} value={linea.tipo_id} orden={base + 1} alerta={falta('Tipo')} puedeCrear={puedeCrear} onChange={(valor) => cambiarTipo(linea, valor)} />
@@ -611,22 +681,23 @@ function Fila({ t, linea, indice, tipos, puedeCrear, api, contratoId, actualizar
   )
 }
 
-function Tarjeta({ t, linea, tipos, puedeCrear, abrir, quitar, actualizar, cambiarTipo }) {
+function Tarjeta({ t, linea, tipos, puedeCrear, api, contratoId, abrir, quitar, actualizar, cambiarTipo, completarTercero, marcarDuplicado }) {
   const faltan = faltantesLinea(linea)
   const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
   const cuenta = anexosCuenta(linea)
   return (
-    <article title={faltan.length ? `Falta ${faltan.join(', ')}` : undefined} style={{ border: `1px solid ${faltan.length ? '#E5252A' : t.border}`, borderRadius: 10, padding: 8, display: 'grid', gap: 6 }}>
+    <article title={[linea.error, faltan.length ? `Falta ${faltan.join(', ')}` : ''].filter(Boolean).join('. ') || undefined} style={{ border: `1px solid ${faltan.length || linea.error ? '#E5252A' : t.border}`, borderRadius: 10, padding: 8, display: 'grid', gap: 6 }}>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
         <div style={{ width: 48 }}><Miniatura linea={linea} t={t} abrir={abrir} /></div>
         <TipoSelect t={t} tipos={tipos} value={linea.tipo_id} alerta={faltan.includes('Tipo')} puedeCrear={puedeCrear} onChange={(valor) => cambiarTipo(linea, valor)} />
         <IconBtn title="Ver documento" t={t} onClick={() => abrir(linea)}><FileText size={14} /></IconBtn>
         <IconBtn title="Quitar fila" t={t} onClick={() => quitar(linea)}><Trash2 size={14} /></IconBtn>
       </div>
+      {linea.error && <div style={{ color: '#E5252A', fontSize: 'var(--cc-sm)' }}>{linea.error}</div>}
       <input type="date" value={linea.fecha_documento} onChange={(e) => actualizar(linea.clave, { fecha_documento: e.target.value })} style={campo(t, faltan.includes('Fecha'))} />
-      <input value={linea.numero_documento} title={linea.numero_documento} onChange={(e) => actualizar(linea.clave, { numero_documento: e.target.value })} style={campo(t, faltan.includes('Número'))} />
-      <input value={linea.tercero_documento} title={linea.tercero_documento} onChange={(e) => actualizar(linea.clave, { tercero_documento: e.target.value })} style={campo(t, faltan.includes('NIT'))} />
-      <input value={linea.tercero_razon_social} title={linea.tercero_razon_social} onChange={(e) => actualizar(linea.clave, { tercero_razon_social: e.target.value })} style={campo(t, faltan.includes('Razón social'))} />
+      <input value={linea.numero_documento} title={linea.numero_documento} onChange={(e) => actualizar(linea.clave, { numero_documento: e.target.value })} onBlur={() => marcarDuplicado(linea.clave, linea.tercero_documento, linea.numero_documento)} style={campo(t, faltan.includes('Número') || linea.duplicado)} />
+      <TerceroCampo t={t} label="NIT o cédula" ocultarEtiqueta value={linea.tercero_documento} style={campo(t, faltan.includes('NIT'))} buscar={(q) => api.terceros(contratoId, q)} onChange={(valor) => actualizar(linea.clave, { tercero_documento: valor })} onElegir={async (op) => { actualizar(linea.clave, { tercero_documento: op.documento, tercero_razon_social: op.razon_social }); await completarTercero(linea.clave, op.documento, op.razon_social) }} onBlur={() => completarTercero(linea.clave, linea.tercero_documento, linea.tercero_razon_social)} />
+      <TerceroCampo t={t} label="Razón Social" ocultarEtiqueta value={linea.tercero_razon_social} style={campo(t, faltan.includes('Razón social'))} buscar={(q) => api.terceros(contratoId, q)} onChange={(valor) => actualizar(linea.clave, { tercero_razon_social: valor })} onElegir={async (op) => { actualizar(linea.clave, { tercero_documento: op.documento, tercero_razon_social: op.razon_social }); await completarTercero(linea.clave, op.documento, op.razon_social) }} />
       <input value={linea.descripcion} title={linea.descripcion} onChange={(e) => actualizar(linea.clave, { descripcion: e.target.value })} style={campo(t, faltan.includes('Descripción'))} />
       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
         <span>{formatCOP(neto)}</span>
@@ -643,6 +714,7 @@ function VistaDocumento({ t, movil, linea, tipos, puedeCrear, api, contratoId, z
   const src = linea.preview ? `${linea.preview}${esPdf(linea) ? `#page=${pagina}` : ''}` : ''
   return (
     <div data-cf-tabla="" onKeyDown={moverCelda} style={{ display: 'grid', gridTemplateColumns: movil ? '1fr' : 'minmax(0, 1.1fr) minmax(0, 0.9fr)', gap: 10, minHeight: '70vh' }}>
+      {linea.error && <div style={{ gridColumn: '1 / -1', color: '#E5252A', fontSize: 'var(--cc-sm)' }}>{linea.error}</div>}
       <div style={{ border: `1px solid ${t.border}`, borderRadius: 8, overflow: 'auto', background: t.bg, minHeight: 280 }}>
         <div style={{ display: 'flex', gap: 4, padding: 6 }}>
           <IconBtn title="Alejar" t={t} onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}><Minus size={14} /></IconBtn>

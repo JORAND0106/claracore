@@ -114,14 +114,28 @@ function Etiqueta({ estado }) {
 }
 
 function archivoDePortapapeles(event) {
-  const items = event.clipboardData?.items || []
-  for (const item of items) {
-    if (String(item.type || '').startsWith('image/') || item.type === 'application/pdf') {
-      const file = item.getAsFile()
-      if (file) return file
+  const vistos = new Set()
+  const files = []
+  const agregar = (file) => {
+    if (!file) return
+    const clave = `${file.name}-${file.size}-${file.type}`
+    if (vistos.has(clave)) return
+    const nombre = String(file.name || '').toLowerCase()
+    const tipo = String(file.type || '')
+    const ok = tipo === 'application/pdf' || tipo.startsWith('image/') || tipo.includes('xml')
+      || nombre.endsWith('.xml') || nombre.endsWith('.pdf') || nombre.endsWith('.png')
+      || nombre.endsWith('.jpg') || nombre.endsWith('.jpeg')
+    if (!ok) return
+    vistos.add(clave)
+    files.push(file)
+  }
+  for (const file of Array.from(event.clipboardData?.files || [])) agregar(file)
+  for (const item of event.clipboardData?.items || []) {
+    if (item.kind === 'file' || String(item.type || '').startsWith('image/') || item.type === 'application/pdf' || String(item.type || '').includes('xml')) {
+      agregar(item.getAsFile())
     }
   }
-  return null
+  return files
 }
 
 export default function ModuloCuentasFacturas({ t, usuario, token, contratoId }) {
@@ -272,10 +286,10 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
       }}
       onPaste={(e) => {
         if (!acceso.crear || panel === 'detalle' || panel === 'tipos' || panel === 'enviar') return
-        const file = archivoDePortapapeles(e)
-        if (!file) return
+        const files = archivoDePortapapeles(e)
+        if (!files.length) return
         e.preventDefault()
-        agregarArchivos([file])
+        agregarArchivos(files)
       }}
       style={{ minHeight: '70vh', display: 'flex', flexDirection: 'column', gap: 12, color: t.text, fontSize: 'var(--cc-sm)' }}
     >
@@ -411,8 +425,9 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
           lineas={lineas}
           setLineas={setLineas}
           onCerrar={() => setPanel(null)}
-          onListo={async (parcial) => {
+          onListo={async (parcial, mensaje) => {
             await cargar(consulta, filtros)
+            if (mensaje) setAviso(mensaje)
             if (!parcial) setPanel(null)
           }}
         />
@@ -422,12 +437,16 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
         <Marco t={t} movil={movil} titulo={`Radicado ${detalle.consecutivo}`} onClose={() => setPanel(null)}>
           <div onPaste={async (e) => {
             if (detalle.estado === 'aprobado') return
-            const file = archivoDePortapapeles(e)
-            if (!file) return
+            const files = archivoDePortapapeles(e).filter((file) => !String(file.name || '').toLowerCase().endsWith('.xml') && !String(file.type || '').includes('xml'))
+            if (!files.length) return
             e.preventDefault()
             try {
-              const data = await api.soporte(contratoId, detalle.id, file)
-              setDetalle(data.documento)
+              let actual = detalle
+              for (const file of files) {
+                const data = await api.soporte(contratoId, detalle.id, file)
+                actual = data.documento
+              }
+              setDetalle(actual)
             } catch (err) {
               setAviso(err.message)
             }
