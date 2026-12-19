@@ -285,6 +285,30 @@ def test_ocr_extrae_impuestos_sin_red():
     assert partido["sugerencias"]["descripcion"] == "Tornillos; Tuercas"
     assert ocr._monto("$450.000") == 450000
     assert ocr._monto("$1.250.000,50") == 1250000.5
+    assert ocr._monto("450000") == 450000
+    assert ocr._monto("COP 450.000") == 450000
+    assert ocr.monto_en_letras("Son: cuatrocientos cincuenta mil pesos") == 450000
+    cuenta = ocr.mapear_analisis({
+        "content": "CUENTA DE COBRO No. 25\nMARIA LOPEZ\nCC 52123456\nConcepto: mantenimiento de equipos\nFecha 10/12/2026\nValor $450.000\nSon: cuatrocientos cincuenta mil pesos",
+        "documents": [{"fields": {
+            "VendorName": {"valueString": "MARIA LOPEZ"},
+            "VendorTaxId": {"valueString": "52123456"},
+            "InvoiceTotal": {"type": "number", "valueNumber": 450},
+        }}],
+    })
+    sug_cuenta = cuenta["sugerencias"]
+    assert sug_cuenta["documento_no"] == "25"
+    assert sug_cuenta["descripcion"].startswith("Mantenimiento")
+    assert sug_cuenta["valor_bruto"] == 450000
+    assert sug_cuenta["total_leido"] == 450000
+    assert sug_cuenta["fecha"] == "2026-12-10"
+    solo_texto = ocr.mapear_analisis({
+        "content": "Cuenta de cobro No. 8\nPEDRO RUIZ\nNIT 800111222-3\nPor concepto de transporte\nValor 450.000",
+        "documents": [],
+    })
+    assert solo_texto["sugerencias"]["valor_bruto"] == 450000
+    assert solo_texto["sugerencias"]["documento_no"] == "8"
+    assert "Transporte" in solo_texto["sugerencias"]["descripcion"]
     mal = ocr.mapear_analisis({
         "content": "Cuenta de cobro No. 18\nJUAN PEREZ\nNIT 800111222-3\nCONSORCIO SILVANIA MC\nNIT 902019788-0\nValor $450.000\nPago Nequi",
         "documents": [{"fields": {
