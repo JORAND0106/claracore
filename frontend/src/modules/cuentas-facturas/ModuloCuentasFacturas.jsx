@@ -285,6 +285,7 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
         {acceso.crear && <IconBtn title="Radicar" t={t} tono={t.primary} onClick={() => {
           if (panel !== 'carga') setLineas([])
           setPanel('carga')
+          api.tipos(contratoId).then((lista) => { if (Array.isArray(lista)) setTipos(lista) }).catch(() => {})
         }}><Plus size={16} color="#fff" /></IconBtn>}
         <input id="cf-inicio-archivos" hidden type="file" multiple accept="application/pdf,image/png,image/jpeg,.xml,text/xml" onChange={(e) => agregarArchivos(e.target.files)} />
         {(acceso.crear || acceso.editar) && <IconBtn title="Tipos y anexos" t={t} onClick={() => abrir('tipos')}><Settings size={16} /></IconBtn>}
@@ -405,6 +406,8 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
           api={api}
           contratoId={contratoId}
           tipos={tipos}
+          puedeCrear={!!acceso.crear}
+          onTipos={setTipos}
           lineas={lineas}
           setLineas={setLineas}
           onCerrar={() => setPanel(null)}
