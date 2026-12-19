@@ -431,6 +431,53 @@ def test_terceros_soportes_y_bloqueo_al_aprobar():
         assert "aprobado" in str(exc).lower()
 
 
+def test_eliminar_editar_y_validar_en_bloque():
+    sb = _semilla()
+    mem = Memoria()
+    _tipo(sb)
+    ids, tipo_id = _ids_anexo(sb)
+    uno = svc.crear(
+        sb, LUIS, 1, _campos(tipo_id=tipo_id, numero_documento="CC-40"),
+        _archivo(),
+        {ids["RUT"]: _archivo("rut.pdf"), ids["Soporte"]: _archivo("soporte.pdf")},
+        storage=mem,
+    )["documento"]
+    dos = svc.crear(
+        sb, LUIS, 1, _campos(tipo_id=tipo_id, numero_documento="CC-41"),
+        _archivo(),
+        {ids["RUT"]: _archivo("rut.pdf"), ids["Soporte"]: _archivo("soporte.pdf")},
+        storage=mem,
+    )["documento"]
+    editado = svc.actualizar(
+        sb, LUIS, 1, uno["id"], _campos(tipo_id=tipo_id, numero_documento="CC-40", descripcion="Cuenta corregida"),
+        None, {}, storage=mem,
+    )
+    assert editado["documento"]["descripcion"] == "Cuenta corregida"
+    assert editado["documento"]["puede_editar"] is True
+    sb.tables["cuentas_facturas_anexo"] = [
+        fila for fila in sb.tables["cuentas_facturas_anexo"]
+        if not (int(fila.get("radicado_id") or 0) == int(dos["id"]) and fila.get("nombre") == "RUT")
+    ]
+    bloque = svc.validar_bloque(sb, VAL, 1, [uno["id"], dos["id"]], [4])
+    assert [fila["id"] for fila in bloque["validados"]] == [uno["id"]]
+    assert bloque["omitidos"][0]["id"] == dos["id"]
+    assert "RUT" in bloque["omitidos"][0]["motivo"]
+    assert svc.obtener(sb, VAL, 1, uno["id"])["documento"]["estado"] == "validado"
+    try:
+        svc.eliminar(sb, LUIS, 1, uno["id"])
+        raise AssertionError("eliminó un validado")
+    except ValueError as exc:
+        assert "radicados o devueltos" in str(exc)
+    svc.eliminar(sb, DEV, 1, uno["id"])
+    try:
+        svc.obtener(sb, DEV, 1, uno["id"])
+        raise AssertionError("el validado eliminado sigue visible")
+    except ValueError:
+        pass
+    svc.eliminar(sb, LUIS, 1, dos["id"])
+    assert dos["id"] not in {fila["id"] for fila in svc.listar(sb, LUIS, 1, {"consulta": True})["radicados"]}
+
+
 def test_no_importa_contabilidad_y_sql_deja_ver_al_cargo():
     raiz = Path(__file__).resolve().parents[1]
     for nombre in (

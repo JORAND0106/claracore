@@ -49,6 +49,11 @@ class ValidarBody(BaseModel):
     destinatarios: list = Field(default_factory=list)
 
 
+class ValidarBloqueBody(BaseModel):
+    ids: list = Field(default_factory=list)
+    destinatarios: list = Field(default_factory=list)
+
+
 class DevolverBody(BaseModel):
     observacion: str = ""
 
@@ -164,6 +169,15 @@ def borrar(contrato_id: int, radicado_id: int, current_user=Depends(get_current_
     _contrato(current_user, contrato_id)
     try:
         return _svc().eliminar(_sb(), current_user, contrato_id, radicado_id)
+    except Exception as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/{contrato_id}/validar-bloque")
+def validar_bloque(contrato_id: int, body: ValidarBloqueBody, current_user=Depends(get_current_user)):
+    _contrato(current_user, contrato_id)
+    try:
+        return _svc().validar_bloque(_sb(), current_user, contrato_id, body.ids, body.destinatarios)
     except Exception as exc:
         raise _http(exc) from exc
 

@@ -352,6 +352,8 @@ def obtener(sb, user, contrato_id: int, radicado_id: int) -> dict:
     publico["soportes"] = _soportes_publicos(doc.get("soportes") or [])
     ctx = _ctx(sb, user, contrato_id)
     publico["puede_validar"] = ctx["puede_validar"] and doc.get("estado") == "radicado"
+    publico["puede_editar"] = _puede_editar_doc(user, contrato_id, doc)
+    publico["puede_eliminar"] = _puede_eliminar_doc(user, contrato_id, doc)
     publico["puede_aprobar"] = puede_aprobar(
         {**doc, "destinatarios": dest}, uid=ctx["uid"], desarrollador=ctx["desarrollador"], cargo_admin=ctx["cargo_admin"],
     )
@@ -697,11 +699,73 @@ def crear(sb, user, contrato_id, campos, archivo, anexos_archivo: dict, *, stora
 
 
 def actualizar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo: dict, *, storage=None, soportes=None) -> dict:
-    require_permiso_cuentas_facturas(user, "crear", contrato_id)
+    if not (
+        tiene_permiso_cuentas_facturas(user, "editar", contrato_id)
+        or tiene_permiso_cuentas_facturas(user, "crear", contrato_id)
+    ):
+        require_permiso_cuentas_facturas(user, "editar", contrato_id)
     return _guardar(
         sb, user, contrato_id, int(radicado_id), campos, archivo, anexos_archivo or {},
         storage=storage, soportes=soportes or [],
     )
+
+
+def _puede_editar_doc(user, contrato_id, doc) -> bool:
+    if (doc or {}).get("estado") not in ("radicado", "devuelto"):
+        return False
+    if es_desarrollador_usuario(user) or tiene_permiso_cuentas_facturas(user, "editar", contrato_id):
+        return True
+    if not tiene_permiso_cuentas_facturas(user, "crear", contrato_id):
+        return False
+    try:
+        return int((doc or {}).get("radicado_por") or 0) == _uid(user)
+    except ValueError:
+        return False
+
+
+def _puede_eliminar_doc(user, contrato_id, doc) -> bool:
+    if not tiene_permiso_cuentas_facturas(user, "eliminar", contrato_id):
+        return False
+    if es_desarrollador_usuario(user):
+        return True
+    return (doc or {}).get("estado") in ("radicado", "devuelto")
+
+
+def _datos_documento(doc) -> dict:
+    doc = doc or {}
+    return {
+        "consecutivo": doc.get("consecutivo"),
+        "estado": doc.get("estado"),
+        "tipo_nombre": doc.get("tipo_nombre"),
+        "fecha_documento": str(doc.get("fecha_documento") or "")[:10],
+        "numero_documento": doc.get("numero_documento"),
+        "documento": doc.get("documento_display") or doc.get("documento_norm"),
+        "razon_social": doc.get("razon_social"),
+        "descripcion": doc.get("descripcion"),
+        "observaciones": doc.get("observaciones"),
+        "valor_bruto": doc.get("valor_bruto"),
+        "iva": doc.get("iva"),
+        "retenciones": doc.get("retenciones"),
+        "impuesto_consumo": doc.get("impuesto_consumo"),
+        "otros_deducibles": doc.get("otros_deducibles"),
+        "valor_neto": doc.get("valor_neto"),
+        "fecha_limite_pago": str(doc.get("fecha_limite_pago") or "")[:10],
+        "archivo_nombre": doc.get("archivo_nombre"),
+    }
+
+
+def _anexos_faltantes(sb, contrato_id, doc) -> list:
+    checklist = _checklist(sb, contrato_id, doc.get("tipo_id"))
+    presentes = {
+        int(anexo.get("tipo_anexo_id") or 0)
+        for anexo in _anexos(sb, contrato_id, int(doc["id"]))
+        if anexo.get("blob")
+    }
+    return [
+        item.get("nombre") or "Anexo"
+        for item in checklist
+        if item.get("obligatorio") and int(item.get("id") or 0) not in presentes
+    ]
 
 
 def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo, *, storage=None, soportes=None) -> dict:
@@ -730,10 +794,10 @@ def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo
     if radicado_id is not None:
         previo = _doc(sb, contrato_id, radicado_id)
         _exigir_visible(sb, user, contrato_id, previo, True)
-        if int(previo.get("radicado_por") or 0) != _uid(user) and not es_desarrollador_usuario(user):
-            raise ValueError("Solo quien radicó puede corregir el documento.")
-        if previo.get("estado") not in ("radicado", "devuelto"):
-            raise ValueError("El documento ya no se puede corregir.")
+        if not _puede_editar_doc(user, contrato_id, previo):
+            if previo.get("estado") not in ("radicado", "devuelto"):
+                raise ValueError("El documento ya no se puede corregir.")
+            raise ValueError("No puede editar este documento.")
     else:
         data, mime, nombre = _leer_binario(archivo)
     store = _storage(storage)
@@ -824,10 +888,11 @@ def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo
         }).execute()
     for soporte in soportes or []:
         _insertar_soporte(sb, user, contrato_id, rid, soporte, store)
-    _historial(sb, user, contrato_id, rid, "RADICAR", antes.get("estado"), "radicado", "")
+    _historial(sb, user, contrato_id, rid, "RADICAR" if previo is None else "EDITAR", antes.get("estado"), "radicado", "")
+    despues = _datos_documento({**base, "consecutivo": consecutivo, "archivo_nombre": base.get("archivo_nombre") or (previo or {}).get("archivo_nombre")})
     _log_cambio(
         user, _contrato(sb, contrato_id), accion, "cuentas_facturas_radicado", rid,
-        f"Radicado {consecutivo}", antes, {"estado": "radicado", "numero_documento": numero, "valor_neto": neto},
+        f"Radicado {consecutivo}", _datos_documento(previo) if previo else {}, despues,
     )
     det = obtener(sb, user, contrato_id, rid)
     dup = buscar_duplicado(_radicados(sb, contrato_id), nit, numero, excluir_id=rid)
@@ -977,6 +1042,37 @@ def validar(sb, user, contrato_id, radicado_id, destinatarios: list) -> dict:
     return obtener(sb, user, contrato_id, radicado_id)
 
 
+def validar_bloque(sb, user, contrato_id, ids, destinatarios: list) -> dict:
+    require_permiso_cuentas_facturas(user, "validar", contrato_id)
+    validados = []
+    omitidos = []
+    vistos = []
+    for raw in ids or []:
+        try:
+            rid = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if rid in vistos:
+            continue
+        vistos.append(rid)
+        try:
+            doc = _doc(sb, contrato_id, rid)
+            _exigir_visible(sb, user, contrato_id, doc, True)
+            faltan = _anexos_faltantes(sb, contrato_id, doc)
+            if faltan:
+                omitidos.append({
+                    "id": rid,
+                    "consecutivo": doc.get("consecutivo"),
+                    "motivo": f"faltan anexos obligatorios: {', '.join(faltan)}",
+                })
+                continue
+            validar(sb, user, contrato_id, rid, destinatarios)
+            validados.append({"id": rid, "consecutivo": doc.get("consecutivo")})
+        except ValueError as exc:
+            omitidos.append({"id": rid, "consecutivo": None, "motivo": str(exc)})
+    return {"validados": validados, "omitidos": omitidos}
+
+
 def aprobar(sb, user, contrato_id, radicado_id, *, storage=None) -> dict:
     require_permiso_cuentas_facturas(user, "ver", contrato_id)
     doc = _doc(sb, contrato_id, radicado_id)
@@ -1082,10 +1178,11 @@ def eliminar(sb, user, contrato_id, radicado_id) -> dict:
     require_permiso_cuentas_facturas(user, "eliminar", contrato_id)
     doc = _doc(sb, contrato_id, radicado_id)
     _exigir_visible(sb, user, contrato_id, doc, True)
-    if doc.get("estado") == "aprobado":
-        raise ValueError("Un documento aprobado no se elimina.")
-    if int(doc.get("radicado_por") or 0) != _uid(user) and not es_desarrollador_usuario(user):
-        raise ValueError("Solo quien radicó puede eliminar el documento.")
+    if not _puede_eliminar_doc(user, contrato_id, doc):
+        raise ValueError("Solo se eliminan documentos radicados o devueltos.")
+    datos = _datos_documento(doc)
+    datos["anexos"] = ", ".join(a.get("nombre") or "" for a in _anexos(sb, contrato_id, int(radicado_id)))
+    datos["soportes"] = ", ".join(s.get("nombre") or "" for s in _soportes(sb, contrato_id, int(radicado_id)))
     sb.table("cuentas_facturas_anexo").delete().eq("radicado_id", int(radicado_id)).eq("contrato_id", int(contrato_id)).execute()
     sb.table("cuentas_facturas_soporte").delete().eq("radicado_id", int(radicado_id)).eq("contrato_id", int(contrato_id)).execute()
     sb.table("cuentas_facturas_destinatario").delete().eq("radicado_id", int(radicado_id)).eq("contrato_id", int(contrato_id)).execute()
@@ -1094,7 +1191,7 @@ def eliminar(sb, user, contrato_id, radicado_id) -> dict:
     _log_cambio(
         user, _contrato(sb, contrato_id), "ELIMINAR", "cuentas_facturas_radicado", int(radicado_id),
         f"Radicado {doc.get('consecutivo')}",
-        {"numero_documento": doc.get("numero_documento"), "valor_neto": doc.get("valor_neto")},
+        datos,
         {},
     )
     return {"ok": True}

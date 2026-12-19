@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
-import { faltantesLinea, valorNeto } from './cuentasFacturasCalc.js'
+import { faltantesLinea, puedeEditarFila, puedeEliminarFila, valorNeto } from './cuentasFacturasCalc.js'
 import { accesoCuentasFacturas } from './cuentasFacturasPermisos.js'
 
 describe('cuentas y facturas', () => {
@@ -42,6 +42,17 @@ describe('cuentas y facturas', () => {
     assert.equal(texto.includes('>Tercero<'), false)
     assert.equal(faltantesLinea({ tipo_id: 1, fecha_documento: '2026-12-01', numero_documento: '1', tercero_documento: '900', tercero_razon_social: 'A', descripcion: 'x', archivo: {}, ficha: [{ nombre: 'RUT', obligatorio: true, estado: 'pendiente' }] }).includes('RUT'), true)
     assert.equal(texto.includes('role="dialog"'), true)
+    assert.equal(texto.includes('Seleccionar todas'), true)
+    assert.equal(texto.includes('validarBloque'), true)
+    assert.equal(texto.includes('Confirmar eliminación'), true)
+    const detalle = readFileSync(new URL('./CuentasFacturasDetalle.jsx', import.meta.url), 'utf8')
+    assert.equal(detalle.includes('Campo'), true)
+    assert.equal(detalle.includes('Radicado No.'), true)
+    assert.equal(detalle.includes('manejarTeclaCajaMenor'), true)
+    assert.equal(puedeEliminarFila({ estado: 'radicado' }, { eliminar: true }), true)
+    assert.equal(puedeEliminarFila({ estado: 'aprobado' }, { eliminar: true }), false)
+    assert.equal(puedeEliminarFila({ estado: 'aprobado' }, { eliminar: true, accesoTotal: true }), true)
+    assert.equal(puedeEditarFila({ estado: 'validado' }, { editar: true }), false)
     assert.equal(app.includes("['cuentas_facturas'"), true)
   })
 })

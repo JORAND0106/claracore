@@ -75,6 +75,19 @@ export function faltantesLinea(linea) {
   return faltan
 }
 
+export function puedeEliminarFila(fila, acceso) {
+  if (!acceso?.eliminar && !acceso?.accesoTotal) return false
+  if (acceso?.accesoTotal) return true
+  return fila?.estado === 'radicado' || fila?.estado === 'devuelto'
+}
+
+export function puedeEditarFila(fila, acceso, usuario) {
+  if (fila?.estado !== 'radicado' && fila?.estado !== 'devuelto') return false
+  if (acceso?.editar || acceso?.accesoTotal) return true
+  if (!acceso?.crear) return false
+  return String(fila?.radicado_por || '') === String(usuario?.id || usuario?.sub || '')
+}
+
 export function hoyColombia(fecha = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Bogota',
