@@ -319,8 +319,10 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
             style={{ textAlign: 'left', borderRadius: 10, border: `1px solid ${t.border}`, background: t.bgCard, color: t.text, padding: 10, cursor: 'pointer' }}
           >
             <Etiqueta estado={card.estado} />
-            <div style={{ fontSize: 'var(--cc-lg)', fontWeight: 700, marginTop: 6 }}>{card.cantidad}</div>
-            <div style={{ color: t.textMuted }}>{formatCOP(card.valor || 0)}</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 'var(--cc-lg)', fontWeight: 700 }}>{card.cantidad}</div>
+              <div title="Valor acumulado" style={{ fontSize: 'var(--cc-body, var(--cc-lg))', fontWeight: 700, color: COLOR_ESTADO[card.estado] || t.text }}>{formatCOP(card.valor || 0)}</div>
+            </div>
           </button>
         ))}
       </div>
