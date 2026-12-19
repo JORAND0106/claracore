@@ -90,6 +90,9 @@ export function createCuentasFacturasApi(token) {
     validar: (contratoId, id, destinatarios) => json(
       `/${contratoId}/radicados/${id}/validar`, 'POST', { destinatarios },
     ),
+    validarBloque: (contratoId, ids, destinatarios) => json(
+      `/${contratoId}/validar-bloque`, 'POST', { ids, destinatarios },
+    ),
     aprobar: (contratoId, id) => json(`/${contratoId}/radicados/${id}/aprobar`, 'POST', {}),
     devolver: (contratoId, id, observacion) => json(
       `/${contratoId}/radicados/${id}/devolver`, 'POST', { observacion },
@@ -106,6 +109,17 @@ export function createCuentasFacturasApi(token) {
       return fetch(`${API_BASE}/cuentas-facturas/${contratoId}/radicados/${id}/soportes`, {
         method: 'POST', headers: auth(), body: fd,
       }).then(leer)
+    },
+    archivoBlob: async (contratoId, id, anexoId, soporteId) => {
+      const path = soporteId
+        ? `/${contratoId}/radicados/${id}/soportes/${soporteId}`
+        : anexoId
+          ? `/${contratoId}/radicados/${id}/anexos/${anexoId}`
+          : `/${contratoId}/radicados/${id}/archivo`
+      const res = await fetch(`${API_BASE}/cuentas-facturas${path}`, { headers: auth() })
+      if (!res.ok) throw new Error('No se pudo abrir el archivo.')
+      const blob = await res.blob()
+      return { url: URL.createObjectURL(blob), mime: blob.type || res.headers.get('content-type') || '' }
     },
     abrir: async (contratoId, id, anexoId, soporteId) => {
       const path = soporteId

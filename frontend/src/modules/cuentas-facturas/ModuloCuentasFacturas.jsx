@@ -1,41 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Check, FileSpreadsheet, FileText, Paperclip, Plus, Search, Send, Settings, Trash2, X,
+  Check, Eye, FileSpreadsheet, Pencil, Plus, Search, Send, Settings, Trash2, X,
 } from 'lucide-react'
 import { formatCOP } from '../../utils/formatCOP'
 import { useClaraViewport } from '../../useClaraViewport'
 import { manejarTeclaCajaMenor } from '../caja-menor/cajaMenorTeclado'
 import CuentasFacturasCarga from './CuentasFacturasCarga'
+import CuentasFacturasDetalle from './CuentasFacturasDetalle'
 import CuentasFacturasLogo from './CuentasFacturasLogo'
 import { createCuentasFacturasApi } from './cuentasFacturasApi'
-import { COLOR_ESTADO, ETIQUETA, hoyColombia, lineaDesdeArchivo } from './cuentasFacturasCalc'
+import { COLOR_ESTADO, ETIQUETA, lineaDesdeArchivo, puedeEditarFila, puedeEliminarFila } from './cuentasFacturasCalc'
 import { accesoCuentasFacturas } from './cuentasFacturasPermisos'
 
 const FILTRO_VACIO = {
   estado: '', tipo_id: '', tercero: '', nit: '', numero: '', radicado: '', desde: '', hasta: '',
-}
-
-function vacio(tipoId = '') {
-  return {
-    id: null,
-    tipo_id: tipoId,
-    fecha_documento: hoyColombia(),
-    numero_documento: '',
-    tercero_documento: '',
-    tercero_razon_social: '',
-    descripcion: '',
-    observaciones: '',
-    valor_bruto: '',
-    iva: '',
-    retenciones: '',
-    impuesto_consumo: '',
-    otros_deducibles: '',
-    fecha_limite_pago: '',
-    archivo: null,
-    anexos: {},
-    soportes: [],
-    ficha: [],
-  }
 }
 
 function IconBtn({ title, onClick, disabled, children, t, tono }) {
@@ -156,6 +134,10 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
   const [ocupado, setOcupado] = useState(false)
   const [tipoForm, setTipoForm] = useState({ id: null, nombre: '', anexos: [{ nombre: '', obligatorio: true, vigencia_dias: '' }] })
   const [lineas, setLineas] = useState([])
+  const [seleccion, setSeleccion] = useState([])
+  const [borrar, setBorrar] = useState(null)
+  const [editarAlAbrir, setEditarAlAbrir] = useState(false)
+  const [idsBloque, setIdsBloque] = useState([])
 
   async function cargar(siguienteConsulta = consulta, siguientes = filtros) {
     if (!contratoId) return
@@ -169,36 +151,22 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
     let vivo = true
     setOcupado(true)
     cargar(false, FILTRO_VACIO).catch((e) => vivo && setAviso(e.message)).finally(() => vivo && setOcupado(false))
+    try {
+      const guardado = JSON.parse(sessionStorage.getItem(`cf-vista-${contratoId}`) || 'null')
+      if (guardado?.seleccion) setSeleccion(guardado.seleccion)
+    } catch {
+      /* la selección previa ilegible se descarta */
+    }
     return () => { vivo = false }
   }, [contratoId, token])
+
+  useEffect(() => {
+    sessionStorage.setItem(`cf-vista-${contratoId}`, JSON.stringify({ seleccion }))
+  }, [contratoId, seleccion])
 
   function abrir(nombre) {
     setAviso('')
     setPanel(nombre)
-  }
-
-  function fichaLocal(tipoId) {
-    const tipo = tipos.find((item) => String(item.id) === String(tipoId))
-    return (tipo?.anexos || []).map((anexo) => ({
-      tipo_anexo_id: anexo.id,
-      nombre: anexo.nombre,
-      obligatorio: anexo.obligatorio,
-      vigencia_dias: anexo.vigencia_dias,
-      estado: 'pendiente',
-    }))
-  }
-
-  async function refrescarFicha(base) {
-    const local = base.ficha?.length ? base.ficha : fichaLocal(base.tipo_id)
-    if (!base.tipo_id) return { ...base, ficha: local }
-    try {
-      const data = await api.ficha(contratoId, base.tercero_documento, base.tipo_id)
-      const next = { ...base, ficha: data.anexos?.length ? data.anexos : local }
-      if (data.tercero?.razon_social) next.tercero_razon_social = data.tercero.razon_social
-      return next
-    } catch {
-      return { ...base, ficha: local }
-    }
   }
 
   function agregarArchivos(lista) {
@@ -209,12 +177,13 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
     setPanel('carga')
   }
 
-  async function abrirDetalle(id) {
+  async function abrirDetalle(id, editar = false) {
     setOcupado(true)
     try {
       const data = await api.detalle(contratoId, id)
       setDetalle(data.documento)
       setNota('')
+      setEditarAlAbrir(!!editar)
       abrir('detalle')
     } catch (e) {
       setAviso(e.message)
@@ -226,10 +195,39 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
   async function enviarAprobacion() {
     setOcupado(true)
     try {
-      await api.validar(contratoId, detalle.id, elegidos)
-      setPanel(null)
+      if (idsBloque.length) {
+        const data = await api.validarBloque(contratoId, idsBloque, elegidos)
+        const partes = []
+        if (data.validados?.length) partes.push(data.validados.length === 1 ? '1 documento validado' : `${data.validados.length} documentos validados`)
+        ;(data.omitidos || []).forEach((item) => {
+          partes.push(`Radicado ${item.consecutivo || item.id}: ${item.motivo}`)
+        })
+        setAviso(partes.join('. '))
+        setSeleccion([])
+        setIdsBloque([])
+        setPanel(null)
+      } else {
+        await api.validar(contratoId, detalle.id, elegidos)
+        setPanel(null)
+      }
       await cargar(false, FILTRO_VACIO)
       setConsulta(false)
+    } catch (e) {
+      setAviso(e.message)
+    } finally {
+      setOcupado(false)
+    }
+  }
+
+  async function confirmarBorrado() {
+    if (!borrar) return
+    setOcupado(true)
+    try {
+      await api.eliminar(contratoId, borrar.id)
+      setBorrar(null)
+      setPanel(null)
+      setSeleccion((prev) => prev.filter((id) => id !== borrar.id))
+      await cargar(consulta, filtros)
     } catch (e) {
       setAviso(e.message)
     } finally {
@@ -366,19 +364,58 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
       </form>
       {aviso && <div style={{ color: t.text, background: t.bgCard, border: `1px solid ${t.border}`, borderRadius: 8, padding: 8 }}>{aviso}</div>}
 
+      {acceso.validar && seleccion.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 8, border: `1px solid ${t.border}`, borderRadius: 8, background: t.bgCard }}>
+          <span style={{ flex: 1 }}>{seleccion.length} · {formatCOP(filas.filter((fila) => seleccion.includes(fila.id)).reduce((suma, fila) => suma + Number(fila.valor_neto || 0), 0))}</span>
+          <IconBtn title="Validar" t={t} disabled={ocupado} onClick={async () => {
+            const listaAdmins = await api.administradores(contratoId)
+            setAdmins(listaAdmins)
+            setElegidos([])
+            setIdsBloque(seleccion)
+            setPanel('enviar')
+          }}><Send size={16} /></IconBtn>
+        </div>
+      )}
+
       {movil ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflow: 'auto' }}>
+          {acceso.validar && filas.some((fila) => fila.estado === 'radicado') && (
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                title="Seleccionar todas"
+                checked={filas.filter((fila) => fila.estado === 'radicado').every((fila) => seleccion.includes(fila.id)) && filas.some((fila) => fila.estado === 'radicado')}
+                onChange={(e) => setSeleccion(e.target.checked ? filas.filter((fila) => fila.estado === 'radicado').map((fila) => fila.id) : [])}
+              />
+            </label>
+          )}
           {filas.map((fila) => (
-            <button key={fila.id} type="button" onClick={() => abrirDetalle(fila.id)} style={{ textAlign: 'left', border: `1px solid ${t.border}`, background: t.bgCard, color: t.text, borderRadius: 10, padding: 10 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                <strong>No. {fila.consecutivo}</strong>
+            <div key={fila.id} style={{ border: `1px solid ${t.border}`, background: t.bgCard, color: t.text, borderRadius: 10, padding: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                {acceso.validar && (
+                  <input
+                    type="checkbox"
+                    title="Seleccionar"
+                    disabled={fila.estado !== 'radicado'}
+                    checked={seleccion.includes(fila.id)}
+                    onChange={(e) => setSeleccion((prev) => e.target.checked ? [...prev, fila.id] : prev.filter((id) => id !== fila.id))}
+                  />
+                )}
+                <button type="button" onClick={() => abrirDetalle(fila.id)} style={{ flex: 1, textAlign: 'left', border: 0, background: 'transparent', color: t.text, padding: 0 }}>
+                  <strong>No. {fila.consecutivo}</strong>
+                </button>
                 <Etiqueta estado={fila.estado} />
               </div>
               <div>{fila.razon_social}</div>
               <div style={{ color: t.textMuted }}>{fila.numero_documento} · {formatCOP(fila.valor_neto)}</div>
               {fila.alerta_pago && <div style={{ color: COLOR_ESTADO.devuelto }}>{fila.alerta_pago === 'vencida' ? 'Pago vencido' : 'Pago próximo'}</div>}
               {fila.alerta_duplicado && <div style={{ color: '#D97706' }}>Posible duplicado</div>}
-            </button>
+              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                <IconBtn title="Ver" t={t} onClick={() => abrirDetalle(fila.id)}><Eye size={16} /></IconBtn>
+                {puedeEditarFila(fila, acceso, usuario) && <IconBtn title="Editar" t={t} onClick={() => abrirDetalle(fila.id, true)}><Pencil size={16} /></IconBtn>}
+                {puedeEliminarFila(fila, acceso) && <IconBtn title="Eliminar" t={t} onClick={() => { setBorrar(fila); setPanel('borrar') }}><Trash2 size={16} color="#E5252A" /></IconBtn>}
+              </div>
+            </div>
           ))}
           {!filas.length && <p style={{ color: t.textMuted }}>No hay documentos pendientes.</p>}
         </div>
@@ -387,14 +424,35 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
           <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse' }}>
             <thead>
               <tr>
-                {['No.', 'Estado', 'Tipo', 'Razón social', 'Número', 'Valor neto', 'Límite de pago'].map((h) => (
-                  <th key={h} style={{ textAlign: 'left', padding: '6px 4px', border: `1px solid ${t.border}`, background: '#0F2942', color: '#fff', fontSize: 'var(--cc-sm)' }}>{h}</th>
+                {acceso.validar && (
+                  <th style={{ width: 36, padding: '6px 4px', border: `1px solid ${t.border}`, background: '#0F2942' }}>
+                    <input
+                      type="checkbox"
+                      title="Seleccionar todas"
+                      checked={filas.filter((fila) => fila.estado === 'radicado').length > 0 && filas.filter((fila) => fila.estado === 'radicado').every((fila) => seleccion.includes(fila.id))}
+                      onChange={(e) => setSeleccion(e.target.checked ? filas.filter((fila) => fila.estado === 'radicado').map((fila) => fila.id) : [])}
+                    />
+                  </th>
+                )}
+                {['No.', 'Estado', 'Tipo', 'Razón social', 'Número', 'Valor neto', 'Límite de pago', ''].map((h) => (
+                  <th key={h || 'acciones'} style={{ textAlign: 'left', padding: '6px 4px', border: `1px solid ${t.border}`, background: '#0F2942', color: '#fff', fontSize: 'var(--cc-sm)' }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {filas.map((fila, i) => (
                 <tr key={fila.id} onClick={() => abrirDetalle(fila.id)} style={{ cursor: 'pointer', background: i % 2 ? t.bg : t.bgCard }}>
+                  {acceso.validar && (
+                    <td style={{ padding: '6px 4px', border: `1px solid ${t.border}` }} onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        title="Seleccionar"
+                        disabled={fila.estado !== 'radicado'}
+                        checked={seleccion.includes(fila.id)}
+                        onChange={(e) => setSeleccion((prev) => e.target.checked ? [...prev, fila.id] : prev.filter((id) => id !== fila.id))}
+                      />
+                    </td>
+                  )}
                   <td style={{ padding: '6px 4px', border: `1px solid ${t.border}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fila.consecutivo}</td>
                   <td style={{ padding: '6px 4px', border: `1px solid ${t.border}` }}><Etiqueta estado={fila.estado} /></td>
                   <td style={{ padding: '6px 4px', border: `1px solid ${t.border}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fila.tipo_nombre}</td>
@@ -404,6 +462,13 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
                   <td style={{ padding: '6px 4px', border: `1px solid ${t.border}`, color: fila.alerta_pago ? COLOR_ESTADO.devuelto : t.text }}>
                     {String(fila.fecha_limite_pago || '').slice(0, 10) || '—'}
                     {fila.alerta_duplicado ? ' · Duplicado' : ''}
+                  </td>
+                  <td style={{ padding: '6px 4px', border: `1px solid ${t.border}` }} onClick={(e) => e.stopPropagation()}>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <IconBtn title="Ver" t={t} onClick={() => abrirDetalle(fila.id)}><Eye size={14} /></IconBtn>
+                      {puedeEditarFila(fila, acceso, usuario) && <IconBtn title="Editar" t={t} onClick={() => abrirDetalle(fila.id, true)}><Pencil size={14} /></IconBtn>}
+                      {puedeEliminarFila(fila, acceso) && <IconBtn title="Eliminar" t={t} onClick={() => { setBorrar(fila); setPanel('borrar') }}><Trash2 size={14} color="#E5252A" /></IconBtn>}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -434,134 +499,47 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
       )}
 
       {panel === 'detalle' && detalle && (
-        <Marco t={t} movil={movil} titulo={`Radicado ${detalle.consecutivo}`} onClose={() => setPanel(null)}>
-          <div onPaste={async (e) => {
-            if (detalle.estado === 'aprobado') return
-            const files = archivoDePortapapeles(e).filter((file) => !String(file.name || '').toLowerCase().endsWith('.xml') && !String(file.type || '').includes('xml'))
-            if (!files.length) return
-            e.preventDefault()
-            try {
-              let actual = detalle
-              for (const file of files) {
-                const data = await api.soporte(contratoId, detalle.id, file)
-                actual = data.documento
-              }
-              setDetalle(actual)
-            } catch (err) {
-              setAviso(err.message)
-            }
-          }}>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
-            <Etiqueta estado={detalle.estado} />
-            {detalle.alerta_duplicado && <span style={{ color: '#D97706' }}>Posible duplicado</span>}
-            {detalle.alerta_pago === 'vencida' && <span style={{ color: '#E5252A' }}>Pago vencido</span>}
-            {detalle.alerta_pago === 'proxima' && <span style={{ color: '#D97706' }}>Pago próximo</span>}
-          </div>
-          <p>{detalle.tipo_nombre} · {detalle.numero_documento} · {String(detalle.fecha_documento || '').slice(0, 10)}</p>
-          <p>{detalle.razon_social} · {detalle.documento_display || detalle.documento_norm}</p>
-          <p>{detalle.descripcion}</p>
-          {detalle.observaciones && <p>{detalle.observaciones}</p>}
-          <p>Neto {formatCOP(detalle.valor_neto)} · Límite {String(detalle.fecha_limite_pago || '').slice(0, 10) || '—'}</p>
-          {detalle.observacion_devolucion && <p>Devolución: {detalle.observacion_devolucion}</p>}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '8px 0' }}>
-            <IconBtn title="Ver documento" t={t} onClick={() => api.abrir(contratoId, detalle.id).catch((e) => setAviso(e.message))}><FileText size={16} /></IconBtn>
-            {(detalle.anexos || []).map((anexo) => (
-              <IconBtn key={anexo.id || anexo.nombre} title={anexo.nombre} t={t} onClick={() => api.abrir(contratoId, detalle.id, anexo.id).catch((e) => setAviso(e.message))}>
-                <Paperclip size={16} />
-              </IconBtn>
-            ))}
-            {(detalle.soportes || []).map((soporte) => (
-              <IconBtn
-                key={soporte.id}
-                title={`${soporte.nombre} · ${soporte.cargado_nombre || ''} · ${String(soporte.cargado_en || '').slice(0, 16)}`}
-                t={t}
-                onClick={() => api.abrir(contratoId, detalle.id, null, soporte.id).catch((e) => setAviso(e.message))}
-              >
-                <Paperclip size={16} color="#0E7490" />
-              </IconBtn>
-            ))}
-            {detalle.estado !== 'aprobado' && (
-              <>
-                <IconBtn title="Adjuntar soporte" t={t} onClick={() => document.getElementById('cf-detalle-soporte').click()}><Plus size={16} /></IconBtn>
-                <input id="cf-detalle-soporte" hidden type="file" accept="application/pdf,image/png,image/jpeg" onChange={async (e) => {
-                  const file = e.target.files?.[0]
-                  if (!file) return
-                  try {
-                    const data = await api.soporte(contratoId, detalle.id, file)
-                    setDetalle(data.documento)
-                  } catch (err) {
-                    setAviso(err.message)
-                  }
-                }} />
-              </>
-            )}
-            {detalle.estado === 'aprobado' && (
-              <IconBtn title="Autorización de pago" t={t} onClick={() => api.autorizacion(contratoId, detalle.id, detalle.consecutivo).catch((e) => setAviso(e.message))}>
-                <FileSpreadsheet size={16} color="#E5252A" />
-              </IconBtn>
-            )}
-          </div>
-          {(detalle.historial || []).length > 0 && (
-            <ul style={{ paddingLeft: 16, color: t.textMuted }}>
-              {detalle.historial.map((h) => (
-                <li key={h.id || `${h.accion}-${h.created_at}`}>{h.accion} · {h.usuario_nombre} · {String(h.created_at || '').slice(0, 16)} {h.observacion || ''}</li>
-              ))}
-            </ul>
-          )}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            {detalle.puede_validar && <IconBtn title="Validar y enviar" t={t} onClick={async () => {
-              const listaAdmins = await api.administradores(contratoId)
-              setAdmins(listaAdmins)
-              setElegidos([])
-              setPanel('enviar')
-            }}><Send size={16} /></IconBtn>}
-            {detalle.puede_aprobar && <IconBtn title="Aprobar" t={t} disabled={ocupado} onClick={aprobar}><Check size={16} color="#059669" /></IconBtn>}
-            {detalle.puede_devolver && (
-              <>
-                <input data-cm-orden="1" value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Observación" style={{ ...estilo, maxWidth: 280 }} />
-                <IconBtn title="Devolver" t={t} disabled={ocupado} onClick={devolver}><X size={16} color="#E5252A" /></IconBtn>
-              </>
-            )}
-            {detalle.estado === 'devuelto' && String(detalle.radicado_por) === String(usuario?.id || usuario?.sub) && acceso.crear && (
-              <IconBtn title="Corregir" t={t} onClick={async () => {
-                const base = await refrescarFicha({
-                  ...vacio(detalle.tipo_id),
-                  id: detalle.id,
-                  tipo_id: detalle.tipo_id,
-                  fecha_documento: String(detalle.fecha_documento || '').slice(0, 10),
-                  numero_documento: detalle.numero_documento,
-                  tercero_documento: detalle.documento_display || detalle.documento_norm,
-                  tercero_razon_social: detalle.razon_social,
-                  descripcion: detalle.descripcion,
-                  observaciones: detalle.observaciones || '',
-                  valor_bruto: detalle.valor_bruto,
-                  iva: detalle.iva,
-                  retenciones: detalle.retenciones,
-                  impuesto_consumo: detalle.impuesto_consumo,
-                  otros_deducibles: detalle.otros_deducibles,
-                  fecha_limite_pago: String(detalle.fecha_limite_pago || '').slice(0, 10),
-                })
-                setLineas([{
-                  ...base,
-                  clave: `corr-${detalle.id}`,
-                  preview: null,
-                  leyendo: false,
-                  anexos: {},
-                  soportes: [],
-                  duplicado: false,
-                  error: '',
-                  archivo: null,
-                }])
-                setPanel('carga')
-              }}><Plus size={16} /></IconBtn>
-            )}
-          </div>
+        <CuentasFacturasDetalle
+          t={t}
+          movil={movil}
+          api={api}
+          contratoId={contratoId}
+          documento={detalle}
+          tipos={tipos}
+          editandoInicial={editarAlAbrir}
+          nota={nota}
+          setNota={setNota}
+          ocupado={ocupado}
+          onCerrar={() => { setPanel(null); setEditarAlAbrir(false) }}
+          onDocumento={async (doc) => {
+            setDetalle(doc)
+            await cargar(consulta, filtros)
+          }}
+          onValidar={async () => {
+            const listaAdmins = await api.administradores(contratoId)
+            setAdmins(listaAdmins)
+            setElegidos([])
+            setIdsBloque([])
+            setPanel('enviar')
+          }}
+          onAprobar={aprobar}
+          onDevolver={devolver}
+          onAviso={setAviso}
+        />
+      )}
+
+      {panel === 'borrar' && borrar && (
+        <Marco t={t} movil={movil} titulo="Eliminar" onClose={() => { setBorrar(null); setPanel(null) }}>
+          <p>Radicado No. {borrar.consecutivo}</p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <IconBtn title="Confirmar eliminación" t={t} disabled={ocupado} onClick={confirmarBorrado}><Trash2 size={16} color="#E5252A" /></IconBtn>
+            <IconBtn title="Cancelar" t={t} onClick={() => { setBorrar(null); setPanel(null) }}><X size={16} /></IconBtn>
           </div>
         </Marco>
       )}
 
       {panel === 'enviar' && (
-        <Marco t={t} movil={movil} titulo="Enviar a aprobación" onClose={() => setPanel('detalle')}>
+        <Marco t={t} movil={movil} titulo="Enviar a aprobación" onClose={() => setPanel(idsBloque.length ? null : 'detalle')}>
           <p style={{ color: t.textMuted }}>Cargo Administrador del contrato.</p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '8px 0' }}>
             {admins.map((persona) => (
