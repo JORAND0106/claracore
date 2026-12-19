@@ -5,11 +5,10 @@ import {
 import { formatCOP } from '../../utils/formatCOP'
 import { useClaraViewport } from '../../useClaraViewport'
 import { manejarTeclaCajaMenor } from '../caja-menor/cajaMenorTeclado'
-import TerceroCampo from '../caja-menor/TerceroCampo'
 import CuentasFacturasCarga from './CuentasFacturasCarga'
 import CuentasFacturasLogo from './CuentasFacturasLogo'
 import { createCuentasFacturasApi } from './cuentasFacturasApi'
-import { COLOR_ESTADO, ETIQUETA, hoyColombia, lineaDesdeArchivo, valorNeto } from './cuentasFacturasCalc'
+import { COLOR_ESTADO, ETIQUETA, hoyColombia, lineaDesdeArchivo } from './cuentasFacturasCalc'
 import { accesoCuentasFacturas } from './cuentasFacturasPermisos'
 
 const FILTRO_VACIO = {
@@ -135,7 +134,6 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
   const [filtros, setFiltros] = useState(FILTRO_VACIO)
   const [consulta, setConsulta] = useState(false)
   const [panel, setPanel] = useState(null)
-  const [borrador, setBorrador] = useState(() => vacio())
   const [detalle, setDetalle] = useState(null)
   const [admins, setAdmins] = useState([])
   const [elegidos, setElegidos] = useState([])
@@ -189,74 +187,12 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
     }
   }
 
-  function abrirCarga(files) {
-    const tipoId = tipos.find((tipo) => tipo.activo !== false)?.id || ''
-    setLineas(files.map((file) => lineaDesdeArchivo(file, tipoId)))
-    setPanel('carga')
-  }
-
-  async function alElegirArchivos(lista) {
+  function agregarArchivos(lista) {
     const files = Array.from(lista || []).filter(Boolean)
-    if (files.length > 1) {
-      abrirCarga(files)
-      return
-    }
-    await alElegirArchivo(files[0] || null)
-  }
-
-  async function alElegirArchivo(file) {
-    const next = { ...borrador, archivo: file }
-    setBorrador(next)
-    if (!file) return
-    try {
-      const lectura = await api.leer(contratoId, file)
-      const s = lectura.sugerencias || {}
-      const leido = {
-        ...borrador,
-        archivo: file,
-        numero_documento: s.numero_documento || borrador.numero_documento,
-        fecha_documento: s.fecha_documento || borrador.fecha_documento,
-        tercero_documento: s.tercero_documento || borrador.tercero_documento,
-        tercero_razon_social: s.tercero_razon_social || borrador.tercero_razon_social,
-        descripcion: s.descripcion || borrador.descripcion,
-        valor_bruto: s.valor_bruto ?? borrador.valor_bruto,
-        iva: s.iva ?? borrador.iva,
-        retenciones: s.retenciones ?? borrador.retenciones,
-        impuesto_consumo: s.impuesto_consumo ?? borrador.impuesto_consumo,
-        otros_deducibles: s.otros_deducibles ?? borrador.otros_deducibles,
-        fecha_limite_pago: s.fecha_limite_pago || borrador.fecha_limite_pago,
-      }
-      setBorrador(await refrescarFicha(leido))
-      setAviso(lectura.mensaje || '')
-    } catch (e) {
-      setAviso(e.message)
-    }
-  }
-
-  async function guardarRadicado() {
-    setOcupado(true)
-    setAviso('')
-    try {
-      const fd = new FormData()
-      Object.entries(borrador).forEach(([k, v]) => {
-        if (['id', 'archivo', 'anexos', 'ficha'].includes(k)) return
-        fd.append(k, v ?? '')
-      })
-      if (borrador.archivo) fd.append('archivo', borrador.archivo)
-      Object.entries(borrador.anexos || {}).forEach(([id, file]) => {
-        if (file) fd.append(`anexo_${id}`, file)
-      })
-      ;(borrador.soportes || []).forEach((file) => fd.append('soporte', file))
-      const det = await api.radicar(contratoId, fd, borrador.id)
-      setAviso(det.alerta_duplicado?.mensaje || '')
-      setPanel(null)
-      setBorrador(vacio())
-      await cargar(consulta, filtros)
-    } catch (e) {
-      setAviso(e.message)
-    } finally {
-      setOcupado(false)
-    }
+    if (!files.length) return
+    const tipoId = tipos.find((tipo) => tipo.activo !== false)?.id || ''
+    setLineas((prev) => [...(panel === 'carga' ? prev : []), ...files.map((file) => lineaDesdeArchivo(file, tipoId))])
+    setPanel('carga')
   }
 
   async function abrirDetalle(id) {
@@ -314,7 +250,6 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
   }
 
   const filas = lista?.radicados || []
-  const neto = valorNeto(borrador.valor_bruto, borrador.iva, borrador.retenciones, borrador.impuesto_consumo, borrador.otros_deducibles)
   const estilo = inputStyle(t)
 
   if (!acceso.puedeEntrar) {
@@ -328,15 +263,30 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
   }
 
   return (
-    <div style={{ minHeight: '70vh', display: 'flex', flexDirection: 'column', gap: 12, color: t.text, fontSize: 'var(--cc-sm)' }}>
+    <div
+      onDragOver={(e) => { if (acceso.crear) e.preventDefault() }}
+      onDrop={(e) => {
+        if (!acceso.crear) return
+        e.preventDefault()
+        agregarArchivos(e.dataTransfer?.files)
+      }}
+      onPaste={(e) => {
+        if (!acceso.crear || panel === 'detalle' || panel === 'tipos' || panel === 'enviar') return
+        const file = archivoDePortapapeles(e)
+        if (!file) return
+        e.preventDefault()
+        agregarArchivos([file])
+      }}
+      style={{ minHeight: '70vh', display: 'flex', flexDirection: 'column', gap: 12, color: t.text, fontSize: 'var(--cc-sm)' }}
+    >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <CuentasFacturasLogo size={28} />
         <strong style={{ fontSize: 'var(--cc-lg)', flex: 1 }}>Cuentas y Facturas</strong>
-        {acceso.crear && <IconBtn title="Radicar" t={t} tono={t.primary} onClick={async () => {
-          const base = vacio(tipos.find((tipo) => tipo.activo !== false)?.id || '')
-          setBorrador(await refrescarFicha({ ...base, ficha: fichaLocal(base.tipo_id) }))
-          abrir('radicar')
+        {acceso.crear && <IconBtn title="Radicar" t={t} tono={t.primary} onClick={() => {
+          if (panel !== 'carga') setLineas([])
+          setPanel('carga')
         }}><Plus size={16} color="#fff" /></IconBtn>}
+        <input id="cf-inicio-archivos" hidden type="file" multiple accept="application/pdf,image/png,image/jpeg,.xml,text/xml" onChange={(e) => agregarArchivos(e.target.files)} />
         {(acceso.crear || acceso.editar) && <IconBtn title="Tipos y anexos" t={t} onClick={() => abrir('tipos')}><Settings size={16} /></IconBtn>}
         {acceso.exportar && <IconBtn title="Exportar Excel" t={t} disabled={ocupado} onClick={() => api.excel(contratoId, { ...filtros, consulta: 1 }).catch((e) => setAviso(e.message))}><FileSpreadsheet size={16} color="#217346" /></IconBtn>}
       </div>
@@ -362,10 +312,10 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
         ))}
       </div>
 
-      <form onKeyDown={manejarTeclaCajaMenor} style={{ display: 'grid', gridTemplateColumns: movil ? '1fr 1fr' : 'repeat(8, 1fr)', gap: 6 }}>
+      <form onKeyDown={manejarTeclaCajaMenor} style={{ display: 'grid', gridTemplateColumns: movil ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'repeat(4, minmax(0, 1fr))', gap: 6, width: '100%' }}>
         {[
-          ['estado', 'Estado'], ['tipo_id', 'Tipo'], ['tercero', 'Tercero'], ['nit', 'NIT'],
-          ['numero', 'Número'], ['radicado', 'Radicado'], ['desde', 'Desde'], ['hasta', 'Hasta'],
+          ['estado', 'Estado'], ['tipo_id', 'Tipo'], ['tercero', 'Razón social'], ['nit', 'NIT'],
+          ['numero', 'Número'], ['radicado', 'Radicado'],
         ].map(([clave, label], i) => (
           <Campo key={clave} label={label}>
             {clave === 'estado' ? (
@@ -381,7 +331,6 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
             ) : (
               <input
                 data-cm-orden={i + 1}
-                type={clave === 'desde' || clave === 'hasta' ? 'date' : 'text'}
                 value={filtros[clave]}
                 onChange={(e) => setFiltros({ ...filtros, [clave]: e.target.value })}
                 style={estilo}
@@ -389,6 +338,12 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
             )}
           </Campo>
         ))}
+        <Campo label="Desde y hasta">
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 4 }}>
+            <input data-cm-orden="7" type="date" title="Desde" value={filtros.desde} onChange={(e) => setFiltros({ ...filtros, desde: e.target.value })} style={estilo} />
+            <input data-cm-orden="8" type="date" title="Hasta" value={filtros.hasta} onChange={(e) => setFiltros({ ...filtros, hasta: e.target.value })} style={estilo} />
+          </div>
+        </Campo>
         <div style={{ display: 'flex', gap: 6, alignItems: 'end' }}>
           <IconBtn title="Buscar" t={t} onClick={() => { setConsulta(true); cargar(true, filtros).catch((e) => setAviso(e.message)) }}><Search size={16} /></IconBtn>
           <IconBtn title="Pendientes" t={t} onClick={() => { setFiltros(FILTRO_VACIO); setConsulta(false); cargar(false, FILTRO_VACIO).catch((e) => setAviso(e.message)) }}><X size={16} /></IconBtn>
@@ -417,21 +372,21 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
           <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse' }}>
             <thead>
               <tr>
-                {['No.', 'Estado', 'Tipo', 'Tercero', 'Número', 'Neto', 'Límite'].map((h) => (
-                  <th key={h} style={{ textAlign: 'left', padding: '6px 4px', borderBottom: `1px solid ${t.border}`, fontSize: 'var(--cc-sm)' }}>{h}</th>
+                {['No.', 'Estado', 'Tipo', 'Razón social', 'Número', 'Valor neto', 'Límite de pago'].map((h) => (
+                  <th key={h} style={{ textAlign: 'left', padding: '6px 4px', border: `1px solid ${t.border}`, background: '#0F2942', color: '#fff', fontSize: 'var(--cc-sm)' }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {filas.map((fila) => (
-                <tr key={fila.id} onClick={() => abrirDetalle(fila.id)} style={{ cursor: 'pointer' }}>
-                  <td style={{ padding: '6px 4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fila.consecutivo}</td>
-                  <td style={{ padding: '6px 4px' }}><Etiqueta estado={fila.estado} /></td>
-                  <td style={{ padding: '6px 4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fila.tipo_nombre}</td>
-                  <td style={{ padding: '6px 4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={fila.razon_social}>{fila.razon_social}</td>
-                  <td style={{ padding: '6px 4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fila.numero_documento}</td>
-                  <td style={{ padding: '6px 4px' }}>{formatCOP(fila.valor_neto)}</td>
-                  <td style={{ padding: '6px 4px', color: fila.alerta_pago ? COLOR_ESTADO.devuelto : t.text }}>
+              {filas.map((fila, i) => (
+                <tr key={fila.id} onClick={() => abrirDetalle(fila.id)} style={{ cursor: 'pointer', background: i % 2 ? t.bg : t.bgCard }}>
+                  <td style={{ padding: '6px 4px', border: `1px solid ${t.border}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fila.consecutivo}</td>
+                  <td style={{ padding: '6px 4px', border: `1px solid ${t.border}` }}><Etiqueta estado={fila.estado} /></td>
+                  <td style={{ padding: '6px 4px', border: `1px solid ${t.border}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fila.tipo_nombre}</td>
+                  <td style={{ padding: '6px 4px', border: `1px solid ${t.border}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={fila.razon_social}>{fila.razon_social}</td>
+                  <td style={{ padding: '6px 4px', border: `1px solid ${t.border}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fila.numero_documento}</td>
+                  <td style={{ padding: '6px 4px', border: `1px solid ${t.border}` }}>{formatCOP(fila.valor_neto)}</td>
+                  <td style={{ padding: '6px 4px', border: `1px solid ${t.border}`, color: fila.alerta_pago ? COLOR_ESTADO.devuelto : t.text }}>
                     {String(fila.fecha_limite_pago || '').slice(0, 10) || '—'}
                     {fila.alerta_duplicado ? ' · Duplicado' : ''}
                   </td>
@@ -458,91 +413,6 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
             if (!parcial) setPanel(null)
           }}
         />
-      )}
-
-      {panel === 'radicar' && (
-        <Marco t={t} movil={movil} titulo={borrador.id ? 'Corregir radicado' : 'Radicar'} onClose={() => setPanel(null)}>
-          <form onKeyDown={manejarTeclaCajaMenor} onPaste={(e) => {
-            const file = archivoDePortapapeles(e)
-            if (file) { e.preventDefault(); alElegirArchivo(file) }
-          }} style={{ display: 'grid', gridTemplateColumns: movil ? '1fr' : '1fr 1fr', gap: 8 }}>
-            <Campo label="Tipo">
-              <select data-cm-orden="1" value={borrador.tipo_id} style={estilo} onChange={async (e) => {
-                const next = await refrescarFicha({ ...borrador, tipo_id: e.target.value, ficha: fichaLocal(e.target.value) })
-                setBorrador(next)
-              }}>
-                <option value="">Elija</option>
-                {tipos.filter((tipo) => tipo.activo !== false).map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre}</option>)}
-              </select>
-            </Campo>
-            <Campo label="Archivo principal">
-              <div style={{ display: 'flex', gap: 6 }}>
-                <IconBtn title="Adjuntar PDF, imagen o XML" t={t} onClick={() => document.getElementById('cf-archivo').click()}><Paperclip size={16} /></IconBtn>
-                <IconBtn title="Tomar foto" t={t} onClick={() => document.getElementById('cf-foto').click()}><FileText size={16} /></IconBtn>
-                <span style={{ alignSelf: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{borrador.archivo?.name || 'PDF, imagen o XML. También Ctrl+V.'}</span>
-              </div>
-              <input id="cf-archivo" hidden type="file" multiple accept="application/pdf,image/*,.xml,text/xml" onChange={(e) => alElegirArchivos(e.target.files)} />
-              <input id="cf-foto" hidden type="file" accept="image/*" capture="environment" onChange={(e) => alElegirArchivo(e.target.files?.[0] || null)} />
-            </Campo>
-            <Campo label="Fecha del documento"><input data-cm-orden="2" type="date" value={borrador.fecha_documento} onChange={(e) => setBorrador({ ...borrador, fecha_documento: e.target.value })} style={estilo} /></Campo>
-            <Campo label="Número"><input data-cm-orden="3" value={borrador.numero_documento} onChange={(e) => setBorrador({ ...borrador, numero_documento: e.target.value })} style={estilo} /></Campo>
-            <TerceroCampo
-              t={t}
-              label="NIT o cédula"
-              orden="4"
-              value={borrador.tercero_documento}
-              style={estilo}
-              buscar={(q) => api.terceros(contratoId, q)}
-              onChange={(valor) => setBorrador({ ...borrador, tercero_documento: valor })}
-              onElegir={async (op) => setBorrador(await refrescarFicha({ ...borrador, tercero_documento: op.documento, tercero_razon_social: op.razon_social }))}
-              onBlur={async () => setBorrador(await refrescarFicha(borrador))}
-            />
-            <TerceroCampo
-              t={t}
-              label="Razón social"
-              orden="5"
-              value={borrador.tercero_razon_social}
-              style={estilo}
-              buscar={(q) => api.terceros(contratoId, q)}
-              onChange={(valor) => setBorrador({ ...borrador, tercero_razon_social: valor })}
-              onElegir={async (op) => setBorrador(await refrescarFicha({ ...borrador, tercero_documento: op.documento, tercero_razon_social: op.razon_social }))}
-            />
-            <Campo label="Descripción"><textarea data-cm-orden="6" value={borrador.descripcion} onChange={(e) => setBorrador({ ...borrador, descripcion: e.target.value })} style={{ ...estilo, minHeight: 64 }} /></Campo>
-            <Campo label="Observaciones"><textarea data-cm-orden="7" value={borrador.observaciones} onChange={(e) => setBorrador({ ...borrador, observaciones: e.target.value })} style={{ ...estilo, minHeight: 64 }} /></Campo>
-            {['valor_bruto', 'iva', 'retenciones', 'impuesto_consumo', 'otros_deducibles'].map((clave, i) => (
-              <Campo key={clave} label={clave.replaceAll('_', ' ')}>
-                <input data-cm-orden={8 + i} inputMode="decimal" value={borrador[clave]} onChange={(e) => setBorrador({ ...borrador, [clave]: e.target.value })} style={estilo} />
-              </Campo>
-            ))}
-            <Campo label="Valor neto"><input readOnly value={formatCOP(neto)} style={estilo} /></Campo>
-            <Campo label="Límite de pago"><input data-cm-orden="13" type="date" value={borrador.fecha_limite_pago} onChange={(e) => setBorrador({ ...borrador, fecha_limite_pago: e.target.value })} style={estilo} /></Campo>
-            <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {(borrador.ficha || []).map((anexo) => (
-                <div key={anexo.tipo_anexo_id} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 99, background: anexo.estado === 'cargado' ? '#059669' : anexo.estado === 'vencido' ? '#E5252A' : '#D97706' }} />
-                  <span>{anexo.nombre}{anexo.obligatorio ? '' : ' (opcional)'}</span>
-                  <span style={{ color: t.textMuted }}>{anexo.estado === 'cargado' ? 'Cargado' : anexo.estado === 'vencido' ? 'Vencido' : 'Pendiente'}</span>
-                  <IconBtn title={`Cargar ${anexo.nombre}`} t={t} onClick={() => document.getElementById(`cf-anexo-${anexo.tipo_anexo_id}`).click()}><Paperclip size={16} /></IconBtn>
-                  <input id={`cf-anexo-${anexo.tipo_anexo_id}`} hidden type="file" accept="application/pdf,image/*" onChange={(e) => setBorrador({ ...borrador, anexos: { ...borrador.anexos, [anexo.tipo_anexo_id]: e.target.files?.[0] || null } })} />
-                  {borrador.anexos[anexo.tipo_anexo_id] && <span>{borrador.anexos[anexo.tipo_anexo_id].name}</span>}
-                </div>
-              ))}
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <IconBtn title="Adjuntar soporte PNG, JPG o PDF" t={t} onClick={() => document.getElementById('cf-soporte').click()}><Paperclip size={16} /></IconBtn>
-                <IconBtn title="Foto del soporte" t={t} onClick={() => document.getElementById('cf-soporte-foto').click()}><FileText size={16} /></IconBtn>
-                <input id="cf-soporte" hidden type="file" accept="application/pdf,image/png,image/jpeg" multiple onChange={(e) => setBorrador({ ...borrador, soportes: [...(borrador.soportes || []), ...Array.from(e.target.files || [])] })} />
-                <input id="cf-soporte-foto" hidden type="file" accept="image/png,image/jpeg" capture="environment" onChange={(e) => {
-                  const file = e.target.files?.[0]
-                  if (file) setBorrador({ ...borrador, soportes: [...(borrador.soportes || []), file] })
-                }} />
-                {(borrador.soportes || []).map((file) => <span key={`${file.name}-${file.size}`}>{file.name}</span>)}
-              </div>
-            </div>
-            <div>
-              <IconBtn title="Guardar radicado" t={t} tono="#059669" disabled={ocupado} onClick={guardarRadicado}><Check size={16} color="#fff" /></IconBtn>
-            </div>
-          </form>
-        </Marco>
       )}
 
       {panel === 'detalle' && detalle && (
@@ -649,8 +519,18 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
                   otros_deducibles: detalle.otros_deducibles,
                   fecha_limite_pago: String(detalle.fecha_limite_pago || '').slice(0, 10),
                 })
-                setBorrador(base)
-                setPanel('radicar')
+                setLineas([{
+                  ...base,
+                  clave: `corr-${detalle.id}`,
+                  preview: null,
+                  leyendo: false,
+                  anexos: {},
+                  soportes: [],
+                  duplicado: false,
+                  error: '',
+                  archivo: null,
+                }])
+                setPanel('carga')
               }}><Plus size={16} /></IconBtn>
             )}
           </div>
