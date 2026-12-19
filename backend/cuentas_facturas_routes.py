@@ -58,6 +58,21 @@ class DevolverBody(BaseModel):
     observacion: str = ""
 
 
+_CAMPOS = (
+    "tipo_id", "fecha_documento", "numero_documento", "tercero_documento", "tercero_razon_social",
+    "descripcion", "observaciones", "valor_bruto", "iva", "retenciones", "impuesto_consumo",
+    "otros_deducibles", "fecha_limite_pago",
+)
+
+
+def _campos_json(body: dict) -> dict:
+    return {clave: "" if body.get(clave) is None else str(body.get(clave)) for clave in _CAMPOS}
+
+
+def _es_json(request: Request) -> bool:
+    return "application/json" in str(request.headers.get("content-type") or "")
+
+
 def _filtros(consulta, estado, tipo_id, tercero, nit, numero, radicado, desde, hasta) -> dict:
     return {
         "consulta": bool(int(consulta or 0)),
@@ -142,10 +157,52 @@ def detalle(contrato_id: int, radicado_id: int, current_user=Depends(get_current
         raise _http(exc) from exc
 
 
+@router.post("/{contrato_id}/archivos")
+async def subir_archivo(contrato_id: int, request: Request, current_user=Depends(get_current_user)):
+    _contrato(current_user, contrato_id)
+    try:
+        form = await request.form()
+        item = form.get("archivo") or form.get("soporte")
+        if item is None or not hasattr(item, "read"):
+            raise ValueError("Falta el archivo.")
+        data = await item.read()
+        soporte = str(form.get("clase") or "") == "soporte"
+        return _svc().subir_temporal(
+            _sb(), current_user, contrato_id, (data, item.content_type, item.filename), soporte=soporte,
+        )
+    except Exception as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/{contrato_id}/radicados-lote")
+async def radicar_lote(contrato_id: int, request: Request, current_user=Depends(get_current_user)):
+    _contrato(current_user, contrato_id)
+    try:
+        body = await request.json()
+        filas = []
+        for fila in body.get("filas") or []:
+            filas.append({
+                "clave": fila.get("clave"),
+                "campos": _campos_json(fila),
+                "archivo": fila.get("archivo"),
+                "anexos": fila.get("anexos") or {},
+                "soportes": fila.get("soportes") or [],
+            })
+        return _svc().crear_lote(_sb(), current_user, contrato_id, filas)
+    except Exception as exc:
+        raise _http(exc) from exc
+
+
 @router.post("/{contrato_id}/radicados")
 async def radicar(contrato_id: int, request: Request, current_user=Depends(get_current_user)):
     _contrato(current_user, contrato_id)
     try:
+        if _es_json(request):
+            body = await request.json()
+            return _svc().crear(
+                _sb(), current_user, contrato_id, _campos_json(body),
+                body.get("archivo"), body.get("anexos") or {}, soportes=body.get("soportes") or [],
+            )
         campos, archivo, anexos, soportes = await _formulario(request)
         return _svc().crear(_sb(), current_user, contrato_id, campos, archivo, anexos, soportes=soportes)
     except Exception as exc:
@@ -156,6 +213,12 @@ async def radicar(contrato_id: int, request: Request, current_user=Depends(get_c
 async def corregir(contrato_id: int, radicado_id: int, request: Request, current_user=Depends(get_current_user)):
     _contrato(current_user, contrato_id)
     try:
+        if _es_json(request):
+            body = await request.json()
+            return _svc().actualizar(
+                _sb(), current_user, contrato_id, radicado_id, _campos_json(body),
+                body.get("archivo"), body.get("anexos") or {}, soportes=body.get("soportes") or [],
+            )
         campos, archivo, anexos, soportes = await _formulario(request)
         return _svc().actualizar(
             _sb(), current_user, contrato_id, radicado_id, campos, archivo, anexos, soportes=soportes,

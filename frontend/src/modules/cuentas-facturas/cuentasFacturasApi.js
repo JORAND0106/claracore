@@ -83,10 +83,22 @@ export function createCuentasFacturasApi(token) {
       fd.append('archivo', archivo)
       return fetch(`${API_BASE}/cuentas-facturas/${contratoId}/leer`, { method: 'POST', headers: auth(), body: fd }).then(leer)
     },
+    subirArchivo: (contratoId, archivo, clase = 'principal') => {
+      const fd = new FormData()
+      fd.append('archivo', archivo)
+      fd.append('clase', clase)
+      return fetch(`${API_BASE}/cuentas-facturas/${contratoId}/archivos`, { method: 'POST', headers: auth(), body: fd }).then(leer)
+    },
     radicar: (contratoId, fd, id) => fetch(
       `${API_BASE}/cuentas-facturas/${contratoId}/radicados${id ? `/${id}` : ''}`,
       { method: id ? 'PUT' : 'POST', headers: auth(), body: fd },
     ).then(leer),
+    radicarDatos: (contratoId, body, id) => json(
+      `/${contratoId}/radicados${id ? `/${id}` : ''}`,
+      id ? 'PUT' : 'POST',
+      body,
+    ),
+    radicarLote: (contratoId, filas) => json(`/${contratoId}/radicados-lote`, 'POST', { filas }),
     validar: (contratoId, id, destinatarios) => json(
       `/${contratoId}/radicados/${id}/validar`, 'POST', { destinatarios },
     ),
