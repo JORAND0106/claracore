@@ -6,8 +6,11 @@ Usa la base única de terceros. No enlaza Subcontratistas, cortes,
 """
 from __future__ import annotations
 
+import io
 import logging
 import re
+import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -53,6 +56,8 @@ _MIMES = {
 }
 _MIMES_SOPORTE = {"application/pdf", "image/jpeg", "image/png"}
 _MAX = 12_000_000
+_LADO_IMAGEN = 2200
+_CALIDAD_IMAGEN = 84
 
 
 def _rows(res) -> list:
@@ -642,6 +647,58 @@ def _leer_binario(archivo) -> tuple:
     return data, mime, nombre or "documento"
 
 
+def optimizar_imagen(data: bytes, mime: str, nombre: str) -> tuple:
+    """Reduce fotos grandes. PDF y XML se dejan iguales."""
+    mime = _mime(mime, nombre)
+    if not str(mime).startswith("image/") or not data:
+        return data, mime, nombre or "documento"
+    try:
+        from PIL import Image
+    except ImportError:
+        return data, mime, nombre or "documento"
+    try:
+        imagen = Image.open(io.BytesIO(data))
+        imagen.load()
+    except Exception:
+        return data, mime, nombre or "documento"
+    ancho, alto = imagen.size
+    if max(ancho, alto) <= _LADO_IMAGEN and len(data) <= 900_000 and mime in ("image/jpeg", "image/png"):
+        return data, mime, nombre or "documento"
+    if imagen.mode not in ("RGB", "L"):
+        fondo = Image.new("RGB", imagen.size, (255, 255, 255))
+        if imagen.mode == "RGBA":
+            fondo.paste(imagen, mask=imagen.split()[-1])
+        else:
+            fondo.paste(imagen.convert("RGBA"), mask=imagen.convert("RGBA").split()[-1])
+        imagen = fondo
+    elif imagen.mode != "RGB":
+        imagen = imagen.convert("RGB")
+    imagen.thumbnail((_LADO_IMAGEN, _LADO_IMAGEN))
+    salida = io.BytesIO()
+    imagen.save(salida, format="JPEG", quality=_CALIDAD_IMAGEN, optimize=True)
+    reducido = salida.getvalue()
+    if len(reducido) >= len(data) and max(ancho, alto) <= _LADO_IMAGEN:
+        return data, mime, nombre or "documento"
+    base = re.sub(r"\.[^.]+$", "", str(nombre or "imagen")) or "imagen"
+    return reducido, "image/jpeg", f"{base}.jpg"
+
+
+def _en_fondo(fn) -> None:
+    threading.Thread(target=fn, daemon=True).start()
+
+
+def _exigir_temporal(blob: str, contrato_id: int, user) -> str:
+    ruta = str(blob or "").strip().lstrip("/")
+    prefijo = f"cuentas-facturas/{int(contrato_id)}/staging/{_uid(user)}/"
+    if not ruta.startswith(prefijo) or ".." in ruta or ruta.count("/") < 4:
+        raise ValueError("El archivo no está disponible. Vuelva a cargarlo.")
+    return ruta
+
+
+def _es_ref(archivo) -> bool:
+    return isinstance(archivo, dict) and bool(archivo.get("blob"))
+
+
 class AzureStorage:
     def save(self, contrato_id, radicado_id, kind, data, mime, nombre) -> str:
         from azure_blob_storage import upload_blob_private
@@ -649,8 +706,27 @@ class AzureStorage:
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         safe = re.sub(r"[^\w.\-]", "_", (nombre or "archivo").strip())[:80] or "archivo"
         path = f"cuentas-facturas/{int(contrato_id)}/{int(radicado_id)}/{kind}/{ts}_{safe}"
-        upload_blob_private(path, data, content_type=mime or "application/octet-stream", contrato_id=int(contrato_id), overwrite=True)
+        upload_blob_private(
+            path, data, content_type=mime or "application/octet-stream",
+            contrato_id=int(contrato_id), overwrite=True, skip_pdf_prepare=True,
+        )
         return path
+
+    def save_staging(self, contrato_id, user_id, data, mime, nombre) -> str:
+        from azure_blob_storage import upload_blob_private
+
+        safe = re.sub(r"[^\w.\-]", "_", (nombre or "archivo").strip())[:80] or "archivo"
+        path = f"cuentas-facturas/{int(contrato_id)}/staging/{int(user_id)}/{uuid.uuid4().hex}_{safe}"
+        upload_blob_private(
+            path, data, content_type=mime or "application/octet-stream",
+            contrato_id=int(contrato_id), overwrite=True, skip_pdf_prepare=True,
+        )
+        return path
+
+    def exists(self, path: str) -> bool:
+        from azure_blob_storage import blob_exists_private
+
+        return blob_exists_private(path)
 
     def read(self, path: str) -> bytes:
         from azure_blob_storage import download_blob_bytes_private
@@ -690,12 +766,50 @@ def _upsert_tercero(sb, user, documento: str, razon: str) -> tuple:
     return int(creado["id"]), nit, display, razon[:200]
 
 
+def subir_temporal(sb, user, contrato_id, archivo, *, storage=None, soporte=False) -> dict:
+    if not (
+        tiene_permiso_cuentas_facturas(user, "crear", contrato_id)
+        or tiene_permiso_cuentas_facturas(user, "editar", contrato_id)
+    ):
+        require_permiso_cuentas_facturas(user, "crear", contrato_id)
+    if soporte:
+        data, mime, nombre = _leer_soporte_extra(archivo)
+    else:
+        data, mime, nombre = _leer_binario(archivo)
+    data, mime, nombre = optimizar_imagen(data, mime, nombre)
+    store = _storage(storage)
+    if not hasattr(store, "save_staging"):
+        raise ValueError("No se pudo guardar el archivo.")
+    blob = store.save_staging(contrato_id, _uid(user), data, mime, nombre)
+    return {"blob": blob, "mime": mime, "nombre": nombre, "tamano": len(data)}
+
+
 def crear(sb, user, contrato_id, campos, archivo, anexos_archivo: dict, *, storage=None, soportes=None) -> dict:
     require_permiso_cuentas_facturas(user, "crear", contrato_id)
     return _guardar(
         sb, user, contrato_id, None, campos, archivo, anexos_archivo or {},
         storage=storage, soportes=soportes or [],
     )
+
+
+def crear_lote(sb, user, contrato_id, filas, *, storage=None) -> dict:
+    require_permiso_cuentas_facturas(user, "crear", contrato_id)
+    salida = []
+    for fila in filas or []:
+        clave = (fila or {}).get("clave")
+        try:
+            det = _guardar(
+                sb, user, contrato_id, None,
+                (fila or {}).get("campos") or fila or {},
+                (fila or {}).get("archivo"),
+                (fila or {}).get("anexos") or {},
+                storage=storage,
+                soportes=(fila or {}).get("soportes") or [],
+            )
+            salida.append({"ok": True, "clave": clave, "documento": det.get("documento")})
+        except ValueError as exc:
+            salida.append({"ok": False, "clave": clave, "error": str(exc)})
+    return {"filas": salida}
 
 
 def actualizar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo: dict, *, storage=None, soportes=None) -> dict:
@@ -799,7 +913,7 @@ def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo
                 raise ValueError("El documento ya no se puede corregir.")
             raise ValueError("No puede editar este documento.")
     else:
-        data, mime, nombre = _leer_binario(archivo)
+        data, mime, nombre, blob_previo = _pieza_principal(archivo, user, contrato_id, storage)
     store = _storage(storage)
     piezas = _resolver_anexos(sb, user, contrato_id, nit, checklist, anexos_archivo, previo, store)
     ahora = _ahora()
@@ -847,7 +961,7 @@ def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo
             "created_at": ahora,
         }).execute())
         rid = int(creado["id"])
-        path = store.save(contrato_id, rid, "principal", data, mime, nombre)
+        path = blob_previo or store.save(contrato_id, rid, "principal", data, mime, nombre)
         sb.table("cuentas_facturas_radicado").update({
             "archivo_blob": path,
             "archivo_mime": mime,
@@ -859,8 +973,8 @@ def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo
         rid = int(previo["id"])
         consecutivo = int(previo.get("consecutivo") or 0)
         if archivo:
-            data, mime, nombre = _leer_binario(archivo)
-            path = store.save(contrato_id, rid, "principal", data, mime, nombre)
+            data, mime, nombre, blob_edit = _pieza_principal(archivo, user, contrato_id, store)
+            path = blob_edit or store.save(contrato_id, rid, "principal", data, mime, nombre)
             base["archivo_blob"] = path
             base["archivo_mime"] = mime
             base["archivo_nombre"] = nombre
@@ -873,6 +987,8 @@ def _guardar(sb, user, contrato_id, radicado_id, campos, archivo, anexos_archivo
         blob = pieza.get("blob")
         if not blob and pieza.get("data"):
             blob = store.save(contrato_id, rid, "anexo", pieza["data"], pieza["mime"], pieza["archivo_nombre"])
+            pieza["temporal"] = True
+        if blob and pieza.get("temporal"):
             _guardar_ficha(sb, user, contrato_id, nit, pieza, blob)
         sb.table("cuentas_facturas_anexo").insert({
             "contrato_id": int(contrato_id),
@@ -917,10 +1033,28 @@ def _resolver_anexos(sb, user, contrato_id, nit, checklist, archivos, previo, st
         nuevo = (archivos or {}).get(aid) or (archivos or {}).get(str(aid))
         obligatorio = bool(item.get("obligatorio"))
         if nuevo:
-            data, mime, nombre = _leer_binario(nuevo)
             vence = None
             if item.get("vigencia_dias"):
                 vence = (hoy + timedelta(days=int(item["vigencia_dias"]))).isoformat()
+            if _es_ref(nuevo):
+                blob = _exigir_temporal(nuevo.get("blob"), contrato_id, user)
+                if hasattr(store, "exists") and not store.exists(blob):
+                    raise ValueError("El anexo todavía no está disponible. Vuelva a cargarlo.")
+                piezas.append({
+                    "tipo_anexo_id": aid,
+                    "nombre": item.get("nombre"),
+                    "obligatorio": obligatorio,
+                    "blob": blob,
+                    "mime": _mime(nuevo.get("mime"), nuevo.get("nombre")),
+                    "archivo_nombre": nuevo.get("nombre") or "anexo",
+                    "vence_en": vence,
+                    "desde_ficha": False,
+                    "temporal": True,
+                    "vigencia_dias": item.get("vigencia_dias"),
+                })
+                continue
+            data, mime, nombre = _leer_binario(nuevo)
+            data, mime, nombre = optimizar_imagen(data, mime, nombre)
             piezas.append({
                 "tipo_anexo_id": aid,
                 "nombre": item.get("nombre"),
@@ -992,7 +1126,7 @@ def _guardar_ficha(sb, user, contrato_id, nit, pieza, blob) -> None:
     }).execute()
 
 
-def validar(sb, user, contrato_id, radicado_id, destinatarios: list) -> dict:
+def validar(sb, user, contrato_id, radicado_id, destinatarios: list, detalle: bool = True) -> dict:
     require_permiso_cuentas_facturas(user, "validar", contrato_id)
     doc = _doc(sb, contrato_id, radicado_id)
     _exigir_visible(sb, user, contrato_id, doc, True)
@@ -1028,7 +1162,7 @@ def validar(sb, user, contrato_id, radicado_id, destinatarios: list) -> dict:
             "enviado_en": ahora,
             "enviado_por": _uid(user),
         }).execute()
-        _avisar(sb, user, contrato_id, pid, doc)
+        _en_fondo(lambda pid=pid, doc=doc: _avisar(sb, user, contrato_id, pid, doc))
     _historial(sb, user, contrato_id, int(radicado_id), "VALIDAR", "radicado", "validado", "")
     nombres = ", ".join(personas[pid]["nombre"] for pid in ids)
     _log_cambio(
@@ -1039,6 +1173,8 @@ def validar(sb, user, contrato_id, radicado_id, destinatarios: list) -> dict:
         user, _contrato(sb, contrato_id), "VALIDAR", "cuentas_facturas_radicado", int(radicado_id),
         f"Radicado {doc.get('consecutivo')}", {"estado": "Radicado"}, {"estado": "Validado"},
     )
+    if not detalle:
+        return {"documento": {"id": int(radicado_id), "consecutivo": doc.get("consecutivo"), "estado": "validado"}}
     return obtener(sb, user, contrato_id, radicado_id)
 
 
@@ -1066,7 +1202,7 @@ def validar_bloque(sb, user, contrato_id, ids, destinatarios: list) -> dict:
                     "motivo": f"faltan anexos obligatorios: {', '.join(faltan)}",
                 })
                 continue
-            validar(sb, user, contrato_id, rid, destinatarios)
+            validar(sb, user, contrato_id, rid, destinatarios, detalle=False)
             validados.append({"id": rid, "consecutivo": doc.get("consecutivo")})
         except ValueError as exc:
             omitidos.append({"id": rid, "consecutivo": None, "motivo": str(exc)})
@@ -1224,9 +1360,34 @@ def _leer_soporte_extra(archivo) -> tuple:
     return data, mime, nombre or "soporte"
 
 
+def _pieza_principal(archivo, user, contrato_id, storage):
+    store = _storage(storage)
+    if _es_ref(archivo):
+        blob = _exigir_temporal(archivo.get("blob"), contrato_id, user)
+        if hasattr(store, "exists") and not store.exists(blob):
+            raise ValueError("El archivo todavía no está disponible. Vuelva a cargarlo.")
+        mime = _mime(archivo.get("mime"), archivo.get("nombre"))
+        nombre = archivo.get("nombre") or "documento"
+        if mime not in _MIMES and not _es_xml(mime, nombre):
+            raise ValueError("El archivo debe ser PDF, imagen o XML.")
+        return None, mime, nombre, blob
+    data, mime, nombre = _leer_binario(archivo)
+    data, mime, nombre = optimizar_imagen(data, mime, nombre)
+    return data, mime, nombre, None
+
+
 def _insertar_soporte(sb, user, contrato_id, radicado_id, archivo, store) -> dict:
-    data, mime, nombre = _leer_soporte_extra(archivo)
-    path = store.save(contrato_id, radicado_id, "soporte", data, mime, nombre)
+    if _es_ref(archivo):
+        path = _exigir_temporal(archivo.get("blob"), contrato_id, user)
+        if hasattr(store, "exists") and not store.exists(path):
+            raise ValueError("El soporte todavía no está disponible. Vuelva a cargarlo.")
+        mime = _mime(archivo.get("mime"), archivo.get("nombre"))
+        nombre = archivo.get("nombre") or "soporte"
+        data = b"ref"
+    else:
+        data, mime, nombre = _leer_soporte_extra(archivo)
+        data, mime, nombre = optimizar_imagen(data, mime, nombre)
+        path = store.save(contrato_id, radicado_id, "soporte", data, mime, nombre)
     ahora = _ahora()
     creado = _first(sb.table("cuentas_facturas_soporte").insert({
         "contrato_id": int(contrato_id),
@@ -1352,6 +1513,13 @@ def _avisar(sb, user, contrato_id, destinatario_id, doc, devuelto: str = "") -> 
 
 
 def _log_cambio(user, contrato, accion, entidad, entidad_id, registro, antes, despues) -> None:
+    if not getattr(_log_cambio, "_directo", False):
+        _en_fondo(lambda: _log_cambio_ahora(user, contrato, accion, entidad, entidad_id, registro, antes, despues))
+        return
+    _log_cambio_ahora(user, contrato, accion, entidad, entidad_id, registro, antes, despues)
+
+
+def _log_cambio_ahora(user, contrato, accion, entidad, entidad_id, registro, antes, despues) -> None:
     campos = []
     llaves = sorted(set(antes) | set(despues))
     for clave in llaves:
