@@ -221,7 +221,7 @@ export default function ModuloSeguimiento({ t, usuario, token, contratoId }) {
                 <Users size={17} strokeWidth={2.3} aria-hidden />
               </button>
             )}
-            {permisosBitacora?.esDesarrollador && api && (
+            {permisosBitacora?.esDesarrollador && (
               <button
                 type="button"
                 onClick={withTipHide(() => setCargaHorariosOpen(true))}
@@ -421,7 +421,7 @@ export default function ModuloSeguimiento({ t, usuario, token, contratoId }) {
         />
       )}
 
-      {cargaHorariosOpen && permisosBitacora?.esDesarrollador && api ? (
+      {cargaHorariosOpen && permisosBitacora?.esDesarrollador ? (
         <BitacoraCargaHorariosModal
           open={cargaHorariosOpen}
           onClose={() => setCargaHorariosOpen(false)}
