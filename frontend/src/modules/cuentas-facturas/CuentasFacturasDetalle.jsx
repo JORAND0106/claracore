@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, FileSpreadsheet, FileText, Minus, Paperclip, Pencil, Plus, Send, X } from 'lucide-react'
 import { formatCOP } from '../../utils/formatCOP'
 import { manejarTeclaCajaMenor } from '../caja-menor/cajaMenorTeclado'
 import TerceroCampo from '../caja-menor/TerceroCampo'
 import CuentasFacturasLogo from './CuentasFacturasLogo'
 import { COLOR_ESTADO, ETIQUETA, valorNeto } from './cuentasFacturasCalc'
+import { optimizarArchivo } from './cuentasFacturasArchivo'
 
 const NAVY = '#0F2942'
 
@@ -114,6 +115,9 @@ export default function CuentasFacturasDetalle({
   const [zoom, setZoom] = useState(1)
   const [pagina, setPagina] = useState(1)
   const [guardando, setGuardando] = useState(false)
+  const [subidas, setSubidas] = useState({ anexos: {}, soportes: [] })
+  const subidasRef = useRef(subidas)
+  useEffect(() => { subidasRef.current = subidas }, [subidas])
 
   const neto = valorNeto(form.valor_bruto, form.iva, form.retenciones, form.impuesto_consumo, form.otros_deducibles)
   const esPdf = String(preview?.mime || documento.archivo_mime || '').includes('pdf')
@@ -195,6 +199,76 @@ export default function CuentasFacturasDetalle({
     setForm((prev) => ({ ...prev, ...parcial }))
   }
 
+  async function subirArchivo(file, clase) {
+    const listo = await optimizarArchivo(file)
+    return api.subirArchivo(contratoId, listo, clase)
+  }
+
+  function cargarAnexo(tipoAnexoId, file) {
+    if (!file) return
+    cambiar({ anexos: { ...form.anexos, [tipoAnexoId]: file } })
+    setSubidas((prev) => ({ ...prev, anexos: { ...prev.anexos, [tipoAnexoId]: { estado: 'subiendo' } } }))
+    subirArchivo(file, 'anexo').then((ref) => {
+      setSubidas((prev) => ({ ...prev, anexos: { ...prev.anexos, [tipoAnexoId]: { estado: 'listo', ref } } }))
+    }).catch((e) => {
+      setSubidas((prev) => ({ ...prev, anexos: { ...prev.anexos, [tipoAnexoId]: { estado: 'error', error: e.message } } }))
+    })
+  }
+
+  function cargarSoportes(files) {
+    const nuevos = Array.from(files || [])
+    if (!nuevos.length) return
+    const base = (form.soportes || []).length
+    cambiar({ soportes: [...(form.soportes || []), ...nuevos] })
+    setSubidas((prev) => ({
+      ...prev,
+      soportes: [...(prev.soportes || []), ...nuevos.map(() => ({ estado: 'subiendo' }))],
+    }))
+    nuevos.forEach((file, i) => {
+      const indice = base + i
+      subirArchivo(file, 'soporte').then((ref) => {
+        setSubidas((prev) => {
+          const soportes = [...(prev.soportes || [])]
+          soportes[indice] = { estado: 'listo', ref }
+          return { ...prev, soportes }
+        })
+      }).catch((e) => {
+        setSubidas((prev) => {
+          const soportes = [...(prev.soportes || [])]
+          soportes[indice] = { estado: 'error', error: e.message }
+          return { ...prev, soportes }
+        })
+      })
+    })
+  }
+
+  function reintentarSubidas() {
+    Object.entries(form.anexos || {}).forEach(([id, file]) => {
+      if (file && subidas.anexos?.[id]?.estado === 'error') cargarAnexo(id, file)
+    })
+    ;(form.soportes || []).forEach((file, i) => {
+      if (subidas.soportes?.[i]?.estado !== 'error') return
+      setSubidas((prev) => {
+        const soportes = [...(prev.soportes || [])]
+        soportes[i] = { estado: 'subiendo' }
+        return { ...prev, soportes }
+      })
+      subirArchivo(file, 'soporte').then((ref) => {
+        setSubidas((prev) => {
+          const soportes = [...(prev.soportes || [])]
+          soportes[i] = { estado: 'listo', ref }
+          return { ...prev, soportes }
+        })
+      }).catch((e) => {
+        setSubidas((prev) => {
+          const soportes = [...(prev.soportes || [])]
+          soportes[i] = { estado: 'error', error: e.message }
+          return { ...prev, soportes }
+        })
+      })
+    })
+  }
+
   function cancelar() {
     sessionStorage.removeItem(claveBorrador(contratoId, documento.id))
     setForm(desdeDocumento(documento))
@@ -203,17 +277,36 @@ export default function CuentasFacturasDetalle({
 
   async function guardar() {
     if (guardando) return
+    const limite = Date.now() + 120000
+    while (Date.now() < limite) {
+      const actual = subidasRef.current
+      const pendiente = Object.values(actual.anexos || {}).some((item) => item?.estado === 'subiendo')
+        || (actual.soportes || []).some((item) => item?.estado === 'subiendo')
+      if (!pendiente) break
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+    const listas = subidasRef.current
+    if (Object.values(listas.anexos || {}).some((item) => item?.estado === 'error') || (listas.soportes || []).some((item) => item?.estado === 'error')) {
+      onAviso('Hay un archivo que no se pudo subir. Reintente.')
+      return
+    }
     setGuardando(true)
     try {
-      const fd = new FormData()
-      ;['tipo_id', 'fecha_documento', 'numero_documento', 'tercero_documento', 'tercero_razon_social', 'descripcion', 'observaciones', 'valor_bruto', 'iva', 'retenciones', 'impuesto_consumo', 'otros_deducibles', 'fecha_limite_pago'].forEach((k) => {
-        fd.append(k, form[k] ?? '')
+      const anexos = {}
+      Object.entries(form.anexos || {}).forEach(([id, file]) => {
+        if (file && listas.anexos?.[id]?.ref) anexos[id] = listas.anexos[id].ref
       })
-      Object.entries(form.anexos || {}).forEach(([id, file]) => { if (file) fd.append(`anexo_${id}`, file) })
-      ;(form.soportes || []).forEach((file) => fd.append('soporte', file))
-      const data = await api.radicar(contratoId, fd, documento.id)
+      const soportes = (listas.soportes || []).map((item) => item?.ref).filter(Boolean)
+      const body = {}
+      ;['tipo_id', 'fecha_documento', 'numero_documento', 'tercero_documento', 'tercero_razon_social', 'descripcion', 'observaciones', 'valor_bruto', 'iva', 'retenciones', 'impuesto_consumo', 'otros_deducibles', 'fecha_limite_pago'].forEach((k) => {
+        body[k] = form[k] ?? ''
+      })
+      body.anexos = anexos
+      body.soportes = soportes
+      const data = await api.radicarDatos(contratoId, body, documento.id)
       sessionStorage.removeItem(claveBorrador(contratoId, documento.id))
       setEditando(false)
+      setSubidas({ anexos: {}, soportes: [] })
       onDocumento(data.documento)
     } catch (e) {
       onAviso(e.message)
@@ -368,7 +461,10 @@ export default function CuentasFacturasDetalle({
                     {editando && (
                       <>
                         <IconBtn title={`Cambiar ${anexo.nombre}`} t={t} onClick={() => document.getElementById(`cf-det-anexo-${anexo.tipo_anexo_id}`).click()}><Plus size={14} /></IconBtn>
-                        <input id={`cf-det-anexo-${anexo.tipo_anexo_id}`} hidden type="file" accept="application/pdf,image/png,image/jpeg" onChange={(e) => cambiar({ anexos: { ...form.anexos, [anexo.tipo_anexo_id]: e.target.files?.[0] || null } })} />
+                        <input id={`cf-det-anexo-${anexo.tipo_anexo_id}`} hidden type="file" accept="application/pdf,image/png,image/jpeg" onChange={(e) => cargarAnexo(anexo.tipo_anexo_id, e.target.files?.[0] || null)} />
+                        {subidas.anexos?.[anexo.tipo_anexo_id]?.estado === 'subiendo' && <span title="Subiendo el archivo">Subiendo</span>}
+                        {subidas.anexos?.[anexo.tipo_anexo_id]?.estado === 'listo' && <span title="Archivo listo">Listo</span>}
+                        {subidas.anexos?.[anexo.tipo_anexo_id]?.estado === 'error' && <button type="button" title="Reintentar la subida" onClick={reintentarSubidas}>Reintentar</button>}
                       </>
                     )}
                   </div>
@@ -403,7 +499,8 @@ export default function CuentasFacturasDetalle({
         {editando && (
           <div style={{ marginTop: 6 }}>
             <IconBtn title="Adjuntar soporte" t={t} onClick={() => document.getElementById('cf-det-soporte').click()}><Paperclip size={16} /></IconBtn>
-            <input id="cf-det-soporte" hidden type="file" accept="application/pdf,image/png,image/jpeg" multiple onChange={(e) => cambiar({ soportes: [...(form.soportes || []), ...Array.from(e.target.files || [])] })} />
+            <input id="cf-det-soporte" hidden type="file" accept="application/pdf,image/png,image/jpeg" multiple onChange={(e) => { cargarSoportes(e.target.files); e.target.value = '' }} />
+            {(subidas.soportes || []).some((item) => item?.estado === 'error') && <button type="button" title="Reintentar la subida" onClick={reintentarSubidas}>Reintentar</button>}
           </div>
         )}
 

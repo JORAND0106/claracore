@@ -3,6 +3,7 @@ import { Check, ChevronLeft, ChevronRight, CircleAlert, FileText, LoaderCircle, 
 import { formatCOP } from '../../utils/formatCOP'
 import TerceroCampo from '../caja-menor/TerceroCampo'
 import { anexosCuenta, faltantesLinea, hoyColombia, lineaDesdeArchivo, valorNeto } from './cuentasFacturasCalc'
+import { estadoSubida, optimizarArchivo } from './cuentasFacturasArchivo'
 
 const NAVY = '#0F2942'
 const TEAL = '#0E7490'
@@ -178,7 +179,11 @@ export default function CuentasFacturasCarga({
   const [avisoCarga, setAvisoCarga] = useState('')
   const leidas = useRef(new Set())
   const guardando = useRef(false)
+  const subiendo = useRef(new Set())
+  const lineasRef = useRef(lineas)
   const tipoInicial = ''
+
+  useEffect(() => { lineasRef.current = lineas }, [lineas])
 
   useEffect(() => {
     if (Array.isArray(tipos) && tipos.length) setTiposLocales(tipos)
@@ -307,6 +312,90 @@ export default function CuentasFacturasCarga({
     }
   }, [lineas, api, contratoId])
 
+  async function subirPieza(file, clase) {
+    const listo = await optimizarArchivo(file)
+    return api.subirArchivo(contratoId, listo, clase)
+  }
+
+  useEffect(() => {
+    for (const linea of lineas) {
+      const clave = linea.clave
+      if (linea.archivo && !linea.archivoRef && linea.subida !== 'subiendo' && linea.subida !== 'error' && !subiendo.current.has(`p-${clave}`)) {
+        subiendo.current.add(`p-${clave}`)
+        setLineas((prev) => prev.map((item) => (item.clave === clave ? { ...item, subida: 'subiendo', subidaError: '' } : item)))
+        subirPieza(linea.archivo, 'principal').then((ref) => {
+          setLineas((prev) => prev.map((item) => (item.clave === clave && item.archivo === linea.archivo ? { ...item, archivoRef: ref, subida: 'listo', subidaError: '' } : item)))
+        }).catch((e) => {
+          setLineas((prev) => prev.map((item) => (item.clave === clave ? { ...item, subida: 'error', subidaError: e.message || 'No se pudo subir el archivo.' } : item)))
+        }).finally(() => subiendo.current.delete(`p-${clave}`))
+      }
+      Object.entries(linea.anexos || {}).forEach(([id, file]) => {
+        const marca = `a-${clave}-${id}`
+        if (!file || linea.anexosRef?.[id] || linea.anexosSubida?.[id] === 'subiendo' || linea.anexosSubida?.[id] === 'error' || subiendo.current.has(marca)) return
+        subiendo.current.add(marca)
+        setLineas((prev) => prev.map((item) => (item.clave === clave ? { ...item, anexosSubida: { ...(item.anexosSubida || {}), [id]: 'subiendo' } } : item)))
+        subirPieza(file, 'anexo').then((ref) => {
+          setLineas((prev) => prev.map((item) => {
+            if (item.clave !== clave || item.anexos?.[id] !== file) return item
+            return { ...item, anexosRef: { ...(item.anexosRef || {}), [id]: ref }, anexosSubida: { ...(item.anexosSubida || {}), [id]: 'listo' } }
+          }))
+        }).catch((e) => {
+          setLineas((prev) => prev.map((item) => (item.clave === clave ? { ...item, anexosSubida: { ...(item.anexosSubida || {}), [id]: 'error' }, subidaError: e.message || 'No se pudo subir el anexo.' } : item)))
+        }).finally(() => subiendo.current.delete(marca))
+      })
+      ;(linea.soportes || []).forEach((file, indice) => {
+        const marca = `s-${clave}-${indice}-${file?.name || ''}-${file?.size || 0}`
+        if (!file || linea.soportesRef?.[indice] || linea.soportesSubida?.[indice] === 'subiendo' || linea.soportesSubida?.[indice] === 'error' || subiendo.current.has(marca)) return
+        subiendo.current.add(marca)
+        setLineas((prev) => prev.map((item) => {
+          if (item.clave !== clave) return item
+          const estados = [...(item.soportesSubida || [])]
+          estados[indice] = 'subiendo'
+          return { ...item, soportesSubida: estados }
+        }))
+        subirPieza(file, 'soporte').then((ref) => {
+          setLineas((prev) => prev.map((item) => {
+            if (item.clave !== clave || item.soportes?.[indice] !== file) return item
+            const refs = [...(item.soportesRef || [])]
+            const estados = [...(item.soportesSubida || [])]
+            refs[indice] = ref
+            estados[indice] = 'listo'
+            return { ...item, soportesRef: refs, soportesSubida: estados }
+          }))
+        }).catch((e) => {
+          setLineas((prev) => prev.map((item) => {
+            if (item.clave !== clave) return item
+            const estados = [...(item.soportesSubida || [])]
+            estados[indice] = 'error'
+            return { ...item, soportesSubida: estados, subidaError: e.message || 'No se pudo subir el soporte.' }
+          }))
+        }).finally(() => subiendo.current.delete(marca))
+      })
+    }
+  }, [lineas, api, contratoId])
+
+  function reintentar(linea) {
+    const anexosSubida = { ...(linea.anexosSubida || {}) }
+    Object.keys(anexosSubida).forEach((id) => { if (anexosSubida[id] === 'error') anexosSubida[id] = '' })
+    actualizar(linea.clave, {
+      subida: linea.subida === 'error' ? '' : linea.subida,
+      anexosSubida,
+      soportesSubida: (linea.soportesSubida || []).map((estado) => (estado === 'error' ? '' : estado)),
+      subidaError: '',
+      error: '',
+    })
+  }
+
+  async function esperarSubidas(claves) {
+    const limite = Date.now() + 120000
+    while (Date.now() < limite) {
+      const actuales = lineasRef.current.filter((linea) => claves.includes(linea.clave))
+      if (actuales.every((linea) => estadoSubida(linea) !== 'subiendo' && linea.subida !== '' && linea.archivoRef)) return
+      if (actuales.some((linea) => estadoSubida(linea) === 'error')) return
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+  }
+
   function fichaDeTipo(tipoId) {
     const tipo = tiposLocales.find((item) => String(item.id) === String(tipoId))
     return (tipo?.anexos || []).map((anexo) => ({
@@ -363,8 +452,10 @@ export default function CuentasFacturasCarga({
     setAvisoCarga('')
     const quedan = []
     const avisos = []
-    let guardadas = 0
+    const listas = []
+    const documentos = []
     try {
+      const candidatas = []
       for (let i = 0; i < lineas.length; i += 1) {
         const base = lineas[i]
         const linea = (!base.ficha?.length && base.tipo_id) ? { ...base, ficha: fichaDeTipo(base.tipo_id) } : base
@@ -379,35 +470,104 @@ export default function CuentasFacturasCarga({
           avisos.push(`Fila ${i + 1}: falta ${faltan.join(', ')}`)
           continue
         }
-        try {
-          const fd = new FormData()
-          ;['tipo_id', 'fecha_documento', 'numero_documento', 'tercero_documento', 'tercero_razon_social', 'descripcion', 'observaciones', 'valor_bruto', 'iva', 'retenciones', 'impuesto_consumo', 'otros_deducibles', 'fecha_limite_pago'].forEach((k) => {
-            fd.append(k, linea[k] ?? '')
-          })
-          if (linea.archivo) fd.append('archivo', linea.archivo)
-          Object.entries(linea.anexos || {}).forEach(([id, file]) => { if (file) fd.append(`anexo_${id}`, file) })
-          ;(linea.soportes || []).forEach((file) => fd.append('soporte', file))
-          await api.radicar(contratoId, fd, linea.id)
-          if (linea.preview) URL.revokeObjectURL(linea.preview)
-          guardadas += 1
-        } catch (e) {
-          quedan.push({ ...linea, error: e.message || 'No se pudo guardar.' })
-          avisos.push(`Fila ${i + 1}: ${e.message || 'No se pudo guardar.'}`)
+        candidatas.push({ indice: i, linea })
+      }
+      if (candidatas.length) await esperarSubidas(candidatas.map((item) => item.linea.clave))
+      const actuales = new Map(lineasRef.current.map((linea) => [linea.clave, linea]))
+      for (const item of candidatas) {
+        const linea = { ...item.linea, ...(actuales.get(item.linea.clave) || {}) }
+        if (estadoSubida(linea) === 'error' || !linea.archivoRef?.blob) {
+          quedan.push({ ...linea, error: linea.subidaError || 'No se pudo subir el archivo. Reintente.' })
+          avisos.push(`Fila ${item.indice + 1}: ${linea.subidaError || 'no se pudo subir el archivo'}`)
+          continue
+        }
+        const anexos = {}
+        let anexoListo = true
+        for (const anexo of linea.ficha || []) {
+          const file = linea.anexos?.[anexo.tipo_anexo_id]
+          if (!file) continue
+          const ref = linea.anexosRef?.[anexo.tipo_anexo_id]
+          if (!ref?.blob) {
+            anexoListo = false
+            break
+          }
+          anexos[anexo.tipo_anexo_id] = ref
+        }
+        const soportes = []
+        let soporteListo = true
+        ;(linea.soportes || []).forEach((file, indice) => {
+          const ref = linea.soportesRef?.[indice]
+          if (!ref?.blob) soporteListo = false
+          else soportes.push(ref)
+        })
+        if (!anexoListo || !soporteListo) {
+          quedan.push({ ...linea, error: linea.subidaError || 'No se pudo subir un anexo o soporte. Reintente.' })
+          avisos.push(`Fila ${item.indice + 1}: no se pudo subir un anexo o soporte`)
+          continue
+        }
+        listas.push({
+          indice: item.indice,
+          linea,
+          clave: linea.clave,
+          tipo_id: linea.tipo_id,
+          fecha_documento: linea.fecha_documento,
+          numero_documento: linea.numero_documento,
+          tercero_documento: linea.tercero_documento,
+          tercero_razon_social: linea.tercero_razon_social,
+          descripcion: linea.descripcion,
+          observaciones: linea.observaciones,
+          valor_bruto: linea.valor_bruto,
+          iva: linea.iva,
+          retenciones: linea.retenciones,
+          impuesto_consumo: linea.impuesto_consumo,
+          otros_deducibles: linea.otros_deducibles,
+          fecha_limite_pago: linea.fecha_limite_pago,
+          archivo: linea.archivoRef,
+          anexos,
+          soportes,
+        })
+      }
+      if (listas.length) {
+        const data = await api.radicarLote(contratoId, listas.map((item) => ({
+          clave: item.clave,
+          tipo_id: item.tipo_id,
+          fecha_documento: item.fecha_documento,
+          numero_documento: item.numero_documento,
+          tercero_documento: item.tercero_documento,
+          tercero_razon_social: item.tercero_razon_social,
+          descripcion: item.descripcion,
+          observaciones: item.observaciones,
+          valor_bruto: item.valor_bruto,
+          iva: item.iva,
+          retenciones: item.retenciones,
+          impuesto_consumo: item.impuesto_consumo,
+          otros_deducibles: item.otros_deducibles,
+          fecha_limite_pago: item.fecha_limite_pago,
+          archivo: item.archivo,
+          anexos: item.anexos,
+          soportes: item.soportes,
+        })))
+        const porClave = new Map((data.filas || []).map((fila) => [fila.clave, fila]))
+        for (const item of listas) {
+          const resultado = porClave.get(item.clave)
+          if (resultado?.ok && resultado.documento) {
+            if (item.linea.preview) URL.revokeObjectURL(item.linea.preview)
+            documentos.push(resultado.documento)
+          } else {
+            quedan.push({ ...item.linea, error: resultado?.error || 'No se pudo guardar.' })
+            avisos.push(`Fila ${item.indice + 1}: ${resultado?.error || 'No se pudo guardar.'}`)
+          }
         }
       }
       setLineas(quedan)
       const partes = []
-      if (guardadas) partes.push(guardadas === 1 ? '1 fila guardada' : `${guardadas} filas guardadas`)
+      if (documentos.length) partes.push(documentos.length === 1 ? '1 fila guardada' : `${documentos.length} filas guardadas`)
       if (avisos.length) partes.push(avisos.join('. '))
       const mensaje = partes.join('. ') || 'No hay filas para guardar.'
       setAvisoCarga(mensaje)
-      if (guardadas) {
-        try {
-          await onListo(quedan.length > 0, mensaje)
-        } catch (e) {
-          setAvisoCarga(`${mensaje}. No se pudo actualizar la lista${e?.message ? `: ${e.message}` : ''}.`)
-        }
-      }
+      if (documentos.length) onListo({ documentos, parcial: quedan.length > 0, mensaje })
+    } catch (e) {
+      setAvisoCarga(e.message || 'No se pudo guardar.')
     } finally {
       guardando.current = false
       setOcupado(false)
@@ -561,13 +721,14 @@ export default function CuentasFacturasCarga({
             cambiarTipo={cambiarTipo}
             completarTercero={completarTercero}
             marcarDuplicado={marcarDuplicado}
+            reintentar={reintentar}
           />
         ) : (
           <div data-cf-tabla="" onKeyDown={moverCelda} style={{ overflowX: 'hidden', width: '100%' }}>
             {movil ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {lineas.map((linea) => (
-                  <Tarjeta key={linea.clave} t={t} linea={linea} tipos={tiposLocales} puedeCrear={puedeCrear} api={api} contratoId={contratoId} abrir={abrir} quitar={quitar} actualizar={actualizar} cambiarTipo={cambiarTipo} completarTercero={completarTercero} marcarDuplicado={marcarDuplicado} />
+                  <Tarjeta key={linea.clave} t={t} linea={linea} tipos={tiposLocales} puedeCrear={puedeCrear} api={api} contratoId={contratoId} abrir={abrir} quitar={quitar} actualizar={actualizar} cambiarTipo={cambiarTipo} completarTercero={completarTercero} marcarDuplicado={marcarDuplicado} reintentar={reintentar} />
                 ))}
               </div>
             ) : (
@@ -596,6 +757,7 @@ export default function CuentasFacturasCarga({
                       marcarDuplicado={marcarDuplicado}
                       abrir={abrir}
                       quitar={quitar}
+                      reintentar={reintentar}
                     />
                   ))}
                 </tbody>
@@ -612,6 +774,18 @@ export default function CuentasFacturasCarga({
         )}
       </div>
     </div>
+  )
+}
+
+function MarcaSubida({ linea, reintentar }) {
+  const estado = estadoSubida(linea)
+  if (!estado) return null
+  if (estado === 'subiendo') return <span title="Subiendo el archivo" style={{ color: TEAL, fontSize: 10, fontWeight: 700 }}>Subiendo</span>
+  if (estado === 'listo') return <span title="Archivo listo" style={{ color: '#059669', fontSize: 10, fontWeight: 700 }}>Listo</span>
+  return (
+    <button type="button" title={linea.subidaError || 'Reintentar la subida'} onClick={() => reintentar(linea)} style={{ border: 0, background: 'transparent', color: '#E5252A', fontSize: 10, fontWeight: 700, cursor: 'pointer', padding: 0 }}>
+      Reintentar
+    </button>
   )
 }
 
@@ -636,7 +810,7 @@ function Miniatura({ linea, t, abrir }) {
   )
 }
 
-function Fila({ t, linea, indice, tipos, puedeCrear, api, contratoId, actualizar, cambiarTipo, completarTercero, marcarDuplicado, abrir, quitar }) {
+function Fila({ t, linea, indice, tipos, puedeCrear, api, contratoId, actualizar, cambiarTipo, completarTercero, marcarDuplicado, abrir, quitar, reintentar }) {
   const faltan = faltantesLinea(linea)
   const falta = (nombre) => faltan.includes(nombre)
   const base = indice * 20
@@ -647,7 +821,10 @@ function Fila({ t, linea, indice, tipos, puedeCrear, api, contratoId, actualizar
   const aviso = [linea.error, faltan.length ? `Falta ${faltan.join(', ')}` : '', linea.duplicado ? 'Posible duplicado' : '', netoDifiere(linea) ? 'El total leído no coincide' : ''].filter(Boolean).join('. ')
   return (
     <tr title={aviso || undefined} style={linea.error ? { outline: '1px solid #E5252A' } : undefined}>
-      <td style={td()}><Miniatura linea={linea} t={t} abrir={abrir} /></td>
+      <td style={td()}>
+        <Miniatura linea={linea} t={t} abrir={abrir} />
+        <MarcaSubida linea={linea} reintentar={reintentar} />
+      </td>
       <td style={td()}>
         <TipoSelect t={t} tipos={tipos} value={linea.tipo_id} orden={base + 1} alerta={falta('Tipo')} puedeCrear={puedeCrear} onChange={(valor) => cambiarTipo(linea, valor)} />
       </td>
@@ -681,14 +858,17 @@ function Fila({ t, linea, indice, tipos, puedeCrear, api, contratoId, actualizar
   )
 }
 
-function Tarjeta({ t, linea, tipos, puedeCrear, api, contratoId, abrir, quitar, actualizar, cambiarTipo, completarTercero, marcarDuplicado }) {
+function Tarjeta({ t, linea, tipos, puedeCrear, api, contratoId, abrir, quitar, actualizar, cambiarTipo, completarTercero, marcarDuplicado, reintentar }) {
   const faltan = faltantesLinea(linea)
   const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
   const cuenta = anexosCuenta(linea)
   return (
     <article title={[linea.error, faltan.length ? `Falta ${faltan.join(', ')}` : ''].filter(Boolean).join('. ') || undefined} style={{ border: `1px solid ${faltan.length || linea.error ? '#E5252A' : t.border}`, borderRadius: 10, padding: 8, display: 'grid', gap: 6 }}>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-        <div style={{ width: 48 }}><Miniatura linea={linea} t={t} abrir={abrir} /></div>
+        <div style={{ width: 48 }}>
+          <Miniatura linea={linea} t={t} abrir={abrir} />
+          <MarcaSubida linea={linea} reintentar={reintentar} />
+        </div>
         <TipoSelect t={t} tipos={tipos} value={linea.tipo_id} alerta={faltan.includes('Tipo')} puedeCrear={puedeCrear} onChange={(valor) => cambiarTipo(linea, valor)} />
         <IconBtn title="Ver documento" t={t} onClick={() => abrir(linea)}><FileText size={14} /></IconBtn>
         <IconBtn title="Quitar fila" t={t} onClick={() => quitar(linea)}><Trash2 size={14} /></IconBtn>
@@ -707,7 +887,7 @@ function Tarjeta({ t, linea, tipos, puedeCrear, api, contratoId, abrir, quitar, 
   )
 }
 
-function VistaDocumento({ t, movil, linea, tipos, puedeCrear, api, contratoId, zoom, pagina, setZoom, setPagina, actualizar, cambiarTipo, completarTercero, marcarDuplicado }) {
+function VistaDocumento({ t, movil, linea, tipos, puedeCrear, api, contratoId, zoom, pagina, setZoom, setPagina, actualizar, cambiarTipo, completarTercero, marcarDuplicado, reintentar }) {
   const faltan = faltantesLinea(linea)
   const falta = (nombre) => faltan.includes(nombre)
   const neto = valorNeto(linea.valor_bruto, linea.iva, linea.retenciones, linea.impuesto_consumo, linea.otros_deducibles)
@@ -715,6 +895,7 @@ function VistaDocumento({ t, movil, linea, tipos, puedeCrear, api, contratoId, z
   return (
     <div data-cf-tabla="" onKeyDown={moverCelda} style={{ display: 'grid', gridTemplateColumns: movil ? '1fr' : 'minmax(0, 1.1fr) minmax(0, 0.9fr)', gap: 10, minHeight: '70vh' }}>
       {linea.error && <div style={{ gridColumn: '1 / -1', color: '#E5252A', fontSize: 'var(--cc-sm)' }}>{linea.error}</div>}
+      <div style={{ gridColumn: '1 / -1' }}><MarcaSubida linea={linea} reintentar={reintentar} /></div>
       <div style={{ border: `1px solid ${t.border}`, borderRadius: 8, overflow: 'auto', background: t.bg, minHeight: 280 }}>
         <div style={{ display: 'flex', gap: 4, padding: 6 }}>
           <IconBtn title="Alejar" t={t} onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}><Minus size={14} /></IconBtn>

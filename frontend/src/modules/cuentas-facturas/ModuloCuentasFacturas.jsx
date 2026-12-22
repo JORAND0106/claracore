@@ -9,7 +9,7 @@ import CuentasFacturasCarga from './CuentasFacturasCarga'
 import CuentasFacturasDetalle from './CuentasFacturasDetalle'
 import CuentasFacturasLogo from './CuentasFacturasLogo'
 import { createCuentasFacturasApi } from './cuentasFacturasApi'
-import { COLOR_ESTADO, ETIQUETA, lineaDesdeArchivo, puedeEditarFila, puedeEliminarFila } from './cuentasFacturasCalc'
+import { COLOR_ESTADO, ETIQUETA, dinero, lineaDesdeArchivo, puedeEditarFila, puedeEliminarFila } from './cuentasFacturasCalc'
 import { accesoCuentasFacturas } from './cuentasFacturasPermisos'
 
 const FILTRO_VACIO = {
@@ -192,6 +192,46 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
     }
   }
 
+  function incorporar(documentos) {
+    const nuevos = (documentos || []).filter(Boolean)
+    if (!nuevos.length) return
+    setLista((prev) => {
+      if (!prev) return prev
+      const ids = new Set(nuevos.map((doc) => doc.id))
+      const anteriores = (prev.radicados || []).filter((fila) => ids.has(fila.id))
+      const radicados = [...nuevos, ...(prev.radicados || []).filter((fila) => !ids.has(fila.id))]
+      const tarjetas = (prev.tarjetas || []).map((card) => {
+        const salen = anteriores.filter((doc) => doc.estado === card.estado)
+        const extra = nuevos.filter((doc) => doc.estado === card.estado)
+        return {
+          ...card,
+          cantidad: Math.max(0, Number(card.cantidad || 0) - salen.length + extra.length),
+          valor: dinero(card.valor) - salen.reduce((suma, doc) => suma + dinero(doc.valor_neto), 0) + extra.reduce((suma, doc) => suma + dinero(doc.valor_neto), 0),
+        }
+      })
+      return { ...prev, radicados, tarjetas }
+    })
+  }
+
+  function marcarValidados(ids) {
+    const vistos = new Set((ids || []).map((id) => Number(id)))
+    setLista((prev) => {
+      if (!prev) return prev
+      const radicados = (prev.radicados || []).map((fila) => (vistos.has(Number(fila.id)) ? { ...fila, estado: 'validado', estado_etiqueta: 'Validado' } : fila))
+      const movidos = (prev.radicados || []).filter((fila) => vistos.has(Number(fila.id)) && fila.estado === 'radicado')
+      const tarjetas = (prev.tarjetas || []).map((card) => {
+        if (card.estado === 'radicado') {
+          return { ...card, cantidad: Math.max(0, Number(card.cantidad || 0) - movidos.length), valor: dinero(card.valor) - movidos.reduce((suma, fila) => suma + dinero(fila.valor_neto), 0) }
+        }
+        if (card.estado === 'validado') {
+          return { ...card, cantidad: Number(card.cantidad || 0) + movidos.length, valor: dinero(card.valor) + movidos.reduce((suma, fila) => suma + dinero(fila.valor_neto), 0) }
+        }
+        return card
+      })
+      return { ...prev, radicados: consulta ? radicados : radicados.filter((fila) => fila.estado === 'radicado' || fila.estado === 'devuelto'), tarjetas }
+    })
+  }
+
   async function enviarAprobacion() {
     setOcupado(true)
     try {
@@ -203,15 +243,17 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
           partes.push(`Radicado ${item.consecutivo || item.id}: ${item.motivo}`)
         })
         setAviso(partes.join('. '))
+        marcarValidados((data.validados || []).map((item) => item.id))
         setSeleccion([])
         setIdsBloque([])
         setPanel(null)
       } else {
         await api.validar(contratoId, detalle.id, elegidos)
+        marcarValidados([detalle.id])
         setPanel(null)
       }
-      await cargar(false, FILTRO_VACIO)
       setConsulta(false)
+      cargar(false, FILTRO_VACIO).catch((e) => setAviso(e.message))
     } catch (e) {
       setAviso(e.message)
     } finally {
@@ -492,10 +534,11 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
           lineas={lineas}
           setLineas={setLineas}
           onCerrar={() => setPanel(null)}
-          onListo={async (parcial, mensaje) => {
-            await cargar(consulta, filtros)
+          onListo={({ documentos, parcial, mensaje }) => {
+            incorporar(documentos)
             if (mensaje) setAviso(mensaje)
             if (!parcial) setPanel(null)
+            cargar(consulta, filtros).catch((e) => setAviso(e.message))
           }}
         />
       )}
@@ -513,9 +556,10 @@ export default function ModuloCuentasFacturas({ t, usuario, token, contratoId })
           setNota={setNota}
           ocupado={ocupado}
           onCerrar={() => { setPanel(null); setEditarAlAbrir(false) }}
-          onDocumento={async (doc) => {
+          onDocumento={(doc) => {
             setDetalle(doc)
-            await cargar(consulta, filtros)
+            incorporar([doc])
+            cargar(consulta, filtros).catch((e) => setAviso(e.message))
           }}
           onValidar={async () => {
             const listaAdmins = await api.administradores(contratoId)

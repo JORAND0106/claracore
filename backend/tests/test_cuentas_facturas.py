@@ -98,11 +98,21 @@ class FakeQuery:
 class Memoria:
     def __init__(self):
         self.blobs = {}
+        self.guardados = 0
 
     def save(self, contrato_id, radicado_id, kind, data, mime, nombre):
+        self.guardados += 1
         path = f"{contrato_id}/{radicado_id}/{kind}/{len(self.blobs)}"
         self.blobs[path] = data
         return path
+
+    def save_staging(self, contrato_id, user_id, data, mime, nombre):
+        path = f"cuentas-facturas/{int(contrato_id)}/staging/{int(user_id)}/{len(self.blobs)}_{nombre}"
+        self.blobs[path] = data
+        return path
+
+    def exists(self, path):
+        return path in self.blobs
 
     def read(self, path):
         return self.blobs[path]
@@ -506,3 +516,79 @@ def test_no_importa_contabilidad_y_sql_deja_ver_al_cargo():
 
     assert modulo_de_tabla("cuentas_facturas_radicado") == "Cuentas y Facturas"
     assert modulo_de_tabla("caja_menor_gasto") == "Caja Menor"
+
+
+def _jpeg_grande():
+    from PIL import Image
+
+    imagen = Image.new("RGB", (2800, 1800), (30, 90, 140))
+    buf = io.BytesIO()
+    imagen.save(buf, format="JPEG", quality=95)
+    return buf.getvalue()
+
+
+def test_guardado_usa_archivos_ya_subidos_y_no_relee():
+    sb = _semilla()
+    mem = Memoria()
+    _tipo(sb)
+    ids, tipo_id = _ids_anexo(sb)
+    pdf = b"%PDF-1.4 documento de prueba"
+    principal = svc.subir_temporal(sb, LUIS, 1, (pdf, "application/pdf", "cuenta.pdf"), storage=mem)
+    rut = svc.subir_temporal(sb, LUIS, 1, (pdf, "application/pdf", "rut.pdf"), storage=mem)
+    soporte = svc.subir_temporal(sb, LUIS, 1, (pdf, "application/pdf", "soporte.pdf"), storage=mem)
+    assert principal["blob"].startswith("cuentas-facturas/1/staging/3/")
+    assert mem.read(principal["blob"]) == pdf
+    antes = mem.guardados
+    lote = svc.crear_lote(sb, LUIS, 1, [{
+        "clave": "a",
+        "campos": _campos(tipo_id=tipo_id, numero_documento="LT-1"),
+        "archivo": principal,
+        "anexos": {ids["RUT"]: rut, ids["Soporte"]: soporte},
+        "soportes": [],
+    }, {
+        "clave": "b",
+        "campos": _campos(tipo_id=tipo_id, numero_documento="LT-2"),
+        "archivo": principal,
+        "anexos": {ids["RUT"]: rut, ids["Soporte"]: soporte},
+        "soportes": [],
+    }], storage=mem)
+    assert [fila["ok"] for fila in lote["filas"]] == [True, True]
+    assert mem.guardados == antes
+    assert lote["filas"][0]["documento"]["consecutivo"] == 1
+    assert lote["filas"][1]["documento"]["consecutivo"] == 2
+    data, _mime, nombre = svc.archivo(sb, LUIS, 1, lote["filas"][0]["documento"]["id"], storage=mem)
+    assert data == pdf
+    assert nombre == "cuenta.pdf"
+
+    llamadas = {"n": 0}
+    original = svc.leer_soporte
+
+    def espia(*_a, **_k):
+        llamadas["n"] += 1
+        return original(*_a, **_k)
+
+    svc.leer_soporte = espia
+    try:
+        svc.crear(
+            sb, LUIS, 1, _campos(tipo_id=tipo_id, numero_documento="LT-3"),
+            principal, {ids["RUT"]: rut, ids["Soporte"]: soporte}, storage=mem,
+        )
+    finally:
+        svc.leer_soporte = original
+    assert llamadas["n"] == 0
+
+
+def test_imagen_se_reduce_y_pdf_queda_igual():
+    grande = _jpeg_grande()
+    reducido, mime, nombre = svc.optimizar_imagen(grande, "image/jpeg", "foto.jpg")
+    assert mime == "image/jpeg"
+    assert nombre.endswith(".jpg")
+    assert len(reducido) < len(grande)
+    from PIL import Image
+    imagen = Image.open(io.BytesIO(reducido))
+    assert max(imagen.size) <= 2200
+    pdf = b"%PDF-1.4 sin cambios"
+    igual, mime_pdf, nombre_pdf = svc.optimizar_imagen(pdf, "application/pdf", "cuenta.pdf")
+    assert igual == pdf
+    assert mime_pdf == "application/pdf"
+    assert nombre_pdf == "cuenta.pdf"
