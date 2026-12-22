@@ -33,6 +33,7 @@ export default function SicoeFiltroObraVista({
   estadosReporte,
   etiquetasValidacion,
   nivelesDisponibles,
+  nivelesCapasFiltro,
   encabezadoPorNivel,
   estiloChipCapa,
   avisoCapasY,
@@ -348,6 +349,7 @@ export default function SicoeFiltroObraVista({
         estadosReporte={estadosReporte}
         etiquetasValidacion={etiquetasValidacion}
         nivelesDisponibles={nivelesDisponibles}
+        nivelesCapasFiltro={nivelesCapasFiltro}
         encabezadoPorNivel={encabezadoPorNivel}
         estiloChipCapa={estiloChipCapa}
         avisoCapasY={avisoCapasY}

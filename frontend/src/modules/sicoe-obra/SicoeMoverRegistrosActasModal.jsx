@@ -1487,6 +1487,7 @@ export default function SicoeMoverRegistrosActasModal({
         estadosReporte={estadosReporte}
         etiquetasValidacion={etiquetasValidacion}
         nivelesDisponibles={nivelesDisponibles}
+        nivelesCapasFiltro={[1, 2, 3, 4, 5, 6]}
         encabezadoPorNivel={encabezadoPorNivel}
         estiloChipCapa={estiloChipCapa}
         avisoCapasY={avisoCapasY}

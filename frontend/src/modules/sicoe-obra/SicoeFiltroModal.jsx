@@ -63,6 +63,7 @@ export default function SicoeFiltroModal({
   estadosReporte = [],
   etiquetasValidacion = [],
   nivelesDisponibles = [1, 2, 3],
+  nivelesCapasFiltro = null,
   encabezadoPorNivel = {},
   estiloChipCapa,
   avisoCapasY,
@@ -589,7 +590,12 @@ export default function SicoeFiltroModal({
                             onCapasOpChange={setDraftCapasOp}
                             capaTemp={capaTemp}
                             onCapaTempChange={setCapaTemp}
-                            nivelesDisponibles={nivelesDisponibles}
+                            nivelesDisponibles={
+                              Array.isArray(nivelesCapasFiltro) && nivelesCapasFiltro.length
+                                ? nivelesCapasFiltro
+                                : nivelesDisponibles
+                            }
+                            nivelesActivos={nivelesDisponibles}
                             encabezadoPorNivel={encabezadoPorNivel}
                             estiloChipCapa={estiloChipCapa}
                             avisoCapasY={avisoCapasY}

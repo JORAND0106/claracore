@@ -2283,6 +2283,11 @@ function sicoePrereqCampoParaNivelActivos(nivelNum, nivelesActivosRaw) {
   return sicoeCampoEstadoNivel(anteriores[0])
 }
 
+/** Capas de filtro: 1–6 para consultar historial; los inactivos se marcan en UI. */
+function sicoeNivelesCapasFiltroLista() {
+  return [1, 2, 3, 4, 5, 6]
+}
+
 function sicoeNivelPrevioAprobado(registro, nivelNum, nivelesActivosRaw) {
   const prev = sicoePrereqCampoParaNivelActivos(nivelNum, nivelesActivosRaw)
   if (!prev) return true
@@ -6905,8 +6910,12 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
     if (!fld) return true
     const estadoFiltroActivo = normalizarEstadoFiltroCapa(capa.estado)
     if (!estadoFiltroActivo) return true
-    const prereqCampo = prereqCampoActivos(fld)
-    if (prereqCampo && !estadoRegistroAprobadoEn(reg, prereqCampo)) return false
+    const nCapa = Number(capa.nivel)
+    const nivelInactivo = Number.isFinite(nCapa) && nCapa >= 1 && !nivelesActivosContrato.includes(nCapa)
+    if (!nivelInactivo) {
+      const prereqCampo = prereqCampoActivos(fld)
+      if (prereqCampo && !estadoRegistroAprobadoEn(reg, prereqCampo)) return false
+    }
     const estadoActual = reg[fld] || 'No Revisado'
     if (estadoFiltroActivo === 'No Revisado') {
       return estadoActual === 'No Revisado' || estadoActual === null
@@ -6949,6 +6958,8 @@ function CarpetaReporte({ t, usuario, API_URL, contrato_id, reporte: repoProp, o
     const ok = (capa) => {
       const f = campoDeCapa(capa)
       if (!f) return true
+      const nCapa = Number(capa.nivel)
+      if (Number.isFinite(nCapa) && nCapa >= 1 && !nivelesActivosContrato.includes(nCapa)) return true
       const pc = prereqCampoActivos(f)
       return !pc || estadoRegistroAprobadoEn(reg, pc)
     }
@@ -11269,46 +11280,61 @@ function ModuloSicoeObra({
       setNivelesContrato(SICOE_NIVELES_CONTRATO_DEFAULT())
       return
     }
-    const ac = new AbortController()
-    fetch(`${API_URL}/sicoe-obra/${contrato_id}/niveles-validacion`, {
-      headers: { Authorization: `Bearer ${getToken()}` },
-      signal: ac.signal,
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => {
-        if (!j || typeof j !== 'object') {
-          setNivelesContrato({ ...SICOE_NIVELES_CONTRATO_DEFAULT(), contrato_id })
-          return
+    let cancelled = false
+    const aplicar = (j) => {
+      if (cancelled) return
+      if (!j || typeof j !== 'object') {
+        setNivelesContrato({ ...SICOE_NIVELES_CONTRATO_DEFAULT(), contrato_id })
+        return
+      }
+      const na = Array.isArray(j.niveles_activos) && j.niveles_activos.length ? j.niveles_activos : [1, 2, 3]
+      const nivList =
+        Array.isArray(j.niveles) && j.niveles.length
+          ? j.niveles
+          : na.map((nivel) => ({
+              nivel,
+              campo: sicoeCampoEstadoNivel(nivel),
+              encabezado: SICOE_NIVEL_ENCABEZADO_FALLBACK[nivel] || `Nivel ${nivel}`,
+            }))
+      const rpm = { ...SICOE_DEFAULT_ROLES_POR_NIVEL }
+      const src = j.roles_por_nivel && typeof j.roles_por_nivel === 'object' ? j.roles_por_nivel : {}
+      Object.entries(src).forEach(([k, v]) => {
+        const nivel = parseInt(k, 10)
+        const rid = typeof v === 'number' ? v : parseInt(String(v ?? ''), 10)
+        if (Number.isFinite(nivel) && nivel >= 1 && nivel <= 6 && Number.isFinite(rid) && rid > 0) {
+          rpm[nivel] = rid
         }
-        const na = Array.isArray(j.niveles_activos) && j.niveles_activos.length ? j.niveles_activos : [1, 2, 3]
-        const nivList =
-          Array.isArray(j.niveles) && j.niveles.length
-            ? j.niveles
-            : na.map((nivel) => ({
-                nivel,
-                campo: sicoeCampoEstadoNivel(nivel),
-                encabezado: SICOE_NIVEL_ENCABEZADO_FALLBACK[nivel] || `Nivel ${nivel}`,
-              }))
-        const rpm = { ...SICOE_DEFAULT_ROLES_POR_NIVEL }
-        const src = j.roles_por_nivel && typeof j.roles_por_nivel === 'object' ? j.roles_por_nivel : {}
-        Object.entries(src).forEach(([k, v]) => {
-          const nivel = parseInt(k, 10)
-          const rid = typeof v === 'number' ? v : parseInt(String(v ?? ''), 10)
-          if (Number.isFinite(nivel) && nivel >= 1 && nivel <= 6 && Number.isFinite(rid) && rid > 0) {
-            rpm[nivel] = rid
-          }
-        })
-        setNivelesContrato({
-          contrato_id: j.contrato_id ?? contrato_id,
-          niveles_activos: na,
-          nivel_maximo: j.nivel_maximo ?? Math.max(...na),
-          campo_nivel_maximo: j.campo_nivel_maximo || sicoeCampoEstadoNivel(Math.max(...na)) || 'nivel3_estado',
-          roles_por_nivel: rpm,
-          niveles: nivList,
-        })
       })
-      .catch(() => setNivelesContrato({ ...SICOE_NIVELES_CONTRATO_DEFAULT(), contrato_id }))
-    return () => ac.abort()
+      setNivelesContrato({
+        contrato_id: j.contrato_id ?? contrato_id,
+        niveles_activos: na,
+        nivel_maximo: j.nivel_maximo ?? Math.max(...na),
+        campo_nivel_maximo: j.campo_nivel_maximo || sicoeCampoEstadoNivel(Math.max(...na)) || 'nivel3_estado',
+        roles_por_nivel: rpm,
+        niveles: nivList,
+      })
+    }
+    const cargar = () => {
+      fetch(`${API_URL}/sicoe-obra/${contrato_id}/niveles-validacion`, {
+        headers: { Authorization: `Bearer ${getToken()}` },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(aplicar)
+        .catch(() => {
+          if (!cancelled) setNivelesContrato({ ...SICOE_NIVELES_CONTRATO_DEFAULT(), contrato_id })
+        })
+    }
+    cargar()
+    const iv = setInterval(cargar, 12000)
+    const onVis = () => {
+      if (document.visibilityState === 'visible') cargar()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      cancelled = true
+      clearInterval(iv)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [contrato_id])
 
   const [reportes, setReportes] = useState([])
@@ -12799,6 +12825,7 @@ function ModuloSicoeObra({
     const na = nivelesContrato?.niveles_activos
     return Array.isArray(na) && na.length ? [...na].sort((a, b) => a - b) : [1, 2, 3]
   }, [nivelesContrato])
+  const nivelesCapasFiltro = useMemo(() => sicoeNivelesCapasFiltroLista(), [])
 
   const nivelMaximoSicoeFiltro = useMemo(() => {
     const nm = nivelesContrato?.nivel_maximo
@@ -15205,6 +15232,7 @@ function ModuloSicoeObra({
           estadosReporte={estadosReporteFiltro}
           etiquetasValidacion={ETIQUETAS_VALIDACION}
           nivelesDisponibles={nivelesDisponiblesEnFiltro}
+          nivelesCapasFiltro={nivelesCapasFiltro}
           encabezadoPorNivel={encabezadoPorNivelFiltro}
           estiloChipCapa={sicoeEstiloChipCapa}
           avisoCapasY={sicoeAvisoCapasYImposibleMismoNivel}
@@ -15674,6 +15702,7 @@ function ModuloSicoeObra({
         estadosReporte={estadosReporteFiltro}
         etiquetasValidacion={ETIQUETAS_VALIDACION}
         nivelesDisponibles={nivelesDisponiblesEnFiltro}
+        nivelesCapasFiltro={nivelesCapasFiltro}
         encabezadoPorNivel={encabezadoPorNivelFiltro}
         estiloChipCapa={sicoeEstiloChipCapa}
         avisoCapasY={sicoeAvisoCapasYImposibleMismoNivel}
@@ -23153,7 +23182,16 @@ function Dashboard({ t, activeTheme, themeMode, onTheme, usuario, setUsuario, on
     }
     const ac = new AbortController()
     cargarNivelesDashContrato(ac.signal)
-    return () => ac.abort()
+    const iv = setInterval(() => cargarNivelesDashContrato(), 12000)
+    const onVis = () => {
+      if (document.visibilityState === 'visible') cargarNivelesDashContrato()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      ac.abort()
+      clearInterval(iv)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [contratoIdDash, dashModuloActivo, cargarNivelesDashContrato])
 
   useEffect(() => {
