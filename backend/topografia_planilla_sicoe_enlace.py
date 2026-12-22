@@ -74,6 +74,7 @@ def normalizar_item_asignado(raw: Any) -> Optional[dict[str, Any]]:
     capitulo = str(raw.get("capitulo") or "").strip() or None
     descripcion = str(raw.get("descripcion") or raw.get("item_descripcion") or "").strip()
     unidad = str(raw.get("unidad") or "").strip() or None
+    competencia = str(raw.get("competencia") or "").strip() or None
     return {
         "item_listado_id": item_id,
         "item_numero": numero,
@@ -81,6 +82,7 @@ def normalizar_item_asignado(raw: Any) -> Optional[dict[str, Any]]:
         "unidad": unidad,
         "precio_unitario": vlr,
         "capitulo": capitulo,
+        "competencia": competencia,
     }
 
 
@@ -298,6 +300,150 @@ def campos_item_en_registro(linea: dict[str, Any], item: dict[str, Any]) -> dict
         except (TypeError, ValueError):
             pass
     return data
+
+
+def _competencia_limpia(valor: Any) -> Optional[str]:
+    from sicoe_competencia_obligatoria import sicoe_competencia_limpia
+
+    return sicoe_competencia_limpia(valor)
+
+
+def competencias_elegidas_limpias(raw: Any) -> dict[str, str]:
+    """Mapa origen → competencia no vacía. Claves normalizadas «scope:CODIGO»."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, val in raw.items():
+        origen = normalizar_origen_key_sicoe(key)
+        comp = _competencia_limpia(val)
+        if origen and comp:
+            out[origen] = comp
+    return out
+
+
+def competencia_unica_listado(filas: Any, item: Optional[dict]) -> Optional[str]:
+    """Competencia del Listado de Precios si hay un solo valor para ese ítem.
+
+    Varias filas con competencias distintas no inventan ni eligen una.
+    """
+    if not isinstance(item, dict):
+        return None
+    rows = [r for r in (filas or []) if isinstance(r, dict)]
+    lid = item.get("item_listado_id")
+    candidatos = rows
+    if lid is not None and str(lid).strip() != "":
+        try:
+            lid_i = int(lid)
+        except (TypeError, ValueError):
+            lid_i = None
+        if lid_i is not None:
+            por_id = [r for r in rows if _int_or_none(r.get("id")) == lid_i]
+            if por_id:
+                candidatos = por_id
+    if candidatos is rows:
+        numero = str(item.get("item_numero") or "").strip()
+        cap = str(item.get("capitulo") or "").strip()
+        if numero:
+            candidatos = [
+                r for r in rows
+                if str(r.get("item_numero") or "").strip() == numero
+                and (not cap or str(r.get("capitulo") or "").strip() == cap)
+            ]
+    comps: list[str] = []
+    seen: set[str] = set()
+    for r in candidatos:
+        c = _competencia_limpia(r.get("competencia"))
+        if not c or c in seen:
+            continue
+        seen.add(c)
+        comps.append(c)
+    if len(comps) == 1:
+        return comps[0]
+    return None
+
+
+def _int_or_none(raw: Any) -> Optional[int]:
+    try:
+        if raw is None or str(raw).strip() == "":
+            return None
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def resolver_competencias_por_linea(
+    lineas: list[dict[str, Any]],
+    items: dict[str, dict[str, Any]],
+    *,
+    tipo: Optional[str] = None,
+    elegidas: Optional[dict[str, str]] = None,
+    listado_por_item_id: Optional[dict[int, Optional[str]]] = None,
+) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """Competencia de cada línea. El descuento hereda la de su línea padre.
+
+    Orden: elección del usuario; si no hay, la del Listado de Precios del ítem.
+    """
+    elegidas = elegidas or {}
+    listado_por_item_id = listado_por_item_id or {}
+    resueltas: dict[str, str] = {}
+    faltan: list[dict[str, str]] = []
+
+    def _propia(origen: str, item: Optional[dict]) -> Optional[str]:
+        if origen in elegidas:
+            return elegidas[origen]
+        if isinstance(item, dict):
+            lid = _int_or_none(item.get("item_listado_id"))
+            if lid is not None and lid in listado_por_item_id:
+                return _competencia_limpia(listado_por_item_id.get(lid))
+            return _competencia_limpia(item.get("competencia"))
+        return None
+
+    # Primero las líneas de cantidad (origen de la herencia).
+    for linea in lineas or []:
+        if not isinstance(linea, dict):
+            continue
+        origen = origen_key_linea_sicoe(linea)
+        tabla = str(linea.get("_origen_tabla") or "cantidades").strip().lower()
+        if tabla == "descuentos":
+            continue
+        item = item_de_linea(linea, items, tipo)
+        comp = _propia(origen, item)
+        if comp:
+            resueltas[origen] = comp
+        else:
+            faltan.append({
+                "origen": origen,
+                "nombre": str(linea.get("nombre") or linea.get("_origen_codigo") or origen).strip(),
+            })
+
+    for linea in lineas or []:
+        if not isinstance(linea, dict):
+            continue
+        tabla = str(linea.get("_origen_tabla") or "cantidades").strip().lower()
+        if tabla != "descuentos":
+            continue
+        origen = origen_key_linea_sicoe(linea)
+        padre = origen_padre_item(linea, tipo)
+        comp = resueltas.get(padre) if padre else None
+        if not comp and padre:
+            # El padre puede no estar en `lineas` si su cantidad quedó en 0.
+            item_padre = items.get(padre) if isinstance(items, dict) else None
+            comp = _propia(padre, item_padre)
+        if comp:
+            resueltas[origen] = comp
+        else:
+            faltan.append({
+                "origen": origen,
+                "nombre": str(linea.get("nombre") or linea.get("_origen_codigo") or origen).strip(),
+            })
+    return resueltas, faltan
+
+
+def mensaje_faltan_competencias(faltan: list[dict[str, str]]) -> str:
+    nombres = [f.get("nombre") or f.get("origen") or "línea" for f in (faltan or [])]
+    lista = ", ".join(nombres[:8])
+    extra = f" y {len(nombres) - 8} más" if len(nombres) > 8 else ""
+    return f"Falta competencia en: {lista}{extra}."
 
 
 def signo_linea(linea: dict[str, Any]) -> int:

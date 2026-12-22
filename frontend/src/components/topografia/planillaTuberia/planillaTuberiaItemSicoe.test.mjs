@@ -18,6 +18,10 @@ import {
   mensajeFaltanPrecios,
   padreDeDescuento,
   precioListadoUsable,
+  competenciaDeLineaPreview,
+  competenciasPorLineaParaCrear,
+  lineasSinCompetencia,
+  mensajeFaltanCompetencias,
 } from './planillaTuberiaItemSicoe.js'
 
 const dir = dirname(fileURLToPath(import.meta.url))
@@ -153,5 +157,32 @@ describe('ítem de cobro en la planilla', () => {
       descuentos: [],
     }, dims)
     assert.equal(movida.netos[0].bruto, 20)
+  })
+
+  it('la competencia se elige por línea y el descuento hereda la del padre', () => {
+    const lineas = [
+      { scope: 'cantidades', codigo: 'EXC', nombre: 'Excavación' },
+      { scope: 'cantidades', codigo: 'TRI', nombre: 'Triturado' },
+      { scope: 'descuentos', codigo: 'DESC_A1', nombre: 'Descuento área', item_cant_codigo: 'TRI' },
+    ]
+    const comps = { 'cantidades:EXC': 'EAB', 'cantidades:TRI': 'IDU' }
+    assert.equal(competenciaDeLineaPreview(lineas[2], comps, {}), 'IDU')
+    assert.deepEqual(lineasSinCompetencia(lineas, comps, {}), [])
+    const faltan = lineasSinCompetencia(lineas, { 'cantidades:TRI': 'IDU' }, {})
+    assert.deepEqual(faltan.map((f) => f.nombre), ['Excavación'])
+    assert.equal(mensajeFaltanCompetencias(faltan), 'Falta competencia en: Excavación.')
+    assert.deepEqual(
+      competenciasPorLineaParaCrear(lineas, comps, {}),
+      {
+        'cantidades:EXC': 'EAB',
+        'cantidades:TRI': 'IDU',
+        'descuentos:DESC_A1': 'IDU',
+      },
+    )
+    assert.match(modal, /CompetenciaSelect/)
+    assert.match(modal, /fetchSicoeCompetenciasCached/)
+    assert.match(modal, /sicoe_competencias_por_linea/)
+    assert.match(modal, /lineasSinCompetencia/)
+    assert.doesNotMatch(modal, /lineasPreview\.slice\(0,\s*12\)/)
   })
 })

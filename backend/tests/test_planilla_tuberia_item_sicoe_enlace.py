@@ -17,8 +17,12 @@ from topografia_planilla_sicoe_enlace import (
     item_capitulo_distinto,
     lineas_sin_item,
     lineas_sin_precio,
+    competencia_unica_listado,
+    competencias_elegidas_limpias,
+    mensaje_faltan_competencias,
     mensaje_faltan_items,
     mensaje_faltan_precios,
+    resolver_competencias_por_linea,
     mensaje_item_capitulo_distinto,
     origen_padre_item,
     override_desde_registro,
@@ -436,6 +440,114 @@ class TestAlertaYMeta(unittest.TestCase):
         self.assertEqual(fusion["sicoe_dims_por_linea"]["cantidades:EXC"]["long"], 4)
         self.assertEqual(fusion["sicoe_items_por_linea"]["cantidades:EXC"]["item_listado_id"], 10)
         self.assertEqual(fusion["cama_triturado_m"], 0.1)
+
+
+class TestCompetenciaCrearReporte(unittest.TestCase):
+    def test_listado_unico_precarga_y_varios_no_inventan(self):
+        item = {"item_listado_id": 10, "item_numero": "1.01", "capitulo": "Filtros"}
+        self.assertEqual(
+            competencia_unica_listado(
+                [{"id": 10, "item_numero": "1.01", "capitulo": "Filtros", "competencia": "IDU"}],
+                item,
+            ),
+            "IDU",
+        )
+        self.assertIsNone(
+            competencia_unica_listado(
+                [
+                    {"id": 10, "item_numero": "1.01", "capitulo": "Filtros", "competencia": ""},
+                ],
+                item,
+            ),
+        )
+        self.assertIsNone(
+            competencia_unica_listado(
+                [
+                    {"id": 11, "item_numero": "1.01", "capitulo": "Filtros", "competencia": "IDU"},
+                    {"id": 12, "item_numero": "1.01", "capitulo": "Filtros", "competencia": "EAB"},
+                ],
+                {"item_numero": "1.01", "capitulo": "Filtros"},
+            ),
+        )
+
+    def test_descuento_hereda_y_falta_lista_la_linea(self):
+        lineas = [
+            {
+                "_origen_tabla": "cantidades",
+                "_origen_codigo": "EXC",
+                "nombre": "Excavación",
+            },
+            {
+                "_origen_tabla": "cantidades",
+                "_origen_codigo": "TRI",
+                "nombre": "Triturado",
+            },
+            {
+                "_origen_tabla": "descuentos",
+                "_origen_codigo": "DESC_A1",
+                "_item_cant_codigo": "TRI",
+                "nombre": "Descuento área",
+            },
+        ]
+        items = {
+            "cantidades:EXC": {
+                "item_listado_id": 10,
+                "item_numero": "1.01",
+                "capitulo": "Filtros",
+            },
+            "cantidades:TRI": {
+                "item_listado_id": 11,
+                "item_numero": "1.02",
+                "capitulo": "Filtros",
+                "competencia": "IDU",
+            },
+        }
+        resueltas, faltan = resolver_competencias_por_linea(
+            lineas,
+            items,
+            tipo="FILTRO",
+            elegidas=competencias_elegidas_limpias({"cantidades:EXC": "EAB"}),
+            listado_por_item_id={10: None, 11: "IDU"},
+        )
+        self.assertEqual(resueltas["cantidades:EXC"], "EAB")
+        self.assertEqual(resueltas["cantidades:TRI"], "IDU")
+        self.assertEqual(resueltas["descuentos:DESC_A1"], "IDU")
+        self.assertEqual(faltan, [])
+
+        _res2, faltan2 = resolver_competencias_por_linea(
+            lineas,
+            items,
+            tipo="FILTRO",
+            elegidas={},
+            listado_por_item_id={10: None, 11: "IDU"},
+        )
+        origenes = {f["origen"] for f in faltan2}
+        self.assertIn("cantidades:EXC", origenes)
+        self.assertNotIn("descuentos:DESC_A1", origenes)
+        self.assertIn("Excavación", mensaje_faltan_competencias(faltan2))
+
+    def test_alta_usa_competencias_y_sync_no_las_pisa(self):
+        src = Path(__file__).resolve().parents[1].joinpath(
+            "topografia_planilla_tuberia_routes.py",
+        ).read_text(encoding="utf-8")
+        alta = src.split("def crear_reporte_sicoe_desde_planilla(", 1)[1].split(
+            "\ndef ", 1,
+        )[0]
+        self.assertIn("sicoe_competencias_por_linea", src)
+        self.assertIn("resolver_competencias_por_linea", alta)
+        self.assertIn("mensaje_faltan_competencias", alta)
+        self.assertIn('item_line["competencia"]', alta)
+        sync = src.split("def _sincronizar_so_registros_desde_calc(", 1)[1].split(
+            "\ndef ", 1,
+        )[0]
+        self.assertNotIn("competencia", sync)
+        motor = Path(__file__).resolve().parents[1].joinpath(
+            "topografia_planilla_tuberia.py",
+        ).read_text(encoding="utf-8")
+        patch = motor.split("def patch_so_registro_desde_linea_planilla(", 1)[1].split(
+            "\ndef ", 1,
+        )[0]
+        self.assertNotIn("competencia", patch)
 
 
 if __name__ == "__main__":

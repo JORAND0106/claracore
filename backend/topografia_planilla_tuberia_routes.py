@@ -243,6 +243,8 @@ class CrearReporteSicoeBody(BaseModel):
     esquema_data_uri: Optional[str] = None
     # Ítems asignados en la planilla (mismo listado de SICOE). Si viene, persiste y se usa.
     sicoe_items_por_linea: Optional[dict[str, Any]] = None
+    # Competencia por origen «cantidades:CODIGO». El descuento hereda la del padre.
+    sicoe_competencias_por_linea: Optional[dict[str, Any]] = None
 
 
 class AsociarReporteSicoeBody(BaseModel):
@@ -2933,15 +2935,19 @@ def crear_reporte_sicoe_desde_planilla(
         ESTADO_REPORTE_CON_ITEM,
         campos_item_en_registro,
         capitulo_para_precio_item,
+        competencia_unica_listado,
+        competencias_elegidas_limpias,
         construir_enlace,
         item_de_linea,
         items_desde_meta,
         lineas_sin_item,
         lineas_sin_precio,
+        mensaje_faltan_competencias,
         mensaje_faltan_items,
         mensaje_faltan_precios,
         normalizar_items_por_linea,
         precio_listado_cap_item,
+        resolver_competencias_por_linea,
     )
     meta_items = p.get("meta_cabecera") if isinstance(p.get("meta_cabecera"), dict) else {}
     if body.sicoe_items_por_linea is not None:
@@ -2972,6 +2978,51 @@ def crear_reporte_sicoe_desde_planilla(
     )
     if faltan_precio:
         raise HTTPException(422, mensaje_faltan_precios(faltan_precio))
+    # Competencia: elección del popup; si falta, la del Listado de Precios.
+    # El descuento hereda la de la línea de la que descuenta.
+    listado_comp_por_id: dict[int, Optional[str]] = {}
+    ids_listado = []
+    for it in items_cobro.values():
+        try:
+            lid = int(it.get("item_listado_id")) if it.get("item_listado_id") is not None else None
+        except (TypeError, ValueError):
+            lid = None
+        if lid is not None:
+            ids_listado.append(lid)
+    filas_listado: list[dict] = []
+    if ids_listado:
+        try:
+            filas_listado = (
+                supabase.table("listado_precios")
+                .select("id, capitulo, competencia, item_numero")
+                .eq("contrato_id", int(contrato_id))
+                .in_("id", list(set(ids_listado)))
+                .execute()
+                .data
+            ) or []
+        except Exception:
+            logger.exception("crear reporte: leer competencia del listado de precios")
+            filas_listado = []
+    for it in items_cobro.values():
+        try:
+            lid = int(it.get("item_listado_id")) if it.get("item_listado_id") is not None else None
+        except (TypeError, ValueError):
+            lid = None
+        if lid is None:
+            continue
+        listado_comp_por_id[lid] = competencia_unica_listado(filas_listado, it)
+    elegidas = competencias_elegidas_limpias(
+        getattr(body, "sicoe_competencias_por_linea", None),
+    )
+    competencias_linea, faltan_comp = resolver_competencias_por_linea(
+        lineas,
+        items_cobro,
+        tipo=p.get("tipo"),
+        elegidas=elegidas,
+        listado_por_item_id=listado_comp_por_id,
+    )
+    if faltan_comp:
+        raise HTTPException(422, mensaje_faltan_competencias(faltan_comp))
     # Un ítem de otro capítulo no bloquea: el formulario lo confirma y, si el
     # usuario sigue, el reporte queda con el capítulo seleccionado y cada
     # registro con el capítulo/precio de su ítem.
@@ -3130,6 +3181,9 @@ def crear_reporte_sicoe_desde_planilla(
             )
             if vu_cap is not None:
                 item_line["precio_unitario"] = vu_cap
+            origen_comp = origen_key_linea_sicoe(line)
+            if competencias_linea.get(origen_comp):
+                item_line["competencia"] = competencias_linea[origen_comp]
             try:
                 data.update(campos_item_en_registro(line, item_line))
             except ValueError as exc:
