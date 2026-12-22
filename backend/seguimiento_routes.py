@@ -2492,6 +2492,147 @@ def route_crear_evento(
         raise _http_value_error(exc) from exc
 
 
+def _require_desarrollador_carga_horarios(current_user) -> None:
+    from bitacora_carga_horarios import MSG_SOLO_DESARROLLADOR, require_desarrollador_carga
+
+    try:
+        require_desarrollador_carga(current_user)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or MSG_SOLO_DESARROLLADOR) from exc
+
+
+class BitacoraCargaHorariosBody(BaseModel):
+    empresa_key: str = ""
+    empresa_nombre: Optional[str] = None
+    fecha_desde: str
+    fecha_hasta: str
+    celdas: List[dict] = Field(default_factory=list)
+
+
+@router.get("/{contrato_id}/bitacora/carga-masiva-horarios/opciones")
+def route_carga_horarios_opciones(
+    contrato_id: int, current_user=Depends(get_current_user),
+):
+    _require_desarrollador_carga_horarios(current_user)
+    _check_contrato(current_user, contrato_id)
+    from bitacora_carga_horarios import opciones_carga
+
+    try:
+        return opciones_carga(supabase, contrato_id)
+    except ValueError as exc:
+        raise _http_value_error(exc) from exc
+
+
+@router.get("/{contrato_id}/bitacora/carga-masiva-horarios/matriz")
+def route_carga_horarios_matriz(
+    contrato_id: int,
+    empresa: str = Query(..., min_length=1),
+    fecha_desde: str = Query(..., min_length=8),
+    fecha_hasta: str = Query(..., min_length=8),
+    current_user=Depends(get_current_user),
+):
+    _require_desarrollador_carga_horarios(current_user)
+    _check_contrato(current_user, contrato_id)
+    from bitacora_carga_horarios import matriz_periodo
+
+    try:
+        return matriz_periodo(
+            supabase,
+            contrato_id,
+            empresa_key=empresa,
+            fecha_desde=fecha_desde,
+            fecha_hasta=fecha_hasta,
+        )
+    except ValueError as exc:
+        raise _http_value_error(exc) from exc
+
+
+@router.post("/{contrato_id}/bitacora/carga-masiva-horarios/preview")
+def route_carga_horarios_preview(
+    contrato_id: int,
+    body: BitacoraCargaHorariosBody,
+    current_user=Depends(get_current_user),
+):
+    _require_desarrollador_carga_horarios(current_user)
+    _check_contrato(current_user, contrato_id)
+    from bitacora_carga_horarios import preview_carga
+
+    try:
+        return preview_carga(supabase, contrato_id, body.model_dump())
+    except ValueError as exc:
+        raise _http_value_error(exc) from exc
+
+
+@router.post("/{contrato_id}/bitacora/carga-masiva-horarios/aplicar")
+def route_carga_horarios_aplicar(
+    contrato_id: int,
+    body: BitacoraCargaHorariosBody,
+    current_user=Depends(get_current_user),
+):
+    """Aplica la carga y emite avance en NDJSON (respaldo → escritura por día → listo)."""
+    _require_desarrollador_carga_horarios(current_user)
+    _check_contrato(current_user, contrato_id)
+    from bitacora_carga_horarios import iter_aplicar_carga, preview_carga
+
+    payload = body.model_dump()
+    try:
+        prev = preview_carga(supabase, contrato_id, payload)
+    except ValueError as exc:
+        raise _http_value_error(exc) from exc
+    if not prev.get("puede_aplicar"):
+        if prev.get("errores"):
+            raise HTTPException(status_code=400, detail=prev["errores"][0])
+        if prev.get("pendientes"):
+            raise HTTPException(
+                status_code=400,
+                detail="Hay celdas con tiempo extra sin justificación o sin tramo. Complételas antes de aplicar.",
+            )
+        if prev.get("conflictos"):
+            raise HTTPException(
+                status_code=400,
+                detail="Hay colaboradores con novedad en días de la carga. Resuelva el conflicto antes de aplicar.",
+            )
+        raise HTTPException(status_code=400, detail="No hay cambios para aplicar.")
+
+    uid = _uid(current_user)
+
+    def _stream():
+        import json as _json
+
+        try:
+            for ev in iter_aplicar_carga(
+                supabase, contrato_id, payload, uid, current_user=current_user,
+            ):
+                yield _json.dumps(ev, ensure_ascii=False) + "\n"
+        except ValueError as exc:
+            yield _json.dumps({"fase": "error", "detail": str(exc)}, ensure_ascii=False) + "\n"
+        except Exception as exc:
+            logging.getLogger("claracore.bitacora").exception("carga masiva horarios: %s", exc)
+            yield _json.dumps(
+                {"fase": "error", "detail": "No se pudo aplicar la carga de horarios"},
+                ensure_ascii=False,
+            ) + "\n"
+
+    return StreamingResponse(_stream(), media_type="application/x-ndjson")
+
+
+@router.post("/{contrato_id}/bitacora/carga-masiva-horarios/deshacer")
+def route_carga_horarios_deshacer(
+    contrato_id: int,
+    current_user=Depends(get_current_user),
+):
+    _require_desarrollador_carga_horarios(current_user)
+    _check_contrato(current_user, contrato_id)
+    from bitacora_carga_horarios import deshacer_ultima_carga
+
+    try:
+        return deshacer_ultima_carga(
+            supabase, contrato_id, _uid(current_user), current_user=current_user,
+        )
+    except ValueError as exc:
+        raise _http_value_error(exc) from exc
+
+
 @router.get("/{contrato_id}/bitacora/{entrada_id}")
 def route_get_bitacora_entrada(
     contrato_id: int, entrada_id: int, current_user=Depends(get_current_user),
