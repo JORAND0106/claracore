@@ -746,5 +746,69 @@ export function createSeguimientoApi(contratoId, token) {
         throw mapNetworkError(e)
       }
     },
+    getCargaHorariosOpciones: () =>
+      get(`/seguimiento/${cid}/bitacora/carga-masiva-horarios/opciones`),
+    getCargaHorariosMatriz: ({ empresa, fecha_desde, fecha_hasta }) => {
+      const q = new URLSearchParams({
+        empresa: String(empresa || ''),
+        fecha_desde: String(fecha_desde || ''),
+        fecha_hasta: String(fecha_hasta || ''),
+      })
+      return get(`/seguimiento/${cid}/bitacora/carga-masiva-horarios/matriz?${q.toString()}`, 60000)
+    },
+    previewCargaHorarios: (body) =>
+      send('POST', `/seguimiento/${cid}/bitacora/carga-masiva-horarios/preview`, body, 60000),
+    aplicarCargaHorarios: async (body, onProgress) => {
+      const sig = apiFetchSignal(20000)
+      try {
+        const res = await fetch(
+          `${API_BASE}/seguimiento/${cid}/bitacora/carga-masiva-horarios/aplicar`,
+          {
+            method: 'POST',
+            headers: authHeaders(t, true),
+            body: JSON.stringify(body || {}),
+            ...(sig ? { signal: sig } : {}),
+          },
+        )
+        if (!res.ok) await parseOrThrow(res)
+        const reader = res.body?.getReader?.()
+        if (!reader) {
+          const text = await res.text()
+          const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
+          const last = lines.length ? JSON.parse(lines[lines.length - 1]) : null
+          if (last?.fase === 'error') throw new Error(last.detail || 'No se pudo aplicar la carga')
+          return last
+        }
+        const dec = new TextDecoder()
+        let buf = ''
+        let last = null
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buf += dec.decode(value, { stream: true })
+          const parts = buf.split('\n')
+          buf = parts.pop() || ''
+          for (const line of parts) {
+            const s = line.trim()
+            if (!s) continue
+            const ev = JSON.parse(s)
+            if (ev?.fase === 'error') throw new Error(ev.detail || 'No se pudo aplicar la carga')
+            last = ev
+            onProgress?.(ev)
+          }
+        }
+        if (buf.trim()) {
+          const ev = JSON.parse(buf.trim())
+          if (ev?.fase === 'error') throw new Error(ev.detail || 'No se pudo aplicar la carga')
+          last = ev
+          onProgress?.(ev)
+        }
+        return last
+      } catch (e) {
+        throw mapNetworkError(e)
+      }
+    },
+    deshacerCargaHorarios: () =>
+      send('POST', `/seguimiento/${cid}/bitacora/carga-masiva-horarios/deshacer`, {}, 20000),
   }
 }

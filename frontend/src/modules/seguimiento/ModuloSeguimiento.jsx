@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  BookOpen, CalendarDays, Clock, HardHat, Percent, Truck, UserCheck, Users,
+  BookOpen, CalendarDays, Clock, Grid3x3, HardHat, Percent, Truck, UserCheck, Users,
 } from 'lucide-react'
 import ModuloDataRefreshBar from '../../components/ModuloDataRefreshBar'
 import { useModulo } from '../../context/ModuloContext'
 import BitacoraAsistenciaRrhhToggle from './BitacoraAsistenciaRrhhToggle'
+import BitacoraCargaHorariosModal from './BitacoraCargaHorariosModal'
 import BitacoraHorasExtraExportModal from './BitacoraHorasExtraExportModal'
 import BitacoraPresenciaExportModal from './BitacoraPresenciaExportModal'
 import { accesoBitacora } from './bitacoraPermisos'
@@ -92,6 +93,7 @@ export default function ModuloSeguimiento({ t, usuario, token, contratoId }) {
   const [horasExtraOpen, setHorasExtraOpen] = useState(false)
   const [asistenciaOpen, setAsistenciaOpen] = useState(false)
   const [maquinariaPresenciaOpen, setMaquinariaPresenciaOpen] = useState(false)
+  const [cargaHorariosOpen, setCargaHorariosOpen] = useState(false)
   const api = useMemo(
     () => (token && cid != null ? createSeguimientoApi(cid, token) : null),
     [cid, token],
@@ -217,6 +219,20 @@ export default function ModuloSeguimiento({ t, usuario, token, contratoId }) {
                 style={toolbarIconBtn(t)}
               >
                 <Users size={17} strokeWidth={2.3} aria-hidden />
+              </button>
+            )}
+            {permisosBitacora?.esDesarrollador && api && (
+              <button
+                type="button"
+                onClick={withTipHide(() => setCargaHorariosOpen(true))}
+                title="Carga masiva de horarios del personal"
+                data-cc-tooltip="Carga masiva de horarios"
+                data-cc-tooltip-variant="short"
+                aria-label="Carga masiva de horarios del personal"
+                data-testid="carga-horarios-btn"
+                style={toolbarIconBtn(t, { active: cargaHorariosOpen })}
+              >
+                <Grid3x3 size={17} strokeWidth={2.3} aria-hidden />
               </button>
             )}
             {permisosBitacora?.esDesarrollador && (
@@ -405,6 +421,14 @@ export default function ModuloSeguimiento({ t, usuario, token, contratoId }) {
         />
       )}
 
+      {cargaHorariosOpen && permisosBitacora?.esDesarrollador && api ? (
+        <BitacoraCargaHorariosModal
+          open={cargaHorariosOpen}
+          onClose={() => setCargaHorariosOpen(false)}
+          t={t}
+          api={api}
+        />
+      ) : null}
       <BitacoraHorasExtraExportModal
         open={horasExtraOpen}
         onClose={() => setHorasExtraOpen(false)}

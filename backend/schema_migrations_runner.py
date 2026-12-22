@@ -70,6 +70,8 @@ CRITICAL_MIGRATIONS = (
     "20261215140000_so_registros_backup_regla_excel.sql",
     # Varilla KG: Ancho = kg/m (3 dp) + respaldo ancho_backup_varilla_kg.
     "20261215180000_so_registros_varilla_ancho_kg_m.sql",
+    # Bitácora: carga masiva matricial de horarios (Desarrollador) + respaldo.
+    "20261222010000_bitacora_carga_horarios.sql",
 )
 
 _ENSURE_TABLE_SQL = """
