@@ -101,7 +101,10 @@ export default function BitacoraCargaHorariosModal({
   const rango = useMemo(() => rangoSeleccion(anchor, focus), [anchor, focus])
 
   const loadOpciones = useCallback(async () => {
-    if (!api?.getCargaHorariosOpciones) return
+    if (!api?.getCargaHorariosOpciones) {
+      setErr('Seleccione un contrato activo para cargar horarios.')
+      return
+    }
     setBusy(true)
     setErr('')
     try {
@@ -688,7 +691,19 @@ export default function BitacoraCargaHorariosModal({
                   const r = start + idx
                   return (
                     <tr key={fila.rrhh_trabajador_id} style={{ height: ROW_H }}>
-                      <td style={stickyTd(theme, 0, STICKY[0].w)}>{fila.nombre}</td>
+                      <td
+                        style={{ ...stickyTd(theme, 0, STICKY[0].w), cursor: 'pointer' }}
+                        title="Seleccionar este colaborador"
+                        onClick={() => {
+                          if (!fechas.length) return
+                          setAnchor({ r, c: 0 })
+                          setFocus({ r, c: fechas.length - 1 })
+                          setEditing(false)
+                          gridRef.current?.focus()
+                        }}
+                      >
+                        {fila.nombre}
+                      </td>
                       <td style={stickyTd(theme, STICKY[0].w, STICKY[1].w)}>
                         {fila.documento_tipo} {fila.documento_numero}
                       </td>
