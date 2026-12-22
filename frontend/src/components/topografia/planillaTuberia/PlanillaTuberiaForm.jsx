@@ -231,6 +231,9 @@ export default function PlanillaTuberiaForm({
     || String(planilla?.nivel2_estado || '') === 'Aprobado'
   )
   const editable = editablePerm && !sellada && !modoSoloLectura
+  /** Precios/ítems: permiso SICOE, también con la planilla aprobada. */
+  const puedeEditarPrecios = puedeAsignarItem && !modoSoloLectura
+  const tituloTopoBloqueada = sellada ? 'La planilla está aprobada' : undefined
   const comentarioInterventoria = String(planilla?.comentario_interventoria || '').trim()
   const adjuntosValidacion = (() => {
     const raw = planilla?.comentario_validacion_adjuntos
@@ -694,6 +697,27 @@ export default function PlanillaTuberiaForm({
   /** Un solo Guardar: cabecera/tramo + cartera en una operación atómica. */
   const guardar = async () => {
     if (!planilla?.id) return
+    if (sellada) {
+      if (!puedeEditarPrecios) {
+        setErr('Se requiere permiso de crear o editar el reporte de cantidades')
+        return
+      }
+      setBusy(true); setErr(''); setMsg('')
+      try {
+        const res = await api(`/planillas-tuberia/${planilla.id}/items-cobro`, {
+          method: 'PUT',
+          body: JSON.stringify({ version, sicoe_items_por_linea: itemsPorLinea }),
+        })
+        aplicarDetalle(res)
+        setMsg('Ítems de cobro guardados.')
+        await cargarLista()
+      } catch (e) {
+        setErr(typeof e.message === 'string' ? e.message : JSON.stringify(e.message))
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
     const vNom = validarNombrePlanilla(params.nombre, lista, planilla.id)
     if (!vNom.ok) {
       setErr(vNom.error)
@@ -1378,8 +1402,13 @@ export default function PlanillaTuberiaForm({
             justifyContent: 'flex-end',
           }}
         >
-          {editable && (
-            <AccionIcono title="Guardar" primary disabled={busy} onClick={guardar}>
+          {(editable || (sellada && puedeEditarPrecios && !modoSoloLectura)) && (
+            <AccionIcono
+              title={sellada ? 'Guardar ítems de cobro' : 'Guardar'}
+              primary
+              disabled={busy}
+              onClick={guardar}
+            >
               <svg {...ico}><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" /><polyline points="17 21 17 13 7 13 7 21" /><polyline points="7 3 7 8 15 8" /></svg>
             </AccionIcono>
           )}
@@ -1584,7 +1613,7 @@ export default function PlanillaTuberiaForm({
             { key: 'material', label: 'Material', width: '12%' },
           ],
           cells: [
-            <input key="nombre" disabled={!editable} value={params.nombre} onChange={(e) => setParams((p) => ({ ...p, nombre: e.target.value }))} style={sheet.cellInp} />,
+            <input key="nombre" disabled={!editable} title={tituloTopoBloqueada} value={params.nombre} onChange={(e) => setParams((p) => ({ ...p, nombre: e.target.value }))} style={sheet.cellInp} />,
             <div
               key="pk"
               data-pk-id-con-ojo
@@ -1592,7 +1621,7 @@ export default function PlanillaTuberiaForm({
             >
               <button
                 type="button"
-                disabled={!editable}
+                disabled={!editable} title={tituloTopoBloqueada}
                 onClick={() => setPkMapOpen(true)}
                 title={params.pk_id ? `PK ${params.pk_id}` : 'Seleccionar PK en el mapa'}
                 style={{
@@ -1643,17 +1672,17 @@ export default function PlanillaTuberiaForm({
             </div>,
             <input
               key="cost"
-              disabled={!editable}
+              disabled={!editable} title={tituloTopoBloqueada}
               value={params.costado}
               onChange={(e) => setParams((p) => ({ ...p, costado: e.target.value }))}
               placeholder="Desde mapa"
               title={params.costado ? `Costado: ${params.costado}` : 'Se diligencia al elegir PK en el mapa'}
               style={sheet.cellInp}
             />,
-            <input key="dia" type="number" step="any" disabled={!editable} value={params.diametro_m} onChange={(e) => setParams((p) => ({ ...p, diametro_m: e.target.value }))} style={sheet.cellInp} />,
-            <input key="esp" type="number" step="any" disabled={!editable} value={params.espesor_m} onChange={(e) => setParams((p) => ({ ...p, espesor_m: e.target.value }))} style={sheet.cellInp} />,
-            <input key="b" type="number" step="any" disabled={!editable} value={params.ancho_excavacion_m} onChange={(e) => setParams((p) => ({ ...p, ancho_excavacion_m: e.target.value }))} style={sheet.cellInp} />,
-            <select key="rel" disabled={!editable} value={params.relacion_atraque} onChange={(e) => setParams((p) => ({ ...p, relacion_atraque: e.target.value }))} style={sheet.cellSelect}>
+            <input key="dia" type="number" step="any" disabled={!editable} title={tituloTopoBloqueada} value={params.diametro_m} onChange={(e) => setParams((p) => ({ ...p, diametro_m: e.target.value }))} style={sheet.cellInp} />,
+            <input key="esp" type="number" step="any" disabled={!editable} title={tituloTopoBloqueada} value={params.espesor_m} onChange={(e) => setParams((p) => ({ ...p, espesor_m: e.target.value }))} style={sheet.cellInp} />,
+            <input key="b" type="number" step="any" disabled={!editable} title={tituloTopoBloqueada} value={params.ancho_excavacion_m} onChange={(e) => setParams((p) => ({ ...p, ancho_excavacion_m: e.target.value }))} style={sheet.cellInp} />,
+            <select key="rel" disabled={!editable} title={tituloTopoBloqueada} value={params.relacion_atraque} onChange={(e) => setParams((p) => ({ ...p, relacion_atraque: e.target.value }))} style={sheet.cellSelect}>
               {RELACIONES_ATRAQUE.map((r) => <option key={r} value={r}>{r}</option>)}
             </select>,
             ...(esAlc ? [
@@ -1662,7 +1691,7 @@ export default function PlanillaTuberiaForm({
                 type="number"
                 step="any"
                 min="0"
-                disabled={!editable}
+                disabled={!editable} title={tituloTopoBloqueada}
                 value={params.cama_triturado_m}
                 onChange={(e) => setParams((p) => ({ ...p, cama_triturado_m: e.target.value }))}
                 title="Cama de Triturado / cimentación (m)"
@@ -1675,7 +1704,7 @@ export default function PlanillaTuberiaForm({
                 step="any"
                 min="0"
                 required
-                disabled={!editable}
+                disabled={!editable} title={tituloTopoBloqueada}
                 value={params.traslapo_m}
                 onChange={(e) => setParams((p) => ({ ...p, traslapo_m: e.target.value }))}
                 title="Traslapo geotextil (m) — obligatorio en FILTRO; se suma al ancho promedio"
@@ -1683,7 +1712,7 @@ export default function PlanillaTuberiaForm({
                 style={sheet.cellInp}
               />,
             ]),
-            <input key="mat" disabled={!editable} value={params.material} onChange={(e) => setParams((p) => ({ ...p, material: e.target.value }))} style={sheet.cellInp} />,
+            <input key="mat" disabled={!editable} title={tituloTopoBloqueada} value={params.material} onChange={(e) => setParams((p) => ({ ...p, material: e.target.value }))} style={sheet.cellInp} />,
           ],
         },
         {
@@ -1695,10 +1724,10 @@ export default function PlanillaTuberiaForm({
             { key: 'este_abs_final', label: 'Este Abs Final' },
           ],
           cells: [
-            <input key="nIni" type="number" step="any" disabled={!editable} value={params.norte_abs_inicial} onChange={(e) => setParams((p) => ({ ...p, norte_abs_inicial: e.target.value }))} style={sheet.cellInp} />,
-            <input key="eIni" type="number" step="any" disabled={!editable} value={params.este_abs_inicial} onChange={(e) => setParams((p) => ({ ...p, este_abs_inicial: e.target.value }))} style={sheet.cellInp} />,
-            <input key="nFin" type="number" step="any" disabled={!editable} value={params.norte_abs_final} onChange={(e) => setParams((p) => ({ ...p, norte_abs_final: e.target.value }))} style={sheet.cellInp} />,
-            <input key="eFin" type="number" step="any" disabled={!editable} value={params.este_abs_final} onChange={(e) => setParams((p) => ({ ...p, este_abs_final: e.target.value }))} style={sheet.cellInp} />,
+            <input key="nIni" type="number" step="any" disabled={!editable} title={tituloTopoBloqueada} value={params.norte_abs_inicial} onChange={(e) => setParams((p) => ({ ...p, norte_abs_inicial: e.target.value }))} style={sheet.cellInp} />,
+            <input key="eIni" type="number" step="any" disabled={!editable} title={tituloTopoBloqueada} value={params.este_abs_inicial} onChange={(e) => setParams((p) => ({ ...p, este_abs_inicial: e.target.value }))} style={sheet.cellInp} />,
+            <input key="nFin" type="number" step="any" disabled={!editable} title={tituloTopoBloqueada} value={params.norte_abs_final} onChange={(e) => setParams((p) => ({ ...p, norte_abs_final: e.target.value }))} style={sheet.cellInp} />,
+            <input key="eFin" type="number" step="any" disabled={!editable} title={tituloTopoBloqueada} value={params.este_abs_final} onChange={(e) => setParams((p) => ({ ...p, este_abs_final: e.target.value }))} style={sheet.cellInp} />,
           ],
         },
       ]}
@@ -1862,7 +1891,7 @@ export default function PlanillaTuberiaForm({
                     <input
                       type="text"
                       inputMode="decimal"
-                      disabled={!editable}
+                      disabled={!editable} title={tituloTopoBloqueada}
                       value={f[k]}
                       data-cartera-row={idx}
                       data-cartera-col={colIdx}
@@ -2075,7 +2104,7 @@ export default function PlanillaTuberiaForm({
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, width: '100%' }}>
                               {!esObsLibre && <span>Otros:</span>}
                               <input
-                                disabled={!editable}
+                                disabled={!editable} title={tituloTopoBloqueada}
                                 value={ov?.nombre ?? ''}
                                 placeholder="____"
                                 onChange={(e) => setOverrideCantidad(n.codigo, { nombre: e.target.value })}
@@ -2114,9 +2143,9 @@ export default function PlanillaTuberiaForm({
                             ui={ui}
                             t={ui.t}
                             item={itemsPorLinea[`cantidades:${String(n.codigo || '').toUpperCase()}`]}
-                            disabled={!editable || !puedeAsignarItem}
+                            disabled={!puedeEditarPrecios}
                             tituloPermiso={
-                              puedeAsignarItem
+                              puedeEditarPrecios
                                 ? ''
                                 : 'Se requiere permiso de crear o editar el reporte de cantidades'
                             }
@@ -2134,7 +2163,7 @@ export default function PlanillaTuberiaForm({
                                 type="number"
                                 step="0.0001"
                                 inputMode="decimal"
-                                disabled={!editable}
+                                disabled={!editable} title={tituloTopoBloqueada}
                                 value={cellValCant(n, k)}
                                 onChange={(e) => setOverrideCantidad(n.codigo, { [k]: e.target.value })}
                                 style={inpStyle}
@@ -2147,7 +2176,7 @@ export default function PlanillaTuberiaForm({
                         <td style={{ ...tdResumenCalc, padding: 2, textAlign: 'left' }}>
                           {(n.codigo === 'EXC_ROC' || esOtros) ? (
                             <select
-                              disabled={!editable}
+                              disabled={!editable} title={tituloTopoBloqueada}
                               value={descontarDe || ''}
                               title="Descontar el volumen (L×A×E) de una línea del Resumen"
                               onChange={(e) => setOverrideCantidad(n.codigo, {
@@ -2288,7 +2317,7 @@ export default function PlanillaTuberiaForm({
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, width: '100%' }}>
                         <span>Otros:</span>
                         <input
-                          disabled={!editable}
+                          disabled={!editable} title={tituloTopoBloqueada}
                           value={ov?.nombre ?? ''}
                           placeholder="____"
                           onChange={(e) => setOverrideDescuento(d.codigo, { nombre: e.target.value })}
@@ -2335,7 +2364,7 @@ export default function PlanillaTuberiaForm({
                           type="number"
                           step="0.0001"
                           inputMode="decimal"
-                          disabled={!editable}
+                          disabled={!editable} title={tituloTopoBloqueada}
                           value={cellValDesc(d, k)}
                           onChange={(e) => setOverrideDescuento(d.codigo, { [k]: e.target.value })}
                           style={inpStyle}

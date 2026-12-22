@@ -99,8 +99,29 @@ def _perm(user, accion: str, contrato_id=None) -> None:
 
 
 def _assert_editable(p: dict) -> None:
-    if (p.get("estado") or "").lower() in ("cerrado", "validado"):
-        raise HTTPException(409, "Planilla cerrada/validada: no editable.")
+    """Bloquea datos de topografía de una planilla aprobada. No aplica a precios ni reportes."""
+    if _planilla_tuberia_sellada(p):
+        raise HTTPException(409, "Planilla aprobada: los datos de topografía no se editan.")
+
+
+def _fecha_hora_colombia() -> str:
+    """Fecha y hora de Colombia, sin fracciones de segundo."""
+    try:
+        from zoneinfo import ZoneInfo
+        ahora = datetime.now(ZoneInfo("America/Bogota"))
+    except Exception:
+        ahora = datetime.now(timezone.utc)
+    return ahora.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _calculo_para_vinculo_reporte(planilla: dict, filas: list, descuentos: list) -> dict:
+    """En planilla aprobada usa la instantánea congelada; no recalcula ni la reescribe."""
+    if _planilla_tuberia_sellada(planilla):
+        from topografia_planilla_tuberia_motor import snapshot_completo
+        snap = planilla.get("calculo_snapshot")
+        if snapshot_completo(snap):
+            return dict(snap)
+    return _calcular(planilla, filas, descuentos)
 
 
 def _firma_nivel_ya_registrada(row: dict, nivel: int) -> bool:
@@ -209,6 +230,12 @@ class CarteraBody(BaseModel):
     material: Optional[str] = None
     norte_ref: Optional[float] = None
     este_ref: Optional[float] = None
+
+
+class ItemsCobroBody(BaseModel):
+    """Solo ítems de cobro. No toca cartera, cálculo, firmas ni instantánea."""
+    version: int
+    sicoe_items_por_linea: dict[str, Any] = Field(default_factory=dict)
 
 
 class EvidenciaBody(BaseModel):
@@ -1507,6 +1534,67 @@ def obtener(contrato_id: int, planilla_id: str, current_user=Depends(get_current
     _require_contract_access(current_user, contrato_id)
     _perm(current_user, "ver", contrato_id)
     return _detalle(contrato_id, planilla_id)
+
+
+@router.put("/{contrato_id}/planillas-tuberia/{planilla_id}/items-cobro")
+def guardar_items_cobro(
+    contrato_id: int,
+    planilla_id: str,
+    body: ItemsCobroBody,
+    current_user=Depends(get_current_user),
+):
+    """Guarda solo los ítems de cobro. Vale también con la planilla aprobada.
+
+    No modifica cartera, cantidades, firmas ni ``calculo_snapshot``.
+    No sincroniza cantidades hacia registros SICOE.
+    """
+    _require_contract_access(current_user, contrato_id)
+    _perm(current_user, "ver", contrato_id)
+    p = _row("topo_planillas_tuberia", id=planilla_id, contrato_id=contrato_id)
+    if not p:
+        raise HTTPException(404, "Planilla no encontrada")
+    _assert_version(p, body.version)
+    if not _usuario_puede_asignar_item(current_user, contrato_id):
+        raise HTTPException(
+            403,
+            "Solo quien puede crear o editar el reporte de cantidades puede asignar el ítem de cobro.",
+        )
+    from topografia_planilla_sicoe_enlace import (
+        items_cambiaron,
+        normalizar_items_por_linea,
+    )
+    prev_meta = p.get("meta_cabecera") if isinstance(p.get("meta_cabecera"), dict) else {}
+    nuevos = normalizar_items_por_linea(body.sicoe_items_por_linea)
+    if not items_cambiaron(prev_meta.get("sicoe_items_por_linea"), nuevos):
+        return _detalle(contrato_id, planilla_id, persist_sicoe_links=False)
+    new_meta = {**prev_meta, "sicoe_items_por_linea": nuevos}
+    snap_antes = p.get("calculo_snapshot")
+    firmas_antes = p.get("firmas")
+    estado_antes = p.get("estado")
+    supabase.table("topo_planillas_tuberia").update({
+        "meta_cabecera": new_meta,
+        "updated_at": _now(),
+        "version": int(p.get("version") or 1) + 1,
+    }).eq("id", planilla_id).eq("contrato_id", int(contrato_id)).execute()
+    despues = _row("topo_planillas_tuberia", id=planilla_id, contrato_id=contrato_id) or {}
+    if despues.get("calculo_snapshot") != snap_antes or despues.get("firmas") != firmas_antes:
+        logger.error("items-cobro alteró snapshot o firmas planilla=%s", planilla_id)
+    if str(despues.get("estado") or "") != str(estado_antes or ""):
+        logger.error("items-cobro alteró estado planilla=%s", planilla_id)
+    detalle_audit = {"ambito": "items_cobro"}
+    if _planilla_tuberia_sellada(p):
+        detalle_audit["planilla_aprobada"] = True
+        detalle_audit["fecha_hora_colombia"] = _fecha_hora_colombia()
+    _audit(
+        contrato_id,
+        planilla_id,
+        "ASIGNAR_ITEMS",
+        current_user,
+        detalle_audit,
+        valor_anterior={"sicoe_items_por_linea": prev_meta.get("sicoe_items_por_linea")},
+        valor_nuevo={"sicoe_items_por_linea": nuevos},
+    )
+    return _detalle(contrato_id, planilla_id, persist_sicoe_links=False)
 
 
 @router.put("/{contrato_id}/planillas-tuberia/{planilla_id}/params")
@@ -2884,7 +2972,7 @@ def crear_reporte_sicoe_desde_planilla(
         raise HTTPException(422, "Guarde la cartera de campo con datos antes de crear el reporte.")
 
     try:
-        calc = _calcular(p, filas, _descuentos(planilla_id))
+        calc = _calculo_para_vinculo_reporte(p, filas, _descuentos(planilla_id))
     except HTTPException as exc:
         raise HTTPException(
             422,
@@ -3358,6 +3446,10 @@ def crear_reporte_sicoe_desde_planilla(
             "reporte_id": reporte_id,
             "numero_reporte": reporte.get("numero_reporte"),
             "n_registros": len(inserted) or len(rows_ins),
+            **(
+                {"planilla_aprobada": True, "fecha_hora_colombia": _fecha_hora_colombia()}
+                if _planilla_tuberia_sellada(p) else {}
+            ),
         },
         valor_anterior=snapshot_planilla_tuberia(p),
     )
@@ -3482,7 +3574,7 @@ def asociar_reporte_sicoe_existente(
         raise HTTPException(422, "Guarde la cartera de campo con datos antes de asociar el reporte.")
 
     try:
-        calc = _calcular(p, filas, _descuentos(planilla_id))
+        calc = _calculo_para_vinculo_reporte(p, filas, _descuentos(planilla_id))
     except HTTPException as exc:
         raise HTTPException(
             422,
@@ -3514,16 +3606,18 @@ def asociar_reporte_sicoe_existente(
     regs = supabase_execute(
         lambda: (
             supabase.table("so_registros")
-            .select(
-                "id,numero_registro,nombre,foto_url,"
-                "grafico_url,grafico_numero,grafico_descripcion,graficos_historial"
-            )
+            .select("*")
             .eq("contrato_id", int(contrato_id))
             .eq("reporte_id", reporte_id)
             .execute()
             .data
         )
     ) or []
+    planilla_aprobada = _planilla_tuberia_sellada(p)
+
+    def _registro_intocable(reg: Optional[dict]) -> bool:
+        """Planilla aprobada: no modificar registros ya sellados en SICOE."""
+        return bool(planilla_aprobada and reg and _registro_sellado_sync(reg, contrato_id))
 
     reporte_ya_tiene_grafico = any(_registro_sicoe_tiene_grafico(r) for r in regs)
     n_graf = 0
@@ -3570,18 +3664,21 @@ def asociar_reporte_sicoe_existente(
             "modificado_por_reg": uid,
         }
         _so_registro_normalizar_graficos_historial(patch_graf)
-        if regs:
+        regs_graf = [r for r in regs if not _registro_intocable(r)]
+        if regs_graf:
             try:
+                ids_graf = [int(r["id"]) for r in regs_graf if r.get("id") is not None]
                 supabase_execute(
                     lambda: (
                         supabase.table("so_registros")
                         .update(patch_graf)
                         .eq("contrato_id", int(contrato_id))
                         .eq("reporte_id", int(reporte_id))
+                        .in_("id", ids_graf)
                         .execute()
                     )
                 )
-                n_graf = len(regs)
+                n_graf = len(ids_graf)
             except Exception as exc:
                 logger.exception("asociar grafico masivo reporte=%s: %s", reporte_id, exc)
                 raise HTTPException(
@@ -3612,7 +3709,7 @@ def asociar_reporte_sicoe_existente(
         scope = str(line.get("_origen_tabla") or "").strip()
         codigo = str(line.get("_origen_codigo") or "").strip()
         fotos_linea = list((evidencias.get(scope) or {}).get(codigo) or [])
-        if not fotos_linea:
+        if not fotos_linea or _registro_intocable(reg):
             continue
         content, mime = _bytes_desde_evidencia_foto(fotos_linea[0])
         if not content:
@@ -3828,6 +3925,10 @@ def asociar_reporte_sicoe_existente(
             "reporte_id": reporte_id,
             "numero_reporte": reporte.get("numero_reporte"),
             "n_registros_creados": n_creados,
+            **(
+                {"planilla_aprobada": True, "fecha_hora_colombia": _fecha_hora_colombia()}
+                if _planilla_tuberia_sellada(p) else {}
+            ),
         },
         valor_anterior=snapshot_planilla_tuberia(p),
     )
