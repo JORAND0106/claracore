@@ -3916,7 +3916,7 @@ def _fetch_dashboard_resumen_from_vm(contrato_id: int, campo_max: str, niveles_a
 # Sin caché, cada llamada es un round-trip a Supabase (remoto) y multiplica la latencia.
 # cid → (monotonic_ts, niveles_activos, roles_por_nivel_raw)
 _NIVELES_ACTIVOS_CACHE: Dict[int, Tuple[float, List[int], Dict[int, int]]] = {}
-_NIVELES_ACTIVOS_TTL_S = 60.0
+_NIVELES_ACTIVOS_TTL_S = 8.0
 
 
 def _invalidar_cache_niveles_contrato(contrato_id: Optional[int] = None) -> None:
@@ -4676,20 +4676,55 @@ def _get_prereq_nivel_activo(campo_nivel: str, contrato_id: int) -> Optional[tup
     """
     Devuelve el prerrequisito real según niveles activos del contrato.
     Si el nivel anterior inmediato no está activo, busca el anterior activo.
+    None = este nivel es el primero activo: no exige validación previa.
     """
-    niveles_activos = _get_niveles_activos_contrato(contrato_id)
-    num_map = {v: k for k, v in NIVEL_VALIDACION_NUM_A_CAMPO.items()}
-    nivel_num = num_map.get(campo_nivel)
-    if nivel_num is None:
-        return None
-    anteriores = sorted([n for n in niveles_activos if n < nivel_num], reverse=True)
-    if not anteriores:
-        return None
-    nivel_previo = anteriores[0]
-    campo_previo = NIVEL_VALIDACION_NUM_A_CAMPO.get(nivel_previo)
-    if not campo_previo:
-        return None
-    return (campo_previo, "Aprobado")
+    from sicoe_prereq_niveles import prereq_nivel_activo
+
+    return prereq_nivel_activo(campo_nivel, _get_niveles_activos_contrato(contrato_id))
+
+
+def _sicoe_raise_si_nivel_inactivo(nivel: int, contrato_id: int) -> None:
+    activos = _get_niveles_activos_contrato(contrato_id)
+    if int(nivel) not in set(int(x) for x in activos):
+        raise HTTPException(
+            status_code=422,
+            detail=f"El contrato no tiene activo el nivel {int(nivel)} de validación.",
+        )
+
+
+def _sicoe_registro_cumple_prereq_validar(reg: dict, nivel: int, contrato_id: int) -> bool:
+    """True si no hay nivel previo activo, o ese previo está Aprobado. No modifica historial."""
+    from sicoe_prereq_niveles import registro_cumple_prereq_validar
+
+    return registro_cumple_prereq_validar(
+        reg,
+        nivel,
+        _get_niveles_activos_contrato(contrato_id),
+        norm_estado=_matriz_validacion_norm_estado,
+    )
+
+
+def _sicoe_raise_si_prereq_validar(reg: dict, nivel: int, contrato_id: int) -> None:
+    if _sicoe_registro_cumple_prereq_validar(reg, nivel, contrato_id):
+        return
+    campo = NIVEL_VALIDACION_NUM_A_CAMPO.get(int(nivel))
+    prereq = _get_prereq_nivel_activo(campo, contrato_id) if campo else None
+    prev_n = None
+    if prereq:
+        num_map = {v: k for k, v in NIVEL_VALIDACION_NUM_A_CAMPO.items()}
+        prev_n = num_map.get(prereq[0])
+    if prev_n is not None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"El registro debe estar Aprobado en el Nivel {prev_n} "
+                f"(nivel previo activo) antes de validar en Nivel {int(nivel)}."
+            ),
+        )
+    raise HTTPException(
+        status_code=422,
+        detail=f"El registro no cumple el nivel previo activo para validar en Nivel {int(nivel)}.",
+    )
 
 
 def _sicoe_matriz_prereqs_activos_para_campo(campo_nivel: str, contrato_id: int) -> List[tuple]:
@@ -4736,8 +4771,12 @@ def _so_registros_q_y_capas_validacion(
         )
         if contrato_id is not None:
             try:
-                for prereq in _sicoe_matriz_prereqs_activos_para_campo(fld, int(contrato_id)):
-                    q = q.eq(prereq[0], prereq[1])
+                n_capa = _sicoe_nivel_num_desde_campo(fld)
+                na_capa = _get_niveles_activos_contrato(int(contrato_id))
+                # Nivel desactivado: filtro de historial, sin exigir la cadena vigente.
+                if n_capa is None or n_capa in set(int(x) for x in na_capa):
+                    for prereq in _sicoe_matriz_prereqs_activos_para_campo(fld, int(contrato_id)):
+                        q = q.eq(prereq[0], prereq[1])
             except (TypeError, ValueError):
                 pass
         else:
@@ -25803,7 +25842,8 @@ def _sicoe_registro_cumple_capa_matriz(reg: dict, capa: dict, contrato_id: int) 
     n = _sicoe_nivel_num_desde_campo(fld)
     n_min = min(na) if na else 1
 
-    if n is not None and n > n_min:
+    # Nivel desactivado: consulta de historial por el estado guardado, sin cadena vigente.
+    if n is not None and n in set(int(x) for x in na) and n > n_min:
         if not _matriz_prereqs_aprobados(reg, na, n):
             return False
 
@@ -39931,17 +39971,15 @@ def _put_validar_nivel_sicoe_alto(
         campo = NIVEL_VALIDACION_NUM_A_CAMPO.get(nivel)
         if not campo:
             raise HTTPException(status_code=500, detail="Mapa de nivel inconsistente.")
-        # Misma regla que filtros / `_so_registros_q_y_capas_validacion`: nivel previo *activo* en el contrato
-        # (p. ej. [1,2,4] → validar N4 exige N2 aprobado, no N3).
-        prereq = _get_prereq_nivel_activo(campo, contrato_id) or CARGO_NIVEL_PRERREQUISITO.get(campo)
-        if not prereq:
-            raise HTTPException(status_code=500, detail="Sin prerrequisito para este nivel.")
-        prev_f, prev_ok = prereq
+        # Nivel previo *activo* (salta desactivados). Sin previo activo: valida directo.
+        prereq = _get_prereq_nivel_activo(campo, contrato_id)
+        prev_f = prereq[0] if prereq else None
 
         def _get():
+            cols = f"capitulo,competencia,item_numero,{campo},cantidad_alerta_nivel_max_previo,{SICOE_SELECT_NIVELES_ESTADO}"
             return (
                 supabase.table("so_registros")
-                .select(f"capitulo,competencia,item_numero,{prev_f},{campo},cantidad_alerta_nivel_max_previo")
+                .select(cols)
                 .eq("id", registro_id)
                 .eq("contrato_id", contrato_id)
                 .limit(1)
@@ -39960,11 +39998,8 @@ def _put_validar_nivel_sicoe_alto(
                 status_code=400,
                 detail=f"El registro ya está aprobado en Nivel {nivel}. Use el flujo de reversión para modificar la validación.",
             )
-        if r0.get(prev_f) != prev_ok:
-            raise HTTPException(
-                status_code=422,
-                detail=f"El registro debe estar {prev_ok} en el nivel previo antes de validar en Nivel {nivel}.",
-            )
+        _sicoe_raise_si_prereq_validar(r0, nivel, contrato_id)
+        _ = prev_f
         _sicoe_raise_si_item_no_aprobado_ultimo_nivel(contrato_id, nivel, body.estado, r0)
 
         prev_audit = _so_registro_fetch_validacion_audit(contrato_id, registro_id) or {}
@@ -40082,6 +40117,7 @@ def _encabezado_nivel_con_rol(nivel: int, rol_id: Optional[int], rol_nombre: Opt
 def sicoe_obra_niveles_validacion(contrato_id: int, current_user=Depends(get_current_user)):
     """Niveles activos + mapa rol→nivel del contrato (`contrato_niveles_validacion`)."""
     _ = current_user
+    _invalidar_cache_niveles_contrato(contrato_id)
     ma, roles_raw = _get_contrato_niveles_cfg(contrato_id)
     rpm = _roles_por_nivel_efectivo(roles_raw)
     mx = max(ma) if ma else 3
@@ -40212,6 +40248,7 @@ def validar_nivel1(contrato_id: int, registro_id: int, body: ValidarNivel1Body,
     try:
         autor_id = int(current_user.get("sub") or current_user.get("id", 0))
         _require_sicoe_puede_validar_nivel(current_user, autor_id, 1, contrato_id)
+        _sicoe_raise_si_nivel_inactivo(1, contrato_id)
         def _get_n3():
             return supabase.table("so_registros").select(
                 f"contrato_id,capitulo,competencia,item_numero,{SICOE_SELECT_NIVELES_ESTADO},reporte_id,cantidad_alerta_nivel_max_previo"
@@ -40318,11 +40355,7 @@ def patch_objeto_pago_sub(
                 status_code=400,
                 detail="El registro está aprobado en el último nivel de validación del contrato y no puede modificarse por esta vía.",
             )
-        if rows[0].get("nivel1_estado") != "Aprobado":
-            raise HTTPException(
-                status_code=422,
-                detail="El registro debe estar aprobado por Nivel 1 antes de marcar objeto de pago.",
-            )
+        _sicoe_raise_si_prereq_validar(rows[0], 2, contrato_id)
 
         prev_audit = _so_registro_fetch_validacion_audit(contrato_id, registro_id) or {}
 
@@ -40368,7 +40401,7 @@ def validar_nivel2(contrato_id: int, registro_id: int, body: ValidarNivel2Body,
     try:
         autor_id = int(current_user.get("sub") or current_user.get("id", 0))
         _require_sicoe_puede_validar_nivel(current_user, autor_id, 2, contrato_id)
-        # Verificar nivel1
+        _sicoe_raise_si_nivel_inactivo(2, contrato_id)
         def _get():
             return supabase.table("so_registros")\
                 .select(f"contrato_id,capitulo,competencia,item_numero,{SICOE_SELECT_NIVELES_ESTADO},reporte_id,cantidad_alerta_nivel_max_previo").eq("id", registro_id)\
@@ -40383,9 +40416,7 @@ def validar_nivel2(contrato_id: int, registro_id: int, body: ValidarNivel2Body,
                 status_code=400,
                 detail="El registro está aprobado en el último nivel de validación del contrato y no puede modificarse por esta vía.",
             )
-        if rows[0].get("nivel1_estado") != "Aprobado":
-            raise HTTPException(status_code=422,
-                detail="El registro debe estar aprobado por Nivel 1 primero.")
+        _sicoe_raise_si_prereq_validar(rows[0], 2, contrato_id)
 
         estado_real = body.estado
         if body.estado == "No Objeto de Cobro":
@@ -40696,6 +40727,7 @@ def validar_nivel_masivo_por_filtro(
                 actualizados += 1
 
         elif nivel == 2:
+            _sicoe_raise_si_nivel_inactivo(2, contrato_id)
             exige_topo_n2 = marcar == "Aprobado" and _sicoe_exige_topografia_para_aprobar_nivel2(contrato_id)
             rep_ids_topo = [
                 int(r["reporte_id"])
@@ -40709,7 +40741,7 @@ def validar_nivel_masivo_por_filtro(
                 if _registro_nivel_max_aprobado(row, contrato_id):
                     omitidos_precondicion += 1
                     continue
-                if (row.get("nivel1_estado") or "") != "Aprobado":
+                if not _sicoe_registro_cumple_prereq_validar(row, 2, contrato_id):
                     omitidos_precondicion += 1
                     continue
                 if exige_topo_n2:
@@ -40795,12 +40827,13 @@ def validar_nivel_masivo_por_filtro(
                 actualizados += 1
 
         elif nivel == 3:
+            _sicoe_raise_si_nivel_inactivo(3, contrato_id)
             for row in candidatos:
                 rid = int(row["id"])
                 if (row.get("nivel3_estado") or "") == "Aprobado" and marcar != "Aprobado":
                     omitidos_precondicion += 1
                     continue
-                if (row.get("nivel2_estado") or "") != "Aprobado":
+                if not _sicoe_registro_cumple_prereq_validar(row, 3, contrato_id):
                     omitidos_precondicion += 1
                     continue
                 if _sicoe_omitir_si_item_no_aprobado_ultimo_nivel(
@@ -40886,17 +40919,13 @@ def validar_nivel_masivo_por_filtro(
                     detail=f"El contrato no tiene activo el nivel {nivel} de validación.",
                 )
             campo = NIVEL_VALIDACION_NUM_A_CAMPO[nivel]
-            prereq_m = _get_prereq_nivel_activo(campo, contrato_id) or CARGO_NIVEL_PRERREQUISITO.get(campo)
-            if not prereq_m:
-                raise HTTPException(status_code=500, detail="Sin prerrequisito para nivel masivo.")
-            prev_field, prev_ok = prereq_m
             u_key, f_key = _sicoe_campo_usuario_fecha_desde_estado(campo)
             for row in candidatos:
                 rid = int(row["id"])
                 if (row.get(campo) or "") == "Aprobado" and marcar != "Aprobado":
                     omitidos_precondicion += 1
                     continue
-                if (row.get(prev_field) or "") != prev_ok:
+                if not _sicoe_registro_cumple_prereq_validar(row, nivel, contrato_id):
                     omitidos_precondicion += 1
                     continue
                 if _sicoe_omitir_si_item_no_aprobado_ultimo_nivel(
@@ -48509,6 +48538,7 @@ def validar_masivo_nivel1(contrato_id: int, reporte_id: int, body: ValidarMasivo
     try:
         autor_id = int(current_user.get("sub") or current_user.get("id", 0))
         _require_sicoe_puede_validar_nivel(current_user, autor_id, 1, contrato_id)
+        _sicoe_raise_si_nivel_inactivo(1, contrato_id)
         actualizados = 0
         omitidos_precondicion = 0
         omitidos_item_detalle: List[dict] = []
@@ -48678,6 +48708,7 @@ def validar_masivo_nivel2(contrato_id: int, reporte_id: int, body: ValidarMasivo
     try:
         autor_id = int(current_user.get("sub") or current_user.get("id", 0))
         _require_sicoe_puede_validar_nivel(current_user, autor_id, 2, contrato_id)
+        _sicoe_raise_si_nivel_inactivo(2, contrato_id)
         actualizados = 0
         omitidos_precondicion = 0
         omitidos_topografia = 0
@@ -48736,7 +48767,7 @@ def validar_masivo_nivel2(contrato_id: int, reporte_id: int, body: ValidarMasivo
                 omitidos_precondicion += 1
                 continue
             rinfo = reg_by_id.get(rid)
-            if not rinfo or rinfo.get("nivel1_estado") != "Aprobado":
+            if not rinfo or not _sicoe_registro_cumple_prereq_validar(rinfo, 2, contrato_id):
                 omitidos_precondicion += 1
                 continue
             if rinfo.get("nivel2_objeto_pago_sub"):
@@ -48855,6 +48886,7 @@ def validar_masivo_nivel3(contrato_id: int, reporte_id: int, body: ValidarMasivo
     try:
         autor_id = int(current_user.get("sub") or current_user.get("id", 0))
         _require_sicoe_puede_validar_nivel(current_user, autor_id, 3, contrato_id)
+        _sicoe_raise_si_nivel_inactivo(3, contrato_id)
         actualizados = 0
         omitidos_precondicion = 0
         excluidos_objeto_pago_sub = 0
@@ -48873,7 +48905,7 @@ def validar_masivo_nivel3(contrato_id: int, reporte_id: int, body: ValidarMasivo
             def _get(rid=reg_id):
                 return supabase.table("so_registros")\
                     .select(
-                        "id, capitulo, item_numero, nivel2_estado, nivel3_estado, nivel2_objeto_pago_sub"
+                        f"id, capitulo, item_numero, nivel2_objeto_pago_sub, {SICOE_SELECT_NIVELES_ESTADO}"
                     ).eq("id", rid)\
                     .eq("contrato_id", contrato_id).limit(1).execute().data
             rows = supabase_execute(_get)
@@ -48884,7 +48916,7 @@ def validar_masivo_nivel3(contrato_id: int, reporte_id: int, body: ValidarMasivo
             if row0.get("nivel2_objeto_pago_sub"):
                 excluidos_objeto_pago_sub += 1
                 continue
-            if row0.get("nivel2_estado") != "Aprobado":
+            if not _sicoe_registro_cumple_prereq_validar(row0, 3, contrato_id):
                 omitidos_precondicion += 1
                 continue
             if row0.get("nivel3_estado") == "Aprobado" and body.estado != "Aprobado":

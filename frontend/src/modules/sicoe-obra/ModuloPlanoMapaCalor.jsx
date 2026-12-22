@@ -603,22 +603,30 @@ export default function ModuloPlanoMapaCalor({
       .then((r) => (r.ok ? r.json() : []))
       .then((d) => setFiltroSubcList(Array.isArray(d) ? d : []))
       .catch(() => setFiltroSubcList([]))
-    fetch(`${API_BASE}/sicoe-obra/${contratoId}/niveles-validacion`, { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!d) return
-        const na = Array.isArray(d.niveles_activos)
-          ? d.niveles_activos.map(Number).filter((n) => n >= 1 && n <= 6)
-          : []
-        if (na.length) setNivelesDisponibles(na)
-        const enc = {}
-        const rows = Array.isArray(d.niveles) ? d.niveles : (Array.isArray(d) ? d : [])
-        for (const row of rows) {
-          if (row?.nivel != null) enc[row.nivel] = row.encabezado || row.nombre || `Nivel ${row.nivel}`
-        }
-        setEncabezadoPorNivel(enc)
-      })
-      .catch(() => {})
+    const cargarNiveles = () => {
+      fetch(`${API_BASE}/sicoe-obra/${contratoId}/niveles-validacion`, { headers: hdrs })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!d) return
+          const na = Array.isArray(d.niveles_activos)
+            ? d.niveles_activos.map(Number).filter((n) => n >= 1 && n <= 6)
+            : []
+          if (na.length) setNivelesDisponibles(na)
+          const enc = {}
+          const rows = Array.isArray(d.niveles) ? d.niveles : (Array.isArray(d) ? d : [])
+          for (const row of rows) {
+            if (row?.nivel != null) enc[row.nivel] = row.encabezado || row.nombre || `Nivel ${row.nivel}`
+          }
+          setEncabezadoPorNivel(enc)
+        })
+        .catch(() => {})
+    }
+    cargarNiveles()
+    const ivNiv = setInterval(cargarNiveles, 12000)
+    const onVisNiv = () => {
+      if (document.visibilityState === 'visible') cargarNiveles()
+    }
+    document.addEventListener('visibilitychange', onVisNiv)
 
     let cancelled = false
     getContratoPlanoGeojson(API_BASE, contratoId, token)
@@ -639,7 +647,11 @@ export default function ModuloPlanoMapaCalor({
           setCentroContrato(null)
         }
       })
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      clearInterval(ivNiv)
+      document.removeEventListener('visibilitychange', onVisNiv)
+    }
   }, [contratoId, token])
 
   // Cambio de contrato / capas iniciales (firma estable de capas)
@@ -1595,6 +1607,7 @@ export default function ModuloPlanoMapaCalor({
         estadosReporte={estadosReporte}
         etiquetasValidacion={ETIQUETAS_VALIDACION}
         nivelesDisponibles={nivelesDisponibles}
+        nivelesCapasFiltro={[1, 2, 3, 4, 5, 6]}
         encabezadoPorNivel={encabezadoPorNivel}
         filtroSubcList={filtroSubcList}
         busquedaRealizada={busquedaRealizada}

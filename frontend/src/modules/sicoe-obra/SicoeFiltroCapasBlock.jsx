@@ -13,6 +13,7 @@ export default function SicoeFiltroCapasBlock({
   capaTemp,
   onCapaTempChange,
   nivelesDisponibles,
+  nivelesActivos = null,
   encabezadoPorNivel,
   estiloChipCapa,
   onPedirCombinacion: _onPedirCombinacion,
@@ -66,9 +67,14 @@ export default function SicoeFiltroCapasBlock({
             style={inp}
           >
             <option value="">—</option>
-            {nivelesDisponibles.map((n) => (
-              <option key={n} value={n}>{encabezadoPorNivel[n] || `Nivel ${n}`}</option>
-            ))}
+            {nivelesDisponibles.map((n) => {
+              const activos = Array.isArray(nivelesActivos) ? nivelesActivos.map(Number) : null
+              const inactivo = activos && !activos.includes(Number(n))
+              const base = encabezadoPorNivel[n] || `Nivel ${n}`
+              return (
+                <option key={n} value={n}>{inactivo ? `${base} (inactivo)` : base}</option>
+              )
+            })}
           </select>
         </div>
         <div style={{ flex: '1 1 140px', minWidth: 120 }}>
@@ -128,7 +134,12 @@ export default function SicoeFiltroCapasBlock({
               key={`${i}-${c.nivel}-${c.estado}`}
               style={{ ...st, borderRadius: 6, padding: '4px 8px', fontSize: 'var(--cc-caption)', display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
-              {(c.nivel != null ? (encabezadoPorNivel[c.nivel] || `N${c.nivel}`) : c.cargo_nombre)}: {c.estado}
+              {(() => {
+                const lab = c.nivel != null ? (encabezadoPorNivel[c.nivel] || `N${c.nivel}`) : c.cargo_nombre
+                const activos = Array.isArray(nivelesActivos) ? nivelesActivos.map(Number) : null
+                const inactivo = c.nivel != null && activos && !activos.includes(Number(c.nivel))
+                return `${lab}${inactivo ? ' (inactivo)' : ''}`
+              })()}: {c.estado}
               <button
                 type="button"
                 onClick={() => quitarCapa(i)}
