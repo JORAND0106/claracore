@@ -39,6 +39,125 @@ function itemDeLineaPreview(linea, items) {
   return padre ? map[padre] : null
 }
 
+export function origenLineaPreview(linea) {
+  const codigo = String(linea?.codigo || '').trim().toUpperCase()
+  const scope = String(linea?.scope || 'cantidades').trim().toLowerCase() || 'cantidades'
+  return codigo ? `${scope}:${codigo}` : ''
+}
+
+export function competenciaLimpia(valor) {
+  const s = String(valor || '').trim()
+  return s || ''
+}
+
+/** Descuento: misma competencia que la línea de cantidad de la que descuenta. */
+export function competenciaDeLineaPreview(linea, compsPorOrigen, items) {
+  const map = compsPorOrigen && typeof compsPorOrigen === 'object' ? compsPorOrigen : {}
+  const scope = String(linea?.scope || 'cantidades').trim().toLowerCase()
+  if (scope === 'descuentos') {
+    const padre = padreDeDescuento(linea?.codigo, linea?.item_cant_codigo)
+    return competenciaLimpia(padre ? map[padre] : '')
+  }
+  const origen = origenLineaPreview(linea)
+  const propia = competenciaLimpia(origen ? map[origen] : '')
+  if (propia) return propia
+  const item = itemDeLineaPreview(linea, items)
+  return competenciaLimpia(item?.competencia)
+}
+
+export function lineasSinCompetencia(lineas, compsPorOrigen, items) {
+  const faltan = []
+  for (const l of lineas || []) {
+    if (competenciaDeLineaPreview(l, compsPorOrigen, items)) continue
+    faltan.push({
+      origen: origenLineaPreview(l),
+      nombre: l?.nombre || l?.codigo || 'línea',
+    })
+  }
+  return faltan
+}
+
+export function mensajeFaltanCompetencias(faltan) {
+  const nombres = (faltan || []).map((f) => f?.nombre || f?.origen || 'línea')
+  const lista = nombres.slice(0, 8).join(', ')
+  const extra = nombres.length > 8 ? ` y ${nombres.length - 8} más` : ''
+  return `Falta competencia en: ${lista}${extra}.`
+}
+
+/** Competencias a enviar: cantidades elegidas + descuentos heredados. */
+export function competenciasPorLineaParaCrear(lineas, compsPorOrigen, items) {
+  const out = {}
+  for (const l of lineas || []) {
+    const origen = origenLineaPreview(l)
+    const comp = competenciaDeLineaPreview(l, compsPorOrigen, items)
+    if (origen && comp) out[origen] = comp
+  }
+  return out
+}
+
+/**
+ * Precarga la competencia del Listado de Precios por ítem asignado.
+ * Si el mismo ítem aparece con competencias distintas, no elige ninguna.
+ */
+export async function fetchCompetenciasListadoPorItems({
+  contratoId,
+  token,
+  items,
+  apiBase,
+  capituloFallback = '',
+}) {
+  const map = items && typeof items === 'object' ? items : {}
+  const out = {}
+  if (!contratoId) return out
+  const base = String(apiBase || '').replace(/\/$/, '')
+  const jobs = []
+  for (const [origen, it] of Object.entries(map)) {
+    const numero = String(it?.item_numero || '').trim()
+    if (!numero) continue
+    const cap = capituloParaPrecioItem(it, capituloFallback)
+    jobs.push((async () => {
+      try {
+        const p = new URLSearchParams({ q: numero })
+        if (cap) p.set('capitulo', cap)
+        const res = await fetch(
+          `${base}/sicoe-obra/${contratoId}/listado-precios-busqueda?${p.toString()}`,
+          { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+        )
+        const data = res.ok ? await res.json() : []
+        const rows = Array.isArray(data) ? data : []
+        const lid = it?.item_listado_id
+        let candidatos = rows
+        if (lid != null && String(lid).trim() !== '') {
+          const porId = rows.filter((r) => String(r?.id) === String(lid))
+          if (porId.length) candidatos = porId
+        }
+        if (candidatos === rows) {
+          candidatos = rows.filter((r) => {
+            const n = String(r?.item_numero || '').trim()
+            const same = n === numero || n.replace(/\.$/, '') === numero.replace(/\.$/, '')
+            if (!same) return false
+            if (!cap) return true
+            return String(r?.capitulo || '').trim() === cap
+          })
+        }
+        const comps = []
+        const seen = new Set()
+        for (const r of candidatos) {
+          const c = competenciaLimpia(r?.competencia)
+          if (!c || seen.has(c)) continue
+          seen.add(c)
+          comps.push(c)
+        }
+        if (comps.length === 1) out[origen] = comps[0]
+      } catch {
+        /* el usuario puede elegirla; el backend vuelve a validar */
+      }
+    })())
+  }
+  await Promise.all(jobs)
+  return out
+}
+
 /** True si el V.U. del listado es usable (> 0). */
 export function precioListadoUsable(precio) {
   if (precio == null || precio === '') return false

@@ -8,8 +8,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { API_BASE } from '../../../apiBase'
+import CompetenciaSelect from '../../CompetenciaSelect'
 import { OverlayStackProvider } from '../../overlayStack'
 import EsquemaEditorModal from '../../esquema/EsquemaEditorModal'
+import { fetchSicoeCompetenciasCached } from '../../../modules/sicoe-obra/sicoeCatalogoCache'
 import {
   coordRowsFromSeedTramo,
   seedTramoFromCoordRows,
@@ -17,10 +19,17 @@ import {
 import TopoConfirmModal from '../TopoConfirmModal'
 import { filtrarCapitulosPorTipoPlanilla } from './planillaTuberiaCrearReporteUi'
 import {
+  competenciaDeLineaPreview,
+  competenciasPorLineaParaCrear,
+  fetchCompetenciasListadoPorItems,
   fetchPreciosPorItemsAsignados,
+  lineasSinCompetencia,
   lineasSinPrecio,
   mensajeCapituloDistinto,
+  mensajeFaltanCompetencias,
   mensajeFaltanPrecios,
+  origenLineaPreview,
+  padreDeDescuento,
 } from './planillaTuberiaItemSicoe'
 
 /** Por encima del editor de planilla (100030) y del mapa PK (100050). */
@@ -253,6 +262,25 @@ export default function PlanillaTuberiaCrearReporteModal({
   const [esquemaOpen, setEsquemaOpen] = useState(false)
   const [esquemaDataUri, setEsquemaDataUri] = useState(null)
   const [esquemaCalcAdjuntos, setEsquemaCalcAdjuntos] = useState([])
+  /** Origen cantidades:CODIGO → competencia elegida o precargada. */
+  const [compsPorOrigen, setCompsPorOrigen] = useState({})
+  const [competenciasCatalogo, setCompetenciasCatalogo] = useState([])
+
+  const callCompetencias = async (method, path, body) => {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: {
+        Authorization: token ? `Bearer ${token}` : '',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      throw new Error(data?.detail || data?.message || 'No se pudo actualizar el catálogo de competencias')
+    }
+    return data
+  }
 
   useEffect(() => {
     if (!open) return
@@ -263,6 +291,7 @@ export default function PlanillaTuberiaCrearReporteModal({
     setCapitulo('')
     setEsquemaOpen(false)
     setEsquemaDataUri(null)
+    setCompsPorOrigen({})
     setAbsIni(fmtAbs(absInicioDefault))
     setAbsFin(fmtAbs(absFinalDefault))
     setNodoIni(String(nodoInicioDefault || '').trim())
@@ -349,6 +378,39 @@ export default function PlanillaTuberiaCrearReporteModal({
   }, [open, contratoId, token, planilla?.tipo])
 
   useEffect(() => {
+    if (!open || !contratoId || !token) return undefined
+    let cancelled = false
+    ;(async () => {
+      try {
+        const [catalogo, delListado] = await Promise.all([
+          fetchSicoeCompetenciasCached(API_BASE, contratoId, token),
+          fetchCompetenciasListadoPorItems({
+            contratoId,
+            token,
+            items: itemsPorLinea,
+            apiBase: API_BASE,
+          }),
+        ])
+        if (cancelled) return
+        const cat = Array.isArray(catalogo) ? catalogo.filter((c) => String(c || '').trim()) : []
+        const extra = Object.values(delListado || {})
+        const merged = [...new Set([...cat, ...extra])].sort((a, b) => String(a).localeCompare(String(b), 'es'))
+        setCompetenciasCatalogo(merged)
+        setCompsPorOrigen((prev) => {
+          const next = { ...prev }
+          for (const [origen, comp] of Object.entries(delListado || {})) {
+            if (!String(next[origen] || '').trim() && comp) next[origen] = comp
+          }
+          return next
+        })
+      } catch {
+        if (!cancelled) setCompetenciasCatalogo([])
+      }
+    })()
+    return () => { cancelled = true }
+  }, [open, contratoId, token, itemsPorLinea])
+
+  useEffect(() => {
     if (!capitulo) return
     if (caps.length && !caps.includes(capitulo)) setCapitulo('')
   }, [caps, capitulo])
@@ -411,6 +473,12 @@ export default function PlanillaTuberiaCrearReporteModal({
         setErr(mensajeFaltanPrecios(sinPrecio))
         return
       }
+      const sinComp = lineasSinCompetencia(lineasPreview, compsPorOrigen, itemsPorLinea)
+      if (sinComp.length) {
+        setAvisoCapitulo('')
+        setErr(mensajeFaltanCompetencias(sinComp))
+        return
+      }
       const numOrNull = (v) => {
         if (v === '' || v == null) return null
         const n = Number(v)
@@ -437,6 +505,11 @@ export default function PlanillaTuberiaCrearReporteModal({
           }
           : {}),
         sicoe_items_por_linea: itemsPorLinea || {},
+        sicoe_competencias_por_linea: competenciasPorLineaParaCrear(
+          lineasPreview,
+          compsPorOrigen,
+          itemsPorLinea,
+        ),
       })
       setAvisoCapitulo('')
       onCreated?.(res)
@@ -750,25 +823,87 @@ export default function PlanillaTuberiaCrearReporteModal({
             </div>
 
             {lineasPreview.length > 0 ? (
-              <div style={{
-                border: `1px solid ${ui?.border || '#e2e8f0'}`,
-                borderRadius: 8,
-                padding: 8,
-                fontSize: 'var(--cc-xs)',
-                maxHeight: 200,
-                overflow: 'auto',
-                background: ui?.inputBg || '#f8fafc',
-              }}
+              <div
+                data-crear-reporte-lineas
+                style={{
+                  border: `1px solid ${ui?.border || '#e2e8f0'}`,
+                  borderRadius: 8,
+                  padding: 8,
+                  fontSize: 'var(--cc-xs)',
+                  maxHeight: 280,
+                  overflow: 'auto',
+                  background: ui?.inputBg || '#f8fafc',
+                  color: ui?.text || '#0f172a',
+                }}
               >
-                <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                <div style={{ fontWeight: 700, marginBottom: 6 }}>
                   Se generarán {lineasPreview.length} registro(s) en Ítem/Registros, con el ítem ya asignado:
                 </div>
-                <ul style={{ margin: 0, paddingLeft: 18 }}>
-                  {lineasPreview.slice(0, 12).map((l, i) => (
-                    <li key={`${l.codigo}-${i}`}>{l.nombre} — {l.cantidad} {l.unidad || ''}</li>
-                  ))}
-                  {lineasPreview.length > 12 && <li>… y {lineasPreview.length - 12} más</li>}
-                </ul>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {lineasPreview.map((l, i) => {
+                    const origen = origenLineaPreview(l)
+                    const esDesc = String(l?.scope || '').toLowerCase() === 'descuentos'
+                    const padre = esDesc ? padreDeDescuento(l?.codigo, l?.item_cant_codigo) : ''
+                    const comp = competenciaDeLineaPreview(l, compsPorOrigen, itemsPorLinea)
+                    return (
+                      <div
+                        key={`${origen}-${i}`}
+                        data-crear-reporte-linea={origen}
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                        }}
+                      >
+                        <span style={{ flex: '1 1 180px', minWidth: 0 }}>
+                          {l.nombre} — {l.cantidad} {l.unidad || ''}
+                        </span>
+                        {esDesc ? (
+                          <span
+                            title={padre
+                              ? 'Toma la competencia de la línea de la que descuenta'
+                              : 'Competencia heredada'}
+                            style={{
+                              flex: '0 1 200px',
+                              minWidth: 140,
+                              color: ui?.textMuted || '#64748b',
+                            }}
+                          >
+                            {comp || '—'}
+                          </span>
+                        ) : (
+                          <div style={{ flex: '0 1 220px', minWidth: 160 }}>
+                            <CompetenciaSelect
+                              contratoId={contratoId}
+                              call={callCompetencias}
+                              value={compsPorOrigen[origen] || ''}
+                              onChange={(v) => {
+                                setCompsPorOrigen((prev) => ({ ...prev, [origen]: v || '' }))
+                                setErr((e) => (String(e || '').startsWith('Falta competencia') ? '' : e))
+                              }}
+                              disabled={busy}
+                              allowEmpty
+                              placeholder="— Competencia —"
+                              opciones={competenciasCatalogo}
+                              style={{
+                                width: '100%',
+                                padding: '6px 8px',
+                                borderRadius: 8,
+                                border: `1px solid ${ui?.border || '#cbd5e1'}`,
+                                background: ui?.cardBg || '#fff',
+                                color: ui?.text || '#0f172a',
+                                fontSize: 'var(--cc-xs)',
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
             ) : (
               <div style={{
