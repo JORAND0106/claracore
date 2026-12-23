@@ -844,11 +844,9 @@ export default function SeguimientoCalendario({
           headerToolbar={widgetMode
             ? { left: 'prev,next', center: 'title', right: 'today dayGridMonth,timeGridWeek,timeGridDay' }
             : {
-              left: 'prev,next today',
-              center: 'title',
-              right: viewportCompact
-                ? 'timeGridDay,timeGridWeek,dayGridMonth'
-                : 'dayGridMonth,timeGridWeek,timeGridDay',
+              left: 'prev,next today title',
+              center: '',
+              right: 'timeGridDay,timeGridWeek,dayGridMonth',
             }}
           buttonText={{
             today: 'Hoy',
