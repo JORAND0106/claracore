@@ -2507,6 +2507,7 @@ class BitacoraCargaHorariosBody(BaseModel):
     fecha_desde: str
     fecha_hasta: str
     celdas: List[dict] = Field(default_factory=list)
+    confirmar_conflictos: bool = False
 
 
 @router.get("/{contrato_id}/bitacora/carga-masiva-horarios/opciones")
@@ -2587,10 +2588,10 @@ def route_carga_horarios_aplicar(
                 status_code=400,
                 detail="Hay celdas con tiempo extra sin justificación o sin tramo. Complételas antes de aplicar.",
             )
-        if prev.get("conflictos"):
+        if prev.get("conflictos") and not payload.get("confirmar_conflictos"):
             raise HTTPException(
                 status_code=400,
-                detail="Hay colaboradores con novedad en días de la carga. Resuelva el conflicto antes de aplicar.",
+                detail="Hay colaboradores con novedad en días de la carga. Confirme el conflicto para sobrescribir esas celdas.",
             )
         raise HTTPException(status_code=400, detail="No hay cambios para aplicar.")
 

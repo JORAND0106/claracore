@@ -108,6 +108,23 @@ def test_novedad_bloquea_la_celda():
     }], diarios=diarios)
     assert plan["puede_aplicar"] is False
     assert plan["conflictos"][0]["tipo"] == "vacaciones"
+    confirmado = planificar_carga(
+        colaboradores=[PERSONA],
+        diarios_por_fecha=diarios,
+        celdas=[{
+            "rrhh_trabajador_id": 11,
+            "fecha": "2026-11-10",
+            "hora_ingreso": "07:30",
+            "hora_salida": "16:30",
+            "tramo": "Tramo 1",
+        }],
+        fechas=["2026-11-10", "2026-11-11"],
+        horario_contrato=horario_default(),
+        hoy=date(2026, 12, 1),
+        confirmar_conflictos=True,
+    )
+    assert confirmado["puede_aplicar"] is True
+    assert confirmado["cambios"][0]["nuevo"]["hora_ingreso"] == "07:30"
 
 
 def test_modificar_existente_y_dia_bloqueado():

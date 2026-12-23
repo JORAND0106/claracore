@@ -225,10 +225,10 @@ export default function ModuloSeguimiento({ t, usuario, token, contratoId }) {
               <button
                 type="button"
                 onClick={withTipHide(() => setCargaHorariosOpen(true))}
-                title="Carga masiva de horarios del personal"
-                data-cc-tooltip="Carga masiva de horarios"
+                title="Registro matricial de horarios"
+                data-cc-tooltip="Registro matricial de horarios"
                 data-cc-tooltip-variant="short"
-                aria-label="Carga masiva de horarios del personal"
+                aria-label="Registro matricial de horarios"
                 data-testid="carga-horarios-btn"
                 style={toolbarIconBtn(t, { active: cargaHorariosOpen })}
               >
