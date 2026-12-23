@@ -3833,21 +3833,55 @@ body:has(.cc-claragis-root) .cc-app-header {
   white-space: nowrap;
 }
 
+/* Encabezado del calendario de Seguimiento: una sola fila delgada. */
+.cc-seguim-cal:not(.cc-seguim-cal--widget) .cc-seguim-cal-shell .fc .fc-toolbar.fc-header-toolbar {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  margin-bottom: 6px !important;
+  overflow-x: auto;
+}
+
+.cc-seguim-cal:not(.cc-seguim-cal--widget) .cc-seguim-cal-shell .fc .fc-toolbar-chunk {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.cc-seguim-cal:not(.cc-seguim-cal--widget) .cc-seguim-cal-shell .fc .fc-toolbar-title {
+  font-size: var(--cc-sm);
+  font-weight: 700;
+  margin: 0 2px;
+  white-space: nowrap;
+}
+
+.cc-seguim-cal:not(.cc-seguim-cal--widget) .cc-seguim-cal-shell .fc .fc-button {
+  padding: 2px 7px;
+  font-size: 12px;
+  line-height: 1.2;
+  min-height: 32px;
+  border-radius: 6px;
+}
+
 .cc-seguim-cal--compact .cc-seguim-cal-shell .fc .fc-toolbar {
-  flex-direction: column;
-  gap: 8px;
-  align-items: stretch;
+  flex-direction: row;
+  gap: 6px;
+  align-items: center;
 }
 
 .cc-seguim-cal--compact .cc-seguim-cal-shell .fc .fc-toolbar-chunk {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
   gap: 4px;
 }
 
 .cc-seguim-cal--compact .cc-seguim-cal-shell .fc .fc-button {
-  min-height: 40px;
+  min-height: 32px;
 }
 
 
