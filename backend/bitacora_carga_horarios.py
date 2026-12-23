@@ -221,6 +221,7 @@ def planificar_carga(
     fechas: Sequence[str],
     horario_contrato: dict,
     hoy: date,
+    confirmar_conflictos: bool = False,
 ) -> dict:
     """Arma vista previa y el plan de escritura. No toca la base."""
     by_id = {}
@@ -335,8 +336,16 @@ def planificar_carga(
                 "fecha": fecha,
                 "tipo": nov.get("tipo"),
                 "etiqueta": etiqueta_novedad(nov.get("tipo")),
+                "anterior": prev,
+                "nuevo": {
+                    "hora_ingreso": nxt.get("hora_ingreso"),
+                    "hora_salida": nxt.get("hora_salida"),
+                    "tramo": nxt.get("tramo"),
+                    "justificacion_horas_extra": nxt.get("justificacion_horas_extra") or "",
+                },
             })
-            continue
+            if not confirmar_conflictos:
+                continue
 
         if not nxt.get("tramo"):
             pendientes.append({
@@ -412,7 +421,9 @@ def planificar_carga(
     conflicto_keys = {(c["rrhh_trabajador_id"], c["fecha"]) for c in conflictos}
     pendiente_keys = {(p["rrhh_trabajador_id"], p["fecha"]) for p in pendientes}
     for (tid, fecha), nxt in deseado.items():
-        if (tid, fecha) in conflicto_keys or (tid, fecha) in pendiente_keys:
+        if (tid, fecha) in pendiente_keys:
+            continue
+        if (tid, fecha) in conflicto_keys and not confirmar_conflictos:
             continue
         diario = diarios_por_fecha.get(fecha)
         calc = calcular_celda(
@@ -424,7 +435,12 @@ def planificar_carga(
         for k in he_prev:
             he_prev[k] = round(he_prev[k] + float(calc.get(k) or 0), 2)
 
-    puede = not errores and not pendientes and not conflictos and filas_cambio > 0
+    puede = (
+        not errores
+        and not pendientes
+        and (confirmar_conflictos or not conflictos)
+        and filas_cambio > 0
+    )
     return {
         "puede_aplicar": puede,
         "dias_crear": len(dias_crear),
@@ -807,6 +823,7 @@ def _contexto_plan(sb, contrato_id: int, body: dict) -> Tuple[dict, List[dict], 
         fechas=fechas,
         horario_contrato=horario,
         hoy=hoy_bogota(),
+        confirmar_conflictos=bool(body.get("confirmar_conflictos")),
     )
     return plan, personas, por_fecha, fechas, horario
 
@@ -823,8 +840,10 @@ def preview_carga(sb, contrato_id: int, body: dict) -> dict:
             "fecha": c["fecha"],
             "bloqueado": c.get("bloqueado"),
             "crea_dia": c.get("crea_dia"),
+            "anterior": c.get("anterior"),
+            "nuevo": c.get("nuevo"),
         }
-        for c in (plan.get("cambios") or [])[:40]
+        for c in (plan.get("cambios") or [])[:80]
     ]
     return out
 
@@ -967,9 +986,9 @@ def _aplicar_carga_eventos(
         raise ValueError(
             "Hay celdas con tiempo extra sin justificación o sin tramo. Complételas antes de aplicar."
         )
-    if plan.get("conflictos"):
+    if plan.get("conflictos") and not body.get("confirmar_conflictos"):
         raise ValueError(
-            "Hay colaboradores con novedad en días de la carga. Resuelva el conflicto antes de aplicar."
+            "Hay colaboradores con novedad en días de la carga. Confirme el conflicto para sobrescribir esas celdas."
         )
     cambios = plan.get("cambios") or []
     if not cambios:

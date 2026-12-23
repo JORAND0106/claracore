@@ -47,6 +47,14 @@ function cloneFilas(filas) {
   }))
 }
 
+function fmtCelda(v) {
+  if (!v) return 'vacía'
+  const a = v.hora_ingreso || ''
+  const b = v.hora_salida || ''
+  if (!a && !b) return 'vacía'
+  return `${a}–${b}`
+}
+
 function fmtHe(n) {
   const v = Number(n) || 0
   if (v <= 0) return '0'
@@ -85,6 +93,7 @@ export default function BitacoraCargaHorariosModal({
   const [okMsg, setOkMsg] = useState('')
   const [preview, setPreview] = useState(null)
   const [confirmUndo, setConfirmUndo] = useState(false)
+  const [confirmarConflictos, setConfirmarConflictos] = useState(false)
   const [progreso, setProgreso] = useState(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewH, setViewH] = useState(420)
@@ -300,19 +309,21 @@ export default function BitacoraCargaHorariosModal({
     })
   }
 
-  const payloadActual = () => ({
+  const payloadActual = (extra = {}) => ({
     empresa_key: empresa,
     empresa_nombre: (opciones?.empresas || []).find((e) => e.key === empresa)?.nombre || '',
     fecha_desde: desde,
     fecha_hasta: hasta,
     celdas: celdasParaServidor(filas, fechas),
+    confirmar_conflictos: Boolean(extra.confirmar_conflictos ?? confirmarConflictos),
   })
 
   const pedirPreview = async () => {
     setBusy(true)
     setErr('')
     try {
-      const data = await api.previewCargaHorarios(payloadActual())
+      setConfirmarConflictos(false)
+      const data = await api.previewCargaHorarios(payloadActual({ confirmar_conflictos: false }))
       setPreview(data)
     } catch (e) {
       setErr(e?.message || 'No se pudo armar la vista previa.')
@@ -326,7 +337,10 @@ export default function BitacoraCargaHorariosModal({
     setErr('')
     setProgreso({ fase: 'respaldo', i: 0, n: 1 })
     try {
-      const result = await api.aplicarCargaHorarios(payloadActual(), (ev) => setProgreso(ev))
+      const result = await api.aplicarCargaHorarios(
+        payloadActual({ confirmar_conflictos: confirmarConflictos }),
+        (ev) => setProgreso(ev),
+      )
       setPreview(null)
       setOkMsg(
         `Carga aplicada: ${result?.dias_escritos || 0} día(s) en ${Math.round(result?.elapsed_ms || 0)} ms.`,
@@ -440,7 +454,7 @@ export default function BitacoraCargaHorariosModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Carga masiva de horarios"
+      aria-label="Registro matricial de horarios"
       data-testid="bitacora-carga-horarios-modal"
       style={{
         position: 'fixed',
@@ -477,7 +491,7 @@ export default function BitacoraCargaHorariosModal({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800 }}>
             <Grid3x3 size={18} aria-hidden />
-            Carga masiva de horarios
+            Registro matricial de horarios
           </div>
           <button
             type="button"
@@ -523,6 +537,18 @@ export default function BitacoraCargaHorariosModal({
           </label>
           <button type="button" onClick={cargarMatriz} disabled={busy} style={btn(theme, true)}>
             Abrir periodo
+          </button>
+          <button
+            type="button"
+            disabled={!filas.length || !fechas.length}
+            onClick={() => {
+              setAnchor({ r: 0, c: 0 })
+              setFocus({ r: filas.length - 1, c: fechas.length - 1 })
+              gridRef.current?.focus()
+            }}
+            style={btn(theme)}
+          >
+            Todos
           </button>
         </div>
 
@@ -571,7 +597,7 @@ export default function BitacoraCargaHorariosModal({
             />
           </label>
           <button type="button" onClick={aplicarMasivo} disabled={!rango} style={btn(theme)}>
-            Aplicar a la selección
+            Aplicar
           </button>
           <button type="button" onClick={() => rellenar('abajo')} disabled={!rango} style={btn(theme)}>
             Rellenar abajo
@@ -661,12 +687,20 @@ export default function BitacoraCargaHorariosModal({
                           meta.bloqueado ? 'Día bloqueado' : '',
                           meta.tiene_bitacora ? 'Con Bitácora' : 'Sin Bitácora',
                         ].filter(Boolean).join(' · ')}
+                        onClick={() => {
+                          if (!filas.length) return
+                          const c = fechas.indexOf(f)
+                          setAnchor({ r: 0, c })
+                          setFocus({ r: filas.length - 1, c })
+                          gridRef.current?.focus()
+                        }}
                         style={{
                           ...th(theme),
                           position: 'sticky',
                           top: 0,
                           zIndex: 3,
                           minWidth: COL_W,
+                          cursor: 'pointer',
                           background: shade
                             ? 'color-mix(in srgb, #f59e0b 28%, ' + (theme.bgCard || '#fff') + ')'
                             : th(theme).background,
@@ -905,13 +939,36 @@ export default function BitacoraCargaHorariosModal({
         <CcConfirmModal
           theme={theme}
           titulo="Vista previa de la carga"
-          confirmar={preview.puede_aplicar ? 'Aplicar carga' : 'Entendido'}
-          cancelar={preview.puede_aplicar ? 'Cancelar' : null}
-          soloConfirmar={!preview.puede_aplicar}
+          confirmar={
+            preview.puede_aplicar || (confirmarConflictos && (preview.conflictos || []).length)
+              ? 'Aplicar'
+              : 'Entendido'
+          }
+          cancelar={
+            preview.puede_aplicar || (preview.conflictos || []).length ? 'Cancelar' : null
+          }
+          soloConfirmar={!preview.puede_aplicar && !(preview.conflictos || []).length}
           procesando={busy}
-          onConfirm={() => {
-            if (preview.puede_aplicar) aplicar()
-            else setPreview(null)
+          onConfirm={async () => {
+            if ((preview.conflictos || []).length && !confirmarConflictos) {
+              setPreview(null)
+              return
+            }
+            if (preview.puede_aplicar || confirmarConflictos) {
+              if ((preview.conflictos || []).length && confirmarConflictos && !preview.puede_aplicar) {
+                try {
+                  const data = await api.previewCargaHorarios(payloadActual({ confirmar_conflictos: true }))
+                  if (!data?.puede_aplicar) {
+                    setPreview(data)
+                    return
+                  }
+                } catch (e) {
+                  setErr(e?.message || 'No se pudo confirmar la vista previa.')
+                  return
+                }
+              }
+              aplicar()
+            } else setPreview(null)
           }}
           onCancel={() => setPreview(null)}
         >
@@ -933,9 +990,24 @@ export default function BitacoraCargaHorariosModal({
             ) : null}
             {(preview.conflictos || []).length ? (
               <div style={{ color: '#7c3aed' }}>
-                Conflictos con novedad: {(preview.conflictos || []).slice(0, 8).map((p) => `${p.nombre} ${p.fecha} (${p.etiqueta})`).join('; ')}
+                Conflictos con novedad (no se sobrescriben sin confirmación): {(preview.conflictos || []).slice(0, 8).map((p) => `${p.nombre} ${p.fecha} (${p.etiqueta})`).join('; ')}
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={confirmarConflictos}
+                    onChange={(e) => setConfirmarConflictos(e.target.checked)}
+                  />
+                  Confirmar sobrescritura de esas celdas
+                </label>
               </div>
             ) : null}
+            <div style={{ maxHeight: 180, overflow: 'auto', marginTop: 6 }}>
+              {(preview.cambios_muestra || []).map((c) => (
+                <div key={`${c.nombre}-${c.fecha}-${c.accion}`}>
+                  {c.nombre} · {c.fecha}: {fmtCelda(c.anterior)} → {fmtCelda(c.nuevo)}
+                </div>
+              ))}
+            </div>
             {(preview.errores || []).length ? (
               <div style={{ color: '#b91c1c' }}>{preview.errores[0]}</div>
             ) : null}

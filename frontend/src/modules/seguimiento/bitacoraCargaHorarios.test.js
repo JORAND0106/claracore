@@ -73,6 +73,7 @@ describe('bitacoraCargaHorarios', () => {
     assert.match(src, /permisosBitacora\?\.esDesarrollador/)
     assert.match(src, /BitacoraCargaHorariosModal/)
     assert.match(src, /carga-horarios-btn/)
+    assert.match(src, /Registro matricial de horarios/)
     assert.doesNotMatch(src, /esDesarrollador && api &&/)
   })
 })
