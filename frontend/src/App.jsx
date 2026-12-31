@@ -385,6 +385,8 @@ import { confrontarContratoPresupuesto } from './contratoFinanciero'
 import DashAlertaContratoPresupuesto from './components/DashAlertaContratoPresupuesto'
 import { logosDesdeContratosActivo } from './utils/usuarioLogosContrato'
 import ModalSelectorContrato from './components/ModalSelectorContrato'
+import PantallaBienvenidaEmpresa from './components/PantallaBienvenidaEmpresa'
+import { debeMostrarBienvenidaEmpresa } from './utils/bienvenidaEmpresa'
 import { sanitizePlanoFeatureCollection } from './geoPlanoSanitize'
 import {
   mapboxPlanoSymbolLayout as _mapboxPlanoSymbolLayout,
@@ -28803,6 +28805,7 @@ export default function App() {
 
   const [pendingUser, setPendingUser] = useState(null)
   const [pendingContratos, setPendingContratos] = useState([])
+  const [bienvenidaEmpresa, setBienvenidaEmpresa] = useState(null)
   const [bannerMsg, setBannerMsg] = useState(null)
   const [perfilModalAbierto, setPerfilModalAbierto] = useState(false)
   const [cumpleModalAbierto, setCumpleModalAbierto] = useState(false)
@@ -29284,6 +29287,19 @@ export default function App() {
       const uConContratos = { ...u, _contratos: list }
       const storage = localStorage.getItem('cc_token') ? localStorage : sessionStorage
       storage.setItem('cc_usuario', JSON.stringify(uConContratos))
+      try {
+        const rb = await fetch(`${API}/empresas/bienvenida`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        const bienvenida = rb.ok ? await rb.json() : null
+        if (debeMostrarBienvenidaEmpresa(bienvenida, uConContratos)) {
+          setPendingUser({ ...uConContratos, _token: token })
+          setPendingContratos(Array.isArray(bienvenida.contratos) ? bienvenida.contratos : [])
+          setBienvenidaEmpresa(bienvenida)
+          setModal('bienvenida_empresa')
+          return
+        }
+      } catch { /* Si la bienvenida no responde, el ingreso sigue como hoy. */ }
       if (list.length > 1) {
         setPendingUser({ ...uConContratos, _token: token })
         setPendingContratos(list)
@@ -29373,6 +29389,7 @@ export default function App() {
     setModal(null)
     setPendingUser(null)
     setPendingContratos([])
+    setBienvenidaEmpresa(null)
   }
 
   async function handleLogout() {
@@ -29718,6 +29735,14 @@ export default function App() {
         onOlvide={() => { setOlvideDeepLink(null); setModal('olvide') }} />
       </div>
             {modal === 'login' && <ModalLogin t={t} onClose={() => setModal(null)} onLoginOk={handleLoginOk} onForgot={() => { setOlvideDeepLink(null); setModal('olvide') }} />}
+      {modal === 'bienvenida_empresa' && bienvenidaEmpresa && (
+        <PantallaBienvenidaEmpresa
+          t={t}
+          empresa={bienvenidaEmpresa.empresa}
+          contratos={pendingContratos}
+          onIngresar={(contrato) => handleSeleccionarContrato(contrato.id)}
+        />
+      )}
       {modal === 'selector_contrato' && (
         <ModalSelectorContrato
           t={t}

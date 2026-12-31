@@ -3159,6 +3159,9 @@ app.include_router(bloc_notas_router)
 from storage_quota_routes import router as storage_quota_router
 app.include_router(storage_quota_router)
 
+from empresas_routes import router as empresas_router
+app.include_router(empresas_router)
+
 # subcontratistas_docs_router se registra MÁS ABAJO (tras helpers de subcontratistas)
 # para evitar ImportError por import circular con símbolos definidos tarde en main.py.
 

@@ -1,0 +1,41 @@
+from empresas_service import (
+    decidir_bienvenida,
+    empleador_valido,
+    ids_contratos_de_usuario,
+    nombre_empresa_valido,
+)
+
+
+def test_ids_usa_adicionales_y_si_no_hay_usa_el_principal():
+    assert ids_contratos_de_usuario(3, [3, 4]) == [3, 4]
+    assert ids_contratos_de_usuario(3, []) == [3]
+    assert ids_contratos_de_usuario(None, []) == []
+
+
+def test_bienvenida_no_cambia_desarrollador_ni_contrato_sin_empresa():
+    contratos = [{"id": 1, "empresa_id": 9}]
+    assert decidir_bienvenida(es_desarrollador=True, contratos=contratos)["mostrar"] is False
+    assert decidir_bienvenida(es_desarrollador=False, contratos=[{"id": 1, "empresa_id": None}])["mostrar"] is False
+    assert decidir_bienvenida(
+        es_desarrollador=False,
+        contratos=[{"id": 1, "empresa_id": 1}, {"id": 2, "empresa_id": 2}],
+    )["mostrar"] is False
+
+
+def test_bienvenida_misma_empresa():
+    out = decidir_bienvenida(
+        es_desarrollador=False,
+        contratos=[{"id": 1, "empresa_id": 7}, {"id": 2, "empresa_id": 7}],
+    )
+    assert out["mostrar"] is True
+    assert out["empresa_id"] == 7
+
+
+def test_validaciones_empresa_y_empleador():
+    assert nombre_empresa_valido("  Concrescol ") == "Concrescol"
+    assert empleador_valido("Consorcio Mutis", "901.253.213-6") == ("Consorcio Mutis", "901.253.213-6")
+    try:
+        nombre_empresa_valido("  ")
+        assert False
+    except ValueError:
+        pass
