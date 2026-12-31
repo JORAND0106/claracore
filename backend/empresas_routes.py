@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from empresas_service import (
     contrato_publico,
     decidir_bienvenida,
+    decidir_bienvenida_desarrollador,
     empleador_valido,
     ids_contratos_de_usuario,
     nombre_empresa_valido,
@@ -133,7 +134,54 @@ def bienvenida_empresa(current_user=Depends(_user())):
             .data
             or []
         )
-    decision = decidir_bienvenida(es_desarrollador=_es_dev(current_user), contratos=contratos)
+    if _es_dev(current_user):
+        empresas = (
+            sb.table("empresas")
+            .select("id, nombre, logo_url")
+            .order("nombre")
+            .execute()
+            .data
+            or []
+        )
+        decision_dev = decidir_bienvenida_desarrollador(empresas)
+        if not decision_dev.get("mostrar"):
+            return decision_dev
+        todos = (
+            sb.table("contratos")
+            .select(
+                "id, numero, contratista, nit, interventoria, fase, empresa_id, "
+                "logo_contratista, logo_interventoria, logo_entidad"
+            )
+            .order("numero")
+            .execute()
+            .data
+            or []
+        )
+        por_empresa = {}
+        sin_empresa = []
+        for c in todos:
+            pub = contrato_publico(c)
+            eid = c.get("empresa_id")
+            if eid is None or str(eid).strip() == "":
+                sin_empresa.append(pub)
+            else:
+                por_empresa.setdefault(int(eid), []).append(pub)
+        return {
+            "mostrar": True,
+            "modo": "desarrollador",
+            "motivo": "desarrollador",
+            "empresas": [
+                {
+                    "id": emp.get("id"),
+                    "nombre": emp.get("nombre"),
+                    "logo_url": emp.get("logo_url"),
+                    "contratos": por_empresa.get(int(emp["id"]), []),
+                }
+                for emp in empresas
+            ],
+            "contratos_sin_empresa": sin_empresa,
+        }
+    decision = decidir_bienvenida(es_desarrollador=False, contratos=contratos)
     if not decision.get("mostrar"):
         return {"mostrar": False, "motivo": decision.get("motivo"), "contratos": [contrato_publico(c) for c in contratos]}
     empresa = _empresa_or_404(int(decision["empresa_id"]))

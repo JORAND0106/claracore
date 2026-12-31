@@ -386,7 +386,8 @@ import DashAlertaContratoPresupuesto from './components/DashAlertaContratoPresup
 import { logosDesdeContratosActivo } from './utils/usuarioLogosContrato'
 import ModalSelectorContrato from './components/ModalSelectorContrato'
 import PantallaBienvenidaEmpresa from './components/PantallaBienvenidaEmpresa'
-import { debeMostrarBienvenidaEmpresa } from './utils/bienvenidaEmpresa'
+import PantallaEmpresasDesarrollador from './components/PantallaEmpresasDesarrollador'
+import { debeMostrarBienvenidaEmpresa, debeMostrarEmpresasDesarrollador } from './utils/bienvenidaEmpresa'
 import { sanitizePlanoFeatureCollection } from './geoPlanoSanitize'
 import {
   mapboxPlanoSymbolLayout as _mapboxPlanoSymbolLayout,
@@ -29292,6 +29293,13 @@ export default function App() {
           headers: { Authorization: `Bearer ${token}` },
         })
         const bienvenida = rb.ok ? await rb.json() : null
+        if (debeMostrarEmpresasDesarrollador(bienvenida, uConContratos)) {
+          setPendingUser({ ...uConContratos, _token: token })
+          setPendingContratos(list)
+          setBienvenidaEmpresa(bienvenida)
+          setModal('empresas_desarrollador')
+          return
+        }
         if (debeMostrarBienvenidaEmpresa(bienvenida, uConContratos)) {
           setPendingUser({ ...uConContratos, _token: token })
           setPendingContratos(Array.isArray(bienvenida.contratos) ? bienvenida.contratos : [])
@@ -29378,6 +29386,33 @@ export default function App() {
     storage.setItem('cc_usuario', JSON.stringify(u))
     setUsuario(u)
     return u
+  }
+
+  function handleElegirEmpresaDesarrollador(empresa) {
+    const contratos = Array.isArray(empresa?.contratos) ? empresa.contratos : []
+    setPendingContratos(contratos)
+    setBienvenidaEmpresa((prev) => ({ ...(prev || {}), empresa, contratos, desdeDesarrollador: true }))
+    setModal('bienvenida_empresa')
+  }
+
+  async function handleContratosSinEmpresa() {
+    const sinEmpresa = Array.isArray(bienvenidaEmpresa?.contratos_sin_empresa)
+      ? bienvenidaEmpresa.contratos_sin_empresa
+      : []
+    if (!pendingUser || sinEmpresa.length === 0) return
+    setPendingContratos(sinEmpresa)
+    if (sinEmpresa.length === 1) {
+      const contrato = sinEmpresa[0]
+      const u = { ...pendingUser }
+      delete u._token
+      await cambiarContratoActivo(contrato, u)
+      setModal(null)
+      setPendingUser(null)
+      setPendingContratos([])
+      setBienvenidaEmpresa(null)
+      return
+    }
+    setModal('selector_contrato')
   }
 
   async function handleSeleccionarContrato(contratoId) {
@@ -29735,12 +29770,22 @@ export default function App() {
         onOlvide={() => { setOlvideDeepLink(null); setModal('olvide') }} />
       </div>
             {modal === 'login' && <ModalLogin t={t} onClose={() => setModal(null)} onLoginOk={handleLoginOk} onForgot={() => { setOlvideDeepLink(null); setModal('olvide') }} />}
+      {modal === 'empresas_desarrollador' && bienvenidaEmpresa && (
+        <PantallaEmpresasDesarrollador
+          t={t}
+          empresas={bienvenidaEmpresa.empresas}
+          contratosSinEmpresa={bienvenidaEmpresa.contratos_sin_empresa}
+          onElegirEmpresa={handleElegirEmpresaDesarrollador}
+          onContratosSinEmpresa={handleContratosSinEmpresa}
+        />
+      )}
       {modal === 'bienvenida_empresa' && bienvenidaEmpresa && (
         <PantallaBienvenidaEmpresa
           t={t}
           empresa={bienvenidaEmpresa.empresa}
           contratos={pendingContratos}
           onIngresar={(contrato) => handleSeleccionarContrato(contrato.id)}
+          onVolver={bienvenidaEmpresa.desdeDesarrollador ? () => setModal('empresas_desarrollador') : undefined}
         />
       )}
       {modal === 'selector_contrato' && (

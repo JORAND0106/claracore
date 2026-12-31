@@ -1,5 +1,6 @@
 from empresas_service import (
     decidir_bienvenida,
+    decidir_bienvenida_desarrollador,
     empleador_valido,
     ids_contratos_de_usuario,
     nombre_empresa_valido,
@@ -20,6 +21,16 @@ def test_bienvenida_no_cambia_desarrollador_ni_contrato_sin_empresa():
         es_desarrollador=False,
         contratos=[{"id": 1, "empresa_id": 1}, {"id": 2, "empresa_id": 2}],
     )["mostrar"] is False
+
+
+def test_desarrollador_sin_empresas_entra_como_hoy():
+    assert decidir_bienvenida_desarrollador([])["mostrar"] is False
+
+
+def test_desarrollador_con_empresas_ve_selector():
+    out = decidir_bienvenida_desarrollador([{"id": 1, "nombre": "Concrescol"}])
+    assert out["mostrar"] is True
+    assert out["modo"] == "desarrollador"
 
 
 def test_bienvenida_misma_empresa():

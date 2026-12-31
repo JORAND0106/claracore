@@ -54,12 +54,19 @@ def ids_contratos_de_usuario(
     return []
 
 
+def decidir_bienvenida_desarrollador(empresas: list) -> dict:
+    """El Desarrollador ve el selector de empresas solo si ya existe al menos una."""
+    if not empresas:
+        return {"mostrar": False, "motivo": "sin_empresas", "modo": "desarrollador"}
+    return {"mostrar": True, "motivo": "desarrollador", "modo": "desarrollador"}
+
+
 def decidir_bienvenida(
     *,
     es_desarrollador: bool,
     contratos: list[dict],
 ) -> dict:
-    """Bienvenida solo si el usuario no es Desarrollador y todos sus contratos son de la misma empresa."""
+    """Bienvenida de un usuario que no es Desarrollador, solo si todos sus contratos son de la misma empresa."""
     if es_desarrollador:
         return {"mostrar": False, "motivo": "desarrollador"}
     if not contratos:

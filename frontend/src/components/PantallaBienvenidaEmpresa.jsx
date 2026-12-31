@@ -6,7 +6,7 @@ import { usuariosSheetStyles } from '../admin/usuariosSheetStyles'
  * Un contrato: nombre del contrato y botón para ingresar.
  * Varios: lista tipo Excel para elegir el contrato.
  */
-export default function PantallaBienvenidaEmpresa({ t, empresa, contratos = [], onIngresar }) {
+export default function PantallaBienvenidaEmpresa({ t, empresa, contratos = [], onIngresar, onVolver }) {
   const sheet = usuariosSheetStyles(t)
   const lista = Array.isArray(contratos) ? contratos : []
   const uno = lista.length === 1 ? lista[0] : null
@@ -72,14 +72,16 @@ export default function PantallaBienvenidaEmpresa({ t, empresa, contratos = [], 
                 {empresa?.nombre || 'Empresa'}
               </h1>
               <p style={{ margin: '8px 0 0', fontSize: 'var(--cc-body)', color: t.text, lineHeight: 1.45 }}>
-                {uno
-                  ? `Vas a ingresar al contrato ${uno.numero || ''}.`
-                  : 'Selecciona el contrato al que deseas acceder.'}
+                {lista.length === 0
+                  ? 'Esta empresa todavía no tiene contratos.'
+                  : uno
+                    ? `Vas a ingresar al contrato ${uno.numero || ''}.`
+                    : 'Selecciona el contrato al que deseas acceder.'}
               </p>
             </div>
           </div>
 
-          {uno ? (
+          {lista.length === 0 ? null : uno ? (
             <div style={{ marginTop: 'var(--cc-space-5, 20px)' }}>
               <div style={sheet.sheetWrap}>
                 <table style={sheet.sheetTable}>
@@ -158,6 +160,25 @@ export default function PantallaBienvenidaEmpresa({ t, empresa, contratos = [], 
               </table>
             </div>
           )}
+          {onVolver ? (
+            <button
+              type="button"
+              onClick={onVolver}
+              style={{
+                marginTop: 'var(--cc-space-4, 16px)',
+                background: 'transparent',
+                color: t.primary,
+                border: `1px solid ${t.border}`,
+                borderRadius: 6,
+                padding: '8px 14px',
+                fontSize: 'var(--cc-sm)',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              Volver a empresas
+            </button>
+          ) : null}
         </div>
       </div>
     </div>
