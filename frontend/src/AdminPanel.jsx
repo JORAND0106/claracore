@@ -25,6 +25,7 @@ import { useClaraViewport } from "./useClaraViewport";
 import { esDesarrolladorUsuario } from "./utils/permisosContrato";
 import { PERMISOS_ADMIN_TODOS } from "./admin/catalogoInsumosPermisos";
 import SeccionAlmacenamientoAzure from "./admin/SeccionAlmacenamientoAzure";
+import SeccionEmpresas from "./admin/SeccionEmpresas";
 import SeccionIntegridadListado from "./admin/SeccionIntegridadListado";
 import SeccionUsuarios from "./admin/SeccionUsuarios";
 import { notifyListadoMetaChanged } from "./cache/listadoMetaEvents";
@@ -7823,6 +7824,7 @@ const ADMIN_PANEL_TABS = [
   { id: "resets",           label: "Reset Claves"          },
   { id: "actas",       label: "Actas", soloAdmin: false },
   { id: "logs",      label: "📋 Logs del Sistema", soloAdmin: true },
+  { id: "empresas", label: "Empresas", soloDeveloper: true },
   { id: "diagnostico", label: "📊 Diagnóstico plataforma", soloDeveloper: true },
   { id: "licencias-claracad", label: "Licencias ClaraCAD", soloDeveloper: true },
   { id: "almacenamiento", label: "Almacenamiento Azure", soloDeveloper: true },
@@ -7939,6 +7941,10 @@ export default function AdminPanel({ user, token, onClose, onContratosMutated, a
     actas:       { title: "Actas", sub: "Crear actas RPO y administrativas; cierre anticipado y traslado de residuales (RPO)" },
     inicio:    { title: "Página de inicio",       sub: "Novedades, textos e imagen de contexto en el módulo Inicio" },
     logs:      { title: "Logs del Sistema",       sub: "Auditoría completa de acciones en la plataforma" },
+    empresas: {
+      title: "Empresas",
+      sub: "Capa Empresa: empleadores, contratos y asignación. Solo Desarrollador.",
+    },
     diagnostico: {
       title: "Diagnóstico plataforma",
       sub: "Resumen técnico: salud de API/BD, lentitudes, errores de sistema y uso por módulo (solo Desarrollador).",
@@ -8176,6 +8182,7 @@ export default function AdminPanel({ user, token, onClose, onContratosMutated, a
             {tab === "actas"            && <SeccionActasRpo call={call} user={user} contratos={contratosVisibles} theme={activeTheme} />}
             {tab === "resets"           && <SeccionResets    call={call} theme={activeTheme} />}
               {tab === "logs"      && <SeccionLogs      call={call} theme={activeTheme} t={t} user={user} />}
+              {tab === "empresas" && <SeccionEmpresas call={call} theme={activeTheme} t={t} />}
               {tab === "diagnostico" && <SeccionDiagnosticoPlataforma call={call} theme={activeTheme} />}
               {tab === "licencias-claracad" && <SeccionLicenciasClaraCAD call={call} theme={activeTheme} />}
               {tab === "almacenamiento" && <SeccionAlmacenamientoAzure call={call} theme={activeTheme} />}
