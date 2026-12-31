@@ -12,6 +12,22 @@ def _norm(value: Any) -> str:
     return str(value or "").strip()
 
 
+def nit_empresa_valido(nit: Any, *, obligatorio: bool = False) -> Optional[str]:
+    """NIT con números y dígito de verificación. Vacío se permite al editar una empresa existente."""
+    text = _norm(nit)
+    if not text:
+        if obligatorio:
+            raise ValueError("El NIT de la empresa es obligatorio.")
+        return None
+    compact = text.replace(".", "").replace(" ", "")
+    if "-" not in compact:
+        raise ValueError("El NIT debe incluir el dígito de verificación, por ejemplo 901253213-6.")
+    cuerpo, _, dv = compact.partition("-")
+    if not cuerpo.isdigit() or not dv.isdigit() or len(dv) != 1 or len(cuerpo) < 5:
+        raise ValueError("El NIT debe tener números y un dígito de verificación.")
+    return f"{cuerpo}-{dv}"
+
+
 def nombre_empresa_valido(nombre: Any) -> str:
     text = _norm(nombre)
     if not text:
