@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { comprimirImagenADataUrl } from "../comprimirImagen";
 import { usuariosSheetCssVars, usuariosSheetStyles } from "./usuariosSheetStyles";
 
-const FORM_EMPRESA = { nombre: "", logo_url: "", administrador_usuario_id: "" };
+const FORM_EMPRESA = { nombre: "", nit: "", logo_url: "", administrador_usuario_id: "" };
 const FORM_EMPLEADOR = { nombre: "", nit: "" };
 const FORM_CONTRATO = {
   numero: "",
@@ -50,6 +50,7 @@ export default function SeccionEmpresas({ call, theme, t }) {
     try {
       const creada = await call("POST", "/admin/empresas", {
         nombre: form.nombre,
+        nit: form.nit,
         logo_url: form.logo_url || null,
         administrador_usuario_id: form.administrador_usuario_id ? Number(form.administrador_usuario_id) : null,
       });
@@ -71,6 +72,7 @@ export default function SeccionEmpresas({ call, theme, t }) {
     try {
       await call("PUT", `/admin/empresas/${empresa.id}`, {
         nombre: form.nombre || empresa.nombre,
+        nit: form.nit,
         logo_url: form.logo_url,
         administrador_usuario_id: form.administrador_usuario_id ? Number(form.administrador_usuario_id) : null,
       });
@@ -146,6 +148,7 @@ export default function SeccionEmpresas({ call, theme, t }) {
     setSelId(emp.id);
     setForm({
       nombre: emp.nombre || "",
+      nit: emp.nit || "",
       logo_url: emp.logo_url || "",
       administrador_usuario_id: emp.administrador_usuario_id || "",
     });
@@ -181,18 +184,19 @@ export default function SeccionEmpresas({ call, theme, t }) {
         <table style={sheet.sheetTable}>
           <thead>
             <tr>
-              {["Empresa", "Administrador", "Empleadores", "Contratos", ""].map((h) => (
+              {["Empresa", "NIT", "Administrador", "Empleadores", "Contratos", ""].map((h) => (
                 <th key={h || "abrir"} style={sheet.th}>{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {(data.empresas || []).length === 0 && (
-              <tr><td style={sheet.td} colSpan={5}>Todavía no hay empresas.</td></tr>
+              <tr><td style={sheet.td} colSpan={6}>Todavía no hay empresas.</td></tr>
             )}
             {(data.empresas || []).map((emp) => (
               <tr key={emp.id}>
                 <td style={sheet.td}>{emp.nombre}</td>
+                <td style={sheet.td}>{emp.nit || "—"}</td>
                 <td style={sheet.td}>{emp.administrador_usuario_id || "—"}</td>
                 <td style={sheet.td}>{(emp.empleadores || []).length}</td>
                 <td style={sheet.td}>{(emp.contratos || []).length}</td>
@@ -208,14 +212,36 @@ export default function SeccionEmpresas({ call, theme, t }) {
       </div>
 
       <div style={{ ...sheet.sheetWrap, marginBottom: 16 }}>
-        <table style={sheet.sheetTable}>
+        <table style={{ ...sheet.sheetTable, minWidth: 0 }}>
           <tbody>
             <tr>
-              <td style={sheet.tdLabel}>Nombre</td>
-              <td style={sheet.td}><input style={inputStyle} value={form.nombre} onChange={(e) => setForm({ ...form, nombre: e.target.value })} /></td>
+              <td style={{ ...sheet.tdLabel, width: 180 }}>Nombre o razón social</td>
+              <td style={sheet.td} colSpan={3}>
+                <input
+                  style={{ ...inputStyle, minHeight: 40, fontSize: "var(--cc-body)" }}
+                  value={form.nombre}
+                  onChange={(e) => setForm({ ...form, nombre: e.target.value })}
+                  placeholder="Razón social completa"
+                />
+              </td>
+            </tr>
+            <tr>
+              <td style={sheet.tdLabel}>NIT</td>
+              <td style={sheet.td}>
+                <input
+                  style={{ ...inputStyle, minHeight: 40 }}
+                  value={form.nit}
+                  onChange={(e) => setForm({ ...form, nit: e.target.value })}
+                  placeholder="901253213-6"
+                />
+              </td>
               <td style={sheet.tdLabel}>Administrador</td>
               <td style={sheet.td}>
-                <select style={inputStyle} value={form.administrador_usuario_id} onChange={(e) => setForm({ ...form, administrador_usuario_id: e.target.value })}>
+                <select
+                  style={{ ...inputStyle, minHeight: 40 }}
+                  value={form.administrador_usuario_id}
+                  onChange={(e) => setForm({ ...form, administrador_usuario_id: e.target.value })}
+                >
                   <option value="">Sin asignar</option>
                   {usuarios.map((u) => (
                     <option key={u.id} value={u.id}>{u.nombre} · {u.email}</option>
@@ -226,17 +252,19 @@ export default function SeccionEmpresas({ call, theme, t }) {
             <tr>
               <td style={sheet.tdLabel}>Logo</td>
               <td style={sheet.td} colSpan={3}>
-                <input type="file" accept="image/*" onChange={onLogo} />
-                {form.logo_url ? <img src={form.logo_url} alt="" style={{ height: 36, marginLeft: 8, verticalAlign: "middle" }} /> : null}
+                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                  <input type="file" accept="image/*" onChange={onLogo} />
+                  {form.logo_url ? <img src={form.logo_url} alt="" style={{ height: 48, width: 48, objectFit: "contain", border: `1px solid ${sheet.border}`, background: t?.inputBg }} /> : null}
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
-        <button type="button" disabled={busy} onClick={crearEmpresa} style={{ fontSize: "var(--cc-sm)", cursor: "pointer" }}>Crear empresa</button>
+        <button type="button" disabled={busy} onClick={crearEmpresa} style={{ fontSize: "var(--cc-sm)", cursor: "pointer", padding: "8px 14px" }}>Crear empresa</button>
         {empresa && (
-          <button type="button" disabled={busy} onClick={guardarEmpresa} style={{ fontSize: "var(--cc-sm)", cursor: "pointer" }}>Guardar empresa abierta</button>
+          <button type="button" disabled={busy} onClick={guardarEmpresa} style={{ fontSize: "var(--cc-sm)", cursor: "pointer", padding: "8px 14px" }}>Guardar empresa abierta</button>
         )}
       </div>
 

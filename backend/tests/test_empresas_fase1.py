@@ -3,6 +3,7 @@ from empresas_service import (
     decidir_bienvenida_desarrollador,
     empleador_valido,
     ids_contratos_de_usuario,
+    nit_empresa_valido,
     nombre_empresa_valido,
 )
 
@@ -40,6 +41,16 @@ def test_bienvenida_misma_empresa():
     )
     assert out["mostrar"] is True
     assert out["empresa_id"] == 7
+
+
+def test_nit_empresa_acepta_formato_y_rechaza_incompleto():
+    assert nit_empresa_valido("901.253.213-6", obligatorio=True) == "901253213-6"
+    assert nit_empresa_valido("", obligatorio=False) is None
+    try:
+        nit_empresa_valido("901253213", obligatorio=True)
+        assert False
+    except ValueError:
+        pass
 
 
 def test_validaciones_empresa_y_empleador():

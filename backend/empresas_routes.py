@@ -16,6 +16,7 @@ from empresas_service import (
     decidir_bienvenida_desarrollador,
     empleador_valido,
     ids_contratos_de_usuario,
+    nit_empresa_valido,
     nombre_empresa_valido,
 )
 
@@ -24,12 +25,14 @@ router = APIRouter(tags=["empresas"])
 
 class EmpresaCreate(BaseModel):
     nombre: str
+    nit: Optional[str] = None
     logo_url: Optional[str] = None
     administrador_usuario_id: Optional[int] = None
 
 
 class EmpresaUpdate(BaseModel):
     nombre: Optional[str] = None
+    nit: Optional[str] = None
     logo_url: Optional[str] = None
     administrador_usuario_id: Optional[int] = None
 
@@ -261,11 +264,13 @@ def usuarios_opciones_empresa(current_user=Depends(_dev())):
 def crear_empresa(body: EmpresaCreate, current_user=Depends(_dev())):
     try:
         nombre = nombre_empresa_valido(body.nombre)
+        nit = nit_empresa_valido(body.nit, obligatorio=True)
     except ValueError as exc:
         raise _http_value(exc)
     _usuario_existe(body.administrador_usuario_id)
     payload = {
         "nombre": nombre,
+        "nit": nit,
         "logo_url": (body.logo_url or "").strip() or None,
         "administrador_usuario_id": body.administrador_usuario_id,
         "created_by": int(current_user["sub"]),
@@ -289,6 +294,11 @@ def actualizar_empresa(empresa_id: int, body: EmpresaUpdate, current_user=Depend
     if "nombre" in data:
         try:
             data["nombre"] = nombre_empresa_valido(data.get("nombre"))
+        except ValueError as exc:
+            raise _http_value(exc)
+    if "nit" in data:
+        try:
+            data["nit"] = nit_empresa_valido(data.get("nit"), obligatorio=False)
         except ValueError as exc:
             raise _http_value(exc)
     if "logo_url" in data:
