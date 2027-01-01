@@ -1,0 +1,309 @@
+"""Contenido del sitio web institucional.
+
+La lectura pública solo entrega elementos publicados y activos.
+La edición queda en las rutas, protegidas para el cargo Desarrollador.
+"""
+from __future__ import annotations
+
+import io
+import logging
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+_log = logging.getLogger("claracore.sitio_web")
+
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+TIPOS_IMAGEN = {
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+}
+TIPOS_CONTACTO = ("correo", "telefono", "whatsapp", "direccion", "red")
+ICONOS = ("obra", "presupuesto", "seguimiento", "topografia", "documentos", "generico")
+
+CONFIG_CAMPOS = (
+    "seo_titulo",
+    "seo_descripcion",
+    "portada_kicker",
+    "portada_titulo",
+    "portada_frase",
+    "quienes_somos",
+    "mision",
+    "vision",
+    "servicios_intro",
+    "contacto_intro",
+    "pie_texto",
+    "clientes_activo",
+)
+
+SEMILLA = {
+    "config": {
+        "seo_titulo": "ClaraCore | Gestión inteligente de contratos de construcción",
+        "seo_descripcion": "ClaraCore Solutions S.A.S. es una empresa colombiana de tecnología para la construcción. Gestión inteligente de contratos de obra: control técnico, financiero y documental, con información confiable y trazable.",
+        "portada_kicker": "ClaraCore Solutions S.A.S.",
+        "portada_titulo": "Gestión inteligente de contratos de construcción",
+        "portada_frase": "Control técnico, financiero y documental de cada contrato de obra, con información confiable y trazable.",
+        "quienes_somos": "ClaraCore Solutions S.A.S. es una empresa colombiana de tecnología para la construcción. Nació en la obra, de la mano de profesionales con experiencia en topografía y control de costos en proyectos de infraestructura, para resolver una necesidad real: tener el control técnico, financiero y documental de cada contrato, con información confiable y trazable.",
+        "mision": "Facilitar el control técnico, financiero y documental de los contratos de obra, entregando a contratistas, interventorías y entidades información confiable, trazable y oportuna para la toma de decisiones.",
+        "vision": "Ser la plataforma de referencia en Colombia para la gestión y el control de contratos de obra, reconocida por su rigor, su trazabilidad y su facilidad de uso.",
+        "servicios_intro": "Acompañamos el contrato de obra con una visión integral, desde el control técnico hasta el soporte documental.",
+        "contacto_intro": "Para información institucional, escriba al correo de contacto de ClaraCore.",
+        "pie_texto": "ClaraCore Solutions S.A.S. Todos los derechos reservados.",
+        "clientes_activo": False,
+    },
+    "slider": [],
+    "servicios": [
+        {"id": "semilla-1", "nombre": "Control de obra ejecutada", "resumen": "Seguimiento de lo ejecutado en obra, con validación por niveles para sostener un control ordenado del contrato.", "icono": "obra", "orden": 1, "lineas": [], "fotos": []},
+        {"id": "semilla-2", "nombre": "Presupuesto y programación", "resumen": "Organización del presupuesto y de la programación de obra, para alinear el plan técnico con el avance del contrato.", "icono": "presupuesto", "orden": 2, "lineas": [], "fotos": []},
+        {"id": "semilla-3", "nombre": "Seguimiento y reportes", "resumen": "Información de seguimiento y reportes oportunos, pensados para contratistas, interventorías y entidades.", "icono": "seguimiento", "orden": 3, "lineas": [], "fotos": []},
+        {"id": "semilla-4", "nombre": "Topografía y campo", "resumen": "Herramientas de topografía y de campo que acompañan el trabajo técnico en el sitio de la obra.", "icono": "topografia", "orden": 4, "lineas": [], "fotos": []},
+        {"id": "semilla-5", "nombre": "Documentos y almacén", "resumen": "Gestión documental y de almacén, para conservar el soporte del contrato con trazabilidad.", "icono": "documentos", "orden": 5, "lineas": [], "fotos": []},
+    ],
+    "contactos": [
+        {"id": "semilla-correo", "tipo": "correo", "etiqueta": "Contacto", "valor": "contactenos@claracore.co", "orden": 1},
+    ],
+    "clientes": [],
+}
+
+
+def _sb():
+    from main import supabase
+
+    return supabase
+
+
+def _ahora() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _tabla_ausente(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "sitio_web_" in msg or "schema cache" in msg or "does not exist" in msg or "pgrst" in msg
+
+
+def _rows(table: str, order: str = "orden") -> list[dict]:
+    q = _sb().table(table).select("*")
+    if order:
+        q = q.order(order).order("id")
+    return q.execute().data or []
+
+
+def _publicado(rows: list[dict], flag: str = "publicado") -> list[dict]:
+    return [r for r in rows if r.get(flag) is True]
+
+
+def contenido_publico() -> dict:
+    try:
+        config_rows = _sb().table("sitio_web_config").select("*").eq("id", 1).limit(1).execute().data or []
+        if not config_rows:
+            return SEMILLA
+        config = {k: config_rows[0].get(k) for k in CONFIG_CAMPOS}
+        slider = [
+            {"id": r["id"], "url": r.get("url"), "thumb_url": r.get("thumb_url"), "texto": r.get("texto") or "", "orden": r.get("orden") or 0}
+            for r in _publicado(_rows("sitio_web_slider"))
+            if r.get("activo") is True and r.get("url")
+        ]
+        servicios_rows = [r for r in _publicado(_rows("sitio_web_servicios")) if r.get("visible") is True]
+        lineas = [r for r in _publicado(_rows("sitio_web_lineas")) if r.get("visible") is True]
+        fotos = [r for r in _publicado(_rows("sitio_web_fotos")) if r.get("activo") is True]
+        servicios = []
+        for srv in servicios_rows:
+            sid = srv["id"]
+            servicios.append({
+                "id": sid,
+                "nombre": srv.get("nombre") or "",
+                "resumen": srv.get("resumen") or "",
+                "icono": srv.get("icono") or "generico",
+                "orden": srv.get("orden") or 0,
+                "fotos": [_foto_publica(f) for f in fotos if f.get("ambito") == "servicio" and f.get("ambito_id") == sid],
+                "lineas": [
+                    {
+                        "id": ln["id"],
+                        "nombre": ln.get("nombre") or "",
+                        "descripcion": ln.get("descripcion") or "",
+                        "orden": ln.get("orden") or 0,
+                        "fotos": [_foto_publica(f) for f in fotos if f.get("ambito") == "linea" and f.get("ambito_id") == ln["id"]],
+                    }
+                    for ln in lineas
+                    if ln.get("servicio_id") == sid
+                ],
+            })
+        contactos = [
+            {"id": r["id"], "tipo": r.get("tipo"), "etiqueta": r.get("etiqueta") or "", "valor": r.get("valor") or "", "orden": r.get("orden") or 0}
+            for r in _publicado(_rows("sitio_web_contactos"))
+            if r.get("visible") is True and (r.get("valor") or "").strip()
+        ]
+        clientes = []
+        if config.get("clientes_activo") is True:
+            clientes = [
+                {"id": r["id"], "url": r.get("url"), "thumb_url": r.get("thumb_url"), "orden": r.get("orden") or 0}
+                for r in _publicado(_rows("sitio_web_clientes"))
+                if r.get("activo") is True and r.get("url")
+            ]
+        return {"config": config, "slider": slider, "servicios": servicios, "contactos": contactos, "clientes": clientes}
+    except Exception as exc:
+        _log.warning("sitio web no disponible; se entrega la semilla pública: %s", exc)
+        return SEMILLA
+
+
+def _foto_publica(row: dict) -> dict:
+    return {
+        "id": row.get("id"),
+        "url": row.get("url"),
+        "thumb_url": row.get("thumb_url") or row.get("url"),
+        "orden": row.get("orden") or 0,
+    }
+
+
+def contenido_admin() -> dict:
+    config_rows = _sb().table("sitio_web_config").select("*").eq("id", 1).limit(1).execute().data or []
+    return {
+        "config": config_rows[0] if config_rows else {"id": 1, **SEMILLA["config"]},
+        "slider": _rows("sitio_web_slider"),
+        "servicios": _rows("sitio_web_servicios"),
+        "lineas": _rows("sitio_web_lineas"),
+        "fotos": _rows("sitio_web_fotos"),
+        "contactos": _rows("sitio_web_contactos"),
+        "clientes": _rows("sitio_web_clientes"),
+    }
+
+
+def guardar_config(cambios: dict) -> dict:
+    payload = {k: cambios[k] for k in CONFIG_CAMPOS if k in cambios}
+    if "clientes_activo" in payload:
+        payload["clientes_activo"] = bool(payload["clientes_activo"])
+    for k, v in list(payload.items()):
+        if k != "clientes_activo":
+            payload[k] = "" if v is None else str(v).strip()
+    payload["updated_at"] = _ahora()
+    existente = _sb().table("sitio_web_config").select("id").eq("id", 1).limit(1).execute().data or []
+    if existente:
+        _sb().table("sitio_web_config").update(payload).eq("id", 1).execute()
+    else:
+        _sb().table("sitio_web_config").insert({"id": 1, **SEMILLA["config"], **payload}).execute()
+    rows = _sb().table("sitio_web_config").select("*").eq("id", 1).limit(1).execute().data or []
+    return rows[0] if rows else payload
+
+
+def _siguiente_orden(table: str, filtros: Optional[dict] = None) -> int:
+    rows = _rows(table)
+    if filtros:
+        rows = [r for r in rows if all(r.get(k) == v for k, v in filtros.items())]
+    if not rows:
+        return 1
+    return max(int(r.get("orden") or 0) for r in rows) + 1
+
+
+def crear(table: str, data: dict) -> dict:
+    data = dict(data)
+    data.setdefault("orden", _siguiente_orden(table))
+    data["updated_at"] = _ahora()
+    rows = _sb().table(table).insert(data).execute().data or []
+    if not rows:
+        raise ValueError("No se pudo crear el registro.")
+    return rows[0]
+
+
+def actualizar(table: str, item_id: int, data: dict) -> dict:
+    payload = dict(data)
+    payload["updated_at"] = _ahora()
+    rows = _sb().table(table).update(payload).eq("id", item_id).execute().data or []
+    if not rows:
+        raise ValueError("Registro no encontrado.")
+    return rows[0]
+
+
+def eliminar(table: str, item_id: int) -> None:
+    rows = _sb().table(table).select("*").eq("id", item_id).limit(1).execute().data or []
+    if not rows:
+        raise ValueError("Registro no encontrado.")
+    if table == "sitio_web_servicios":
+        lineas = _sb().table("sitio_web_lineas").select("id").eq("servicio_id", item_id).execute().data or []
+        for ln in lineas:
+            _borrar_fotos("linea", ln["id"])
+        _borrar_fotos("servicio", item_id)
+    if table == "sitio_web_lineas":
+        _borrar_fotos("linea", item_id)
+    blob = rows[0].get("blob_path")
+    _sb().table(table).delete().eq("id", item_id).execute()
+    if blob:
+        _borrar_blob(blob)
+
+
+def _borrar_fotos(ambito: str, ambito_id: int) -> None:
+    fotos = (
+        _sb().table("sitio_web_fotos").select("*").eq("ambito", ambito).eq("ambito_id", ambito_id).execute().data or []
+    )
+    for foto in fotos:
+        _sb().table("sitio_web_fotos").delete().eq("id", foto["id"]).execute()
+        if foto.get("blob_path"):
+            _borrar_blob(foto["blob_path"])
+
+
+def _borrar_blob(path: str) -> None:
+    try:
+        from azure_blob_storage import delete_blob
+
+        delete_blob(path, account_storage=False)
+    except Exception as exc:
+        _log.warning("no se pudo borrar blob del sitio web %s: %s", path, exc)
+
+
+def reordenar(table: str, ids: list[int]) -> list[dict]:
+    for i, item_id in enumerate(ids, start=1):
+        _sb().table(table).update({"orden": i, "updated_at": _ahora()}).eq("id", int(item_id)).execute()
+    return _rows(table)
+
+
+def optimizar_imagen(data: bytes, content_type: str) -> tuple[bytes, bytes, str]:
+    """Valida tipo y tamaño, y devuelve JPEG principal, miniatura y content-type."""
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if ct not in TIPOS_IMAGEN:
+        raise ValueError("Formato no permitido. Use JPG, PNG o WEBP.")
+    if not data:
+        raise ValueError("El archivo está vacío.")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ValueError("La imagen supera el tamaño máximo de 8 MB.")
+    try:
+        from PIL import Image, ImageOps
+    except Exception as exc:
+        raise ValueError("No se pudo procesar la imagen.") from exc
+    try:
+        img = Image.open(io.BytesIO(data))
+        img = ImageOps.exif_transpose(img)
+        img.load()
+    except Exception as exc:
+        raise ValueError("El archivo no es una imagen válida.") from exc
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    elif img.mode == "L":
+        img = img.convert("RGB")
+
+    def _jpeg(im, max_lado: int, calidad: int) -> bytes:
+        copia = im.copy()
+        copia.thumbnail((max_lado, max_lado))
+        out = io.BytesIO()
+        copia.save(out, format="JPEG", quality=calidad, optimize=True)
+        return out.getvalue()
+
+    return _jpeg(img, 1920, 82), _jpeg(img, 480, 74), "image/jpeg"
+
+
+def subir_imagen(data: bytes, content_type: str, carpeta: str) -> dict:
+    principal, mini, ct = optimizar_imagen(data, content_type)
+    from azure_blob_storage import upload_blob
+
+    clave = uuid.uuid4().hex
+    base = f"sitio-web/{carpeta}/{clave}"
+    url = upload_blob(f"{base}.jpg", principal, ct, account_storage=False)
+    thumb = upload_blob(f"{base}-thumb.jpg", mini, ct, account_storage=False)
+    return {"blob_path": f"{base}.jpg", "url": url, "thumb_url": thumb}
+
+
+def texto_limpio(valor: Any, max_len: int = 4000) -> str:
+    texto = "" if valor is None else str(valor).strip()
+    if len(texto) > max_len:
+        raise ValueError(f"El texto supera {max_len} caracteres.")
+    return texto

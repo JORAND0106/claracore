@@ -1,0 +1,87 @@
+"""Sitio web: lectura pública y escritura solo para Desarrollador."""
+from __future__ import annotations
+
+import io
+import os
+
+os.environ.setdefault("SUPABASE_URL", "https://xxxx.supabase.co")
+os.environ.setdefault("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiJ9.e30.x")
+os.environ.setdefault("SECRET_KEY", "test-secret")
+os.environ.setdefault("ALGORITHM", "HS256")
+
+from sitio_web_service import SEMILLA, optimizar_imagen
+
+
+def _jpeg_bytes():
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), (0, 119, 182)).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def test_optimizar_rechaza_tipo_y_tamano():
+    try:
+        optimizar_imagen(b"no-es-imagen", "application/pdf")
+        assert False, "debía rechazar el tipo"
+    except ValueError as exc:
+        assert "Formato" in str(exc)
+    grande = b"x" * (8 * 1024 * 1024 + 1)
+    try:
+        optimizar_imagen(grande, "image/jpeg")
+        assert False, "debía rechazar el tamaño"
+    except ValueError as exc:
+        assert "8 MB" in str(exc)
+
+
+def test_optimizar_jpeg_liviano():
+    principal, mini, ct = optimizar_imagen(_jpeg_bytes(), "image/jpeg")
+    assert ct == "image/jpeg"
+    assert principal[:2] == b"\xff\xd8"
+    assert mini[:2] == b"\xff\xd8"
+    assert len(mini) <= len(principal)
+
+
+def test_semilla_conserva_textos_publicos():
+    assert "ClaraCore Solutions S.A.S." in SEMILLA["config"]["quienes_somos"]
+    assert SEMILLA["contactos"][0]["valor"] == "contactenos@claracore.co"
+    assert len(SEMILLA["servicios"]) == 5
+    assert SEMILLA["slider"] == []
+    assert SEMILLA["clientes"] == []
+
+
+def test_escritura_exige_desarrollador(monkeypatch):
+    import main
+    import sitio_web_service as svc
+    from fastapi.testclient import TestClient
+
+    app = main._fastapi_app
+    monkeypatch.setattr(svc, "contenido_publico", lambda: SEMILLA)
+    monkeypatch.setattr(svc, "guardar_config", lambda cambios: {"ok": True, **cambios})
+
+    with TestClient(app) as client:
+        publico = client.get("/sitio-web")
+        assert publico.status_code == 200
+        assert publico.json()["config"]["portada_titulo"]
+
+        sin_token = client.put("/sitio-web/admin/config", json={"mision": "x"})
+        assert sin_token.status_code == 401
+
+        app.dependency_overrides[main.get_current_user] = lambda: {
+            "sub": "9",
+            "cargo_nombre": "Administrador",
+            "rol_nombre": "Administrador",
+        }
+        monkeypatch.setattr(main, "_es_desarrollador", lambda _u: False)
+        prohibido = client.put("/sitio-web/admin/config", json={"mision": "x"})
+        assert prohibido.status_code == 403
+
+        app.dependency_overrides[main.get_current_user] = lambda: {
+            "sub": "1",
+            "cargo_nombre": "Desarrollador",
+            "rol_nombre": "Desarrollador",
+        }
+        monkeypatch.setattr(main, "_es_desarrollador", lambda _u: True)
+        ok = client.put("/sitio-web/admin/config", json={"mision": "Texto de prueba"})
+        assert ok.status_code == 200
+        app.dependency_overrides.clear()
