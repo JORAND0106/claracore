@@ -8,7 +8,7 @@
  *
  * No modifica el modo offline de SicoeObra (solo tiles MapTiler cache-first).
  */
-const CACHE_NAME = 'claracore-shell-v18'
+const CACHE_NAME = 'claracore-shell-v19'
 const TILES_CACHE_NAME = 'claracore-tiles-v1'
 const PRECACHE_MSG = 'CLARACORE_PRECACHE_URLS'
 
@@ -74,39 +74,56 @@ self.addEventListener('message', (event) => {
   )
 })
 
+async function htmlUtilizable(response) {
+  if (!response || !response.ok) return false
+  const tipo = response.headers.get('content-type') || ''
+  if (!tipo.includes('text/html')) return false
+  try {
+    const texto = await response.clone().text()
+    return texto.includes('id="root"') && texto.includes('<script')
+  } catch {
+    return false
+  }
+}
+
+async function guardarSiEsHtmlValido(cache, request, response) {
+  if (!(await htmlUtilizable(response))) return
+  await cache.put(request, response.clone())
+  if (request.mode === 'navigate' || new URL(request.url).pathname === '/') {
+    await cache.put('/index.html', response.clone())
+    await cache.put('/', response.clone())
+  }
+}
+
 async function cacheFirst(request, { fallbackPaths = [] } = {}) {
   const cache = await caches.open(CACHE_NAME)
   const cached =
     (await cache.match(request)) ||
     (await cache.match(request, { ignoreSearch: true }))
-  if (cached) {
+  const cachedOk = cached && (await htmlUtilizable(cached))
+  if (cachedOk) {
     // Actualización en segundo plano (no bloquea el arranque offline)
     fetch(request)
-      .then((response) => {
-        if (response && response.ok) {
-          cache.put(request, response.clone())
-          if (request.mode === 'navigate' || new URL(request.url).pathname === '/') {
-            cache.put('/index.html', response.clone())
-          }
-        }
-      })
+      .then((response) => guardarSiEsHtmlValido(cache, request, response))
       .catch(() => {})
     return cached
   }
 
   try {
     const response = await fetch(request)
-    if (response && response.ok) {
-      cache.put(request, response.clone())
-      if (request.mode === 'navigate') {
-        cache.put('/index.html', response.clone())
-      }
+    if (await htmlUtilizable(response)) {
+      await guardarSiEsHtmlValido(cache, request, response)
+      return response
+    }
+    for (const p of fallbackPaths) {
+      const fb = await cache.match(p)
+      if (fb && (await htmlUtilizable(fb))) return fb
     }
     return response
   } catch {
     for (const p of fallbackPaths) {
       const fb = await cache.match(p)
-      if (fb) return fb
+      if (fb && (await htmlUtilizable(fb))) return fb
     }
     return new Response('Sin conexión', {
       status: 503,
@@ -114,6 +131,27 @@ async function cacheFirst(request, { fallbackPaths = [] } = {}) {
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
     })
   }
+}
+
+async function networkFirstHtml(request, fallbackPaths = []) {
+  const cache = await caches.open(CACHE_NAME)
+  try {
+    const response = await fetch(request)
+    if (await htmlUtilizable(response)) {
+      await guardarSiEsHtmlValido(cache, request, response)
+      return response
+    }
+  } catch {
+    /* sin red: usar la última página válida */
+  }
+  for (const p of [request, ...fallbackPaths]) {
+    const fb = await cache.match(p)
+    if (fb && (await htmlUtilizable(fb))) return fb
+  }
+  return new Response(
+    '<!doctype html><html lang="es"><body style="font-family:Segoe UI,sans-serif;padding:24px"><p>No se pudo cargar ClaraCore. Revise la conexión e intente de nuevo.</p><p><a href="/">Reintentar</a></p></body></html>',
+    { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+  )
 }
 
 self.addEventListener('fetch', (event) => {
@@ -163,11 +201,14 @@ self.addEventListener('fetch', (event) => {
       fetch(event.request)
         .then((response) => {
           if (response && response.ok) {
-            const forIndex = response.clone()
-            const forRoot = response.clone()
-            caches.open(CACHE_NAME).then((c) => {
-              c.put('/index.html', forIndex)
-              c.put('/', forRoot)
+            htmlUtilizable(response).then((ok) => {
+              if (!ok) return
+              const forIndex = response.clone()
+              const forRoot = response.clone()
+              caches.open(CACHE_NAME).then((c) => {
+                c.put('/index.html', forIndex)
+                c.put('/', forRoot)
+              }).catch(() => undefined)
             }).catch(() => undefined)
           }
           return response
@@ -186,12 +227,13 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // Navegación / documento: caché primero → abre sin internet
+  // Navegación: red primero, para no dejar una página en blanco guardada.
+  // Sin red, se usa la última página válida.
   if (event.request.mode === 'navigate' ||
       url.pathname === '/' ||
       url.pathname === '/index.html') {
     event.respondWith(
-      cacheFirst(event.request, { fallbackPaths: ['/index.html', '/'] }),
+      networkFirstHtml(event.request, ['/index.html', '/']),
     )
     return
   }

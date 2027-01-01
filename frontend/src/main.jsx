@@ -14,9 +14,22 @@ try {
 
 initBrowserTelemetry()
 
-createRoot(document.getElementById('root')).render(
-  <StrictMode>
-    <CcTitleTooltips />
-    <App />
-  </StrictMode>,
-)
+try {
+  createRoot(document.getElementById('root')).render(
+    <StrictMode>
+      <CcTitleTooltips />
+      <App />
+    </StrictMode>,
+  )
+  window.requestAnimationFrame(() => {
+    if (typeof window.__ccOcultarArranque === 'function') window.__ccOcultarArranque()
+  })
+} catch (err) {
+  const texto = document.getElementById('cc-arranque-texto')
+  const boton = document.getElementById('cc-arranque-reintentar')
+  const aviso = document.getElementById('cc-arranque')
+  if (aviso) aviso.style.display = 'flex'
+  if (texto) texto.textContent = 'No se pudo abrir ClaraCore. Intente de nuevo.'
+  if (boton) boton.hidden = false
+  console.error(err)
+}
