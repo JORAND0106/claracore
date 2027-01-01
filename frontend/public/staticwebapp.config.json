@@ -28,6 +28,6 @@
   ],
   "navigationFallback": {
     "rewrite": "/index.html",
-    "exclude": ["/assets/*", "/sw.js", "/manifest.webmanifest", "/favicon.png", "/api/*"]
+    "exclude": ["/assets/*", "/sw.js", "/manifest.webmanifest", "/favicon.png", "/robots.txt", "/sitemap.xml", "/og-claracore.png", "/api/*"]
   }
 }
