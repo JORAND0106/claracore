@@ -114,8 +114,8 @@ export default function PaginaInstitucional({
             style={{ filter: dark ? 'brightness(0) invert(1)' : 'none' }}
           />
         </a>
+        <div className="pi-header__theme">{themeSelector}</div>
         <div className="pi-header__actions">
-          <div className="pi-header__theme">{themeSelector}</div>
           <button type="button" className="pi-btn pi-btn--ghost" onClick={onRegistro}>
             Crear cuenta
           </button>

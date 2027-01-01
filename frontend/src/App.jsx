@@ -29407,6 +29407,30 @@ export default function App() {
     setUsuario(null)
   }
 
+  const publicBannersRef = useRef(null)
+  const [publicBannerAlto, setPublicBannerAlto] = useState(0)
+  useLayoutEffect(() => {
+    if (usuario) {
+      setPublicBannerAlto(0)
+      document.documentElement.style.removeProperty('--pi-top-offset')
+      return undefined
+    }
+    const el = publicBannersRef.current
+    const update = () => {
+      const alto = el ? Math.ceil(el.getBoundingClientRect().height) : 0
+      setPublicBannerAlto(alto)
+      document.documentElement.style.setProperty('--pi-top-offset', `${alto}px`)
+    }
+    update()
+    const ro = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(update) : null
+    ro?.observe(el)
+    window.addEventListener('resize', update)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [usuario, mantenimiento?.activo, apiDegraded, esperandoFinMantenimiento, mantenimiento?.mensaje])
+
   if (usuario) {
     if (usuario.politicas_aceptadas !== true) {
       return (
@@ -29688,14 +29712,13 @@ export default function App() {
     )
   }
 
-  const mantenimientoPublicoAlto = mantenimiento?.activo ? 74 : 0
-
   return (
     <>
       <TestModeBadge />
+      <div ref={publicBannersRef} style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 99999 }}>
       {mantenimiento?.activo && (
-        <div style={{
-          position: 'fixed', top: 0, left: 0, right: 0, zIndex: 99999,
+        <div className="pi-public-banner pi-public-banner--mantenimiento" style={{
+          position: 'relative',
           background: '#DC2626', color: '#fff',
           padding: '12px 24px', display: 'flex', alignItems: 'center', gap: '16px',
           boxShadow: '0 4px 20px rgba(220,38,38,0.5)', fontFamily: 'inherit'
@@ -29716,16 +29739,18 @@ export default function App() {
         </div>
       )}
       {apiDegraded && (
-        <div style={{
-          position: 'fixed', top: mantenimientoPublicoAlto, left: 0, right: 0, zIndex: 99998,
+        <div className="pi-public-banner" style={{
+          position: 'relative',
           background: 'linear-gradient(90deg, #B45309, #D97706)', color: '#fff',
           padding: '10px 20px', display: 'flex', alignItems: 'center', gap: '14px', fontSize: 'var(--cc-sm)',
           boxShadow: '0 2px 12px rgba(0,0,0,0.2)',
         }}>
           <span style={{ fontSize: 'var(--cc-lg)' }} aria-hidden>⚠️</span>
-          <div style={{ flex: 1, lineHeight: 1.45 }}>
+          <div style={{ flex: 1, lineHeight: 1.45, minWidth: 0 }}>
             <strong style={{ display: 'block' }}>Sin conexión con el servidor ClaraCore</strong>
-            En Red (F12), <strong>502</strong> = puerta de enlace sin backend activo (no es CORS). Espera, recarga o prueba Reintentar.
+            <span className="pi-public-banner__detail">
+              En Red (F12), <strong>502</strong> = puerta de enlace sin backend activo (no es CORS). Espera, recarga o prueba Reintentar.
+            </span>
           </div>
           <button
             type="button"
@@ -29754,7 +29779,8 @@ export default function App() {
           </button>
         </div>
       )}
-      <div style={{ paddingTop: mantenimientoPublicoAlto + (apiDegraded ? 56 : 0) }}>
+      </div>
+      <div>
       <LandingPage t={t} activeTheme={activeTheme} themeMode={themeMode}
         onTheme={handleTheme}
         onLogin={() => setModal('login')}

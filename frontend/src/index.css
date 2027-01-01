@@ -1,5 +1,18 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 @keyframes modalIn { from { opacity: 0; transform: scale(0.95) translateY(10px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+@media (max-width: 767px) {
+  .pi-public-banner {
+    padding: 8px 12px !important;
+    gap: 8px !important;
+    align-items: flex-start !important;
+  }
+  .pi-public-banner__detail {
+    display: none;
+  }
+  .pi-public-banner--mantenimiento {
+    flex-wrap: wrap;
+  }
+}
 html, body, #root { width: 100%; min-height: 100vh; }
 body {
   font-family: 'Segoe UI', sans-serif;
