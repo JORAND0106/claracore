@@ -84,18 +84,31 @@ img.cc-brand-logo.pi-header__logo { height: 34px; width: auto; max-width: 180px;
   line-height: 1.15;
   overflow-wrap: anywhere;
 }
-.pi-hero h1 {
+.pi-hero__marca {
+  margin: 0 0 12px;
+  line-height: 0;
+}
+img.cc-brand-logo.pi-hero__logo {
+  height: var(--pi-tipo-marca, 108px);
+  width: auto;
+  max-width: min(100%, 520px);
+}
+.pi-hero__titulo {
   margin: 0;
-  font-size: clamp(2rem, 4.4vw, 3.4rem);
+  max-width: 28ch;
+  color: var(--pi-text);
+  font-family: Literata, "Segoe UI", serif;
+  font-size: var(--pi-tipo-titular, 20px);
   font-weight: 700;
-  max-width: 14ch;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 .pi-hero__lead {
-  margin: 16px 0 0;
+  margin: 10px 0 0;
   max-width: 38rem;
   color: var(--pi-text);
-  font-size: var(--cc-lg);
-  line-height: 1.6;
+  font-size: var(--pi-tipo-frase, 16px);
+  line-height: 1.55;
 }
 
 .pi-video {
@@ -200,8 +213,8 @@ img.cc-brand-logo.pi-header__logo { height: 34px; width: auto; max-width: 180px;
   margin: 0 auto;
   padding: 56px 0 12px;
 }
-.pi-section h2 { margin: 0 0 14px; font-size: clamp(1.7rem, 3vw, 2.4rem); }
-.pi-prose { margin: 0; max-width: 68ch; font-size: var(--cc-body); line-height: 1.75; }
+.pi-section h2, .pi-cierre h2 { margin: 0 0 14px; font-size: var(--pi-tipo-seccion, 30px); }
+.pi-prose { margin: 0; max-width: 68ch; font-size: var(--pi-tipo-contenido, 18px); line-height: 1.75; }
 .pi-prose--lead { color: var(--pi-muted); margin-bottom: 22px; }
 .pi-section--papel {
   width: 100%;
@@ -236,8 +249,8 @@ button.pi-card--service {
   color: var(--pi-accent);
 }
 .pi-card--service h3, .pi-card--service p, .pi-card__more { margin-left: 18px; margin-right: 18px; }
-.pi-card--service h3 { margin-top: 8px; margin-bottom: 8px; font-size: var(--cc-title); }
-.pi-card--service p { margin-top: 0; color: var(--pi-text); line-height: 1.6; }
+.pi-card--service h3 { margin-top: 8px; margin-bottom: 8px; font-size: var(--pi-tipo-tarjeta, 17px); }
+.pi-card--service p { margin-top: 0; color: var(--pi-text); font-size: var(--pi-tipo-tarjeta, 17px); line-height: 1.6; }
 .pi-footer { color: var(--pi-text); }
 .pi-card__more { display: inline-block; margin-top: 8px; color: var(--pi-primary); font-weight: 800; font-size: var(--cc-label); }
 
@@ -290,7 +303,8 @@ button.pi-card--service {
 @media (max-width: 860px) {
   .pi-hero, .pi-section--split, .pi-services, .pi-cierre { grid-template-columns: 1fr; }
   .pi-hero { display: flex; flex-direction: column; align-items: stretch; padding-top: 22px; }
-  .pi-hero h1 { max-width: none; }
+  .pi-hero__titulo { max-width: none; }
+  img.cc-brand-logo.pi-hero__logo { max-width: 100%; }
   .pi-cierre { flex-direction: column; align-items: flex-start; }
   .pi-mosaico { grid-template-columns: 1fr 1fr; grid-template-rows: 140px 140px 140px; }
   .pi-mosaico__pieza--1 { grid-column: span 2; grid-row: span 1; }
@@ -298,15 +312,15 @@ button.pi-card--service {
 @media (max-width: 767px) {
   .pi-header {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-areas: "brand actions" "theme theme";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "brand" "actions" "theme";
     padding: 8px 12px;
   }
-  .pi-header__brand { grid-area: brand; }
-  .pi-header__actions { grid-area: actions; justify-content: flex-end; }
-  img.cc-brand-logo.pi-header__logo { height: 28px; max-width: 132px; }
-  .pi-header__theme { grid-area: theme; margin-left: 0; display: flex; justify-content: flex-end; }
-  .pi-btn { min-height: 40px; padding: 8px 10px; }
+  .pi-header__brand { grid-area: brand; max-width: 100%; }
+  .pi-header__actions { grid-area: actions; justify-content: flex-start; flex-wrap: wrap; }
+  img.cc-brand-logo.pi-header__logo { height: 28px; max-width: min(160px, 70vw); }
+  .pi-header__theme { grid-area: theme; margin-left: 0; display: flex; justify-content: flex-start; }
+  .pi-btn { min-height: 40px; padding: 8px 10px; white-space: normal; }
   .pi-section, .pi-cierre, .pi-hero, .pi-franja__bar { width: min(1080px, calc(100% - 28px)); }
   .pi-franja__item img, .pi-franja__item .pi-patron { height: 210px; }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { API_BASE } from '../apiBase'
 import { hrefContacto, normalizarSitioWeb, SITIO_WEB_SEMILLA } from './sitioWebContenido'
+import { estiloTipografia } from './sitioTipografia'
 import './paginaInstitucional.css'
 
 function themeIsDarkChrome(activeTheme) {
@@ -248,6 +249,7 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
         '--pi-header': t.headerBg,
         '--pi-shadow': t.shadow,
         '--pi-landing': t.landingBg,
+        ...estiloTipografia(config.tipografia),
         background: t.bg,
         color: t.text,
       }}
@@ -267,8 +269,16 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
       <main id="contenido">
         <section id="inicio" className="pi-hero" aria-labelledby="pi-hero-title">
           <div className="pi-hero__copy">
+            <p className="pi-hero__marca">
+              <img
+                src="/CLARA.CORE.png"
+                alt="ClaraCore"
+                className="cc-brand-logo pi-hero__logo"
+                style={{ filter: dark ? 'brightness(0) invert(1)' : 'none' }}
+              />
+            </p>
             <p className="pi-kicker">{config.portada_kicker}</p>
-            <h1 id="pi-hero-title">{config.portada_titulo}</h1>
+            <h1 id="pi-hero-title" className="pi-hero__titulo">{config.portada_titulo}</h1>
             <p className="pi-hero__lead">{config.portada_frase}</p>
           </div>
           <VideoPortada videoUrl={videoVisible ? config.video_url : ''} posterUrl={config.video_poster_url || ''} />
@@ -403,7 +413,10 @@ function armarVistaPrevia(admin) {
         })),
     }))
   return {
-    config: admin.config,
+    config: {
+      ...(admin.config || {}),
+      tipografia: admin.config?.tipografia_borrador || admin.config?.tipografia,
+    },
     slider: (admin.slider || []).filter((s) => s.activo !== false),
     servicios,
     contactos: (admin.contactos || []).filter((c) => c.visible !== false),

@@ -9,7 +9,7 @@ os.environ.setdefault("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiJ9.e30.x")
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("ALGORITHM", "HS256")
 
-from sitio_web_service import SEMILLA, optimizar_imagen, validar_video
+from sitio_web_service import SEMILLA, normalizar_tipografia, optimizar_imagen, validar_video
 
 
 def _jpeg_bytes():
@@ -54,6 +54,13 @@ def test_video_rechaza_tipo_y_tamano():
     except ValueError as exc:
         assert "80 MB" in str(exc)
     assert validar_video(b"mp4", "video/mp4") == "video/mp4"
+
+
+def test_tipografia_rechaza_niveles_fuera_de_rango():
+    limpia = normalizar_tipografia({"marca": "gigante", "titular": "pequeno", "extra": "grande"})
+    assert limpia["marca"] == "grande"
+    assert limpia["titular"] == "pequeno"
+    assert "extra" not in limpia
 
 
 def test_semilla_conserva_textos_publicos():

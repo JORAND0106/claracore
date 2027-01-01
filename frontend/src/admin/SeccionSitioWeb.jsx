@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_BASE } from "../apiBase";
 import { topoSheetStyles } from "../components/topografia/topoSheetStyles";
 import { tFrom } from "../theme/adminPanelTheme";
+import { CAMPOS_TIPO, NIVELES_TIPO, TIPOGRAFIA_DEFAULT, normalizarTipografia } from "../public/sitioTipografia";
 
 const SUBTABS = [
   { id: "textos", label: "Textos" },
+  { id: "tipografia", label: "Tipografía" },
   { id: "portada", label: "Portada" },
   { id: "medios", label: "Video y vista previa" },
   { id: "servicios", label: "Servicios" },
@@ -48,6 +50,7 @@ export default function SeccionSitioWeb({ token, theme, t: tProp }) {
   const [busy, setBusy] = useState(false);
   const [textos, setTextos] = useState({});
   const [servicioId, setServicioId] = useState(null);
+  const [tipo, setTipo] = useState(TIPOGRAFIA_DEFAULT);
 
   const cargar = useCallback(async () => {
     const res = await fetch(`${API_BASE}/sitio-web/admin`, { headers: authHeaders(token, false) });
@@ -55,6 +58,7 @@ export default function SeccionSitioWeb({ token, theme, t: tProp }) {
     const body = await res.json();
     setData(body);
     setTextos(body.config || {});
+    setTipo(normalizarTipografia(body.config?.tipografia_borrador || body.config?.tipografia));
     setServicioId((prev) => prev || body.servicios?.[0]?.id || null);
   }, [token]);
 
@@ -125,6 +129,49 @@ export default function SeccionSitioWeb({ token, theme, t: tProp }) {
       {msg && (
         <div style={{ padding: "8px 10px", borderRadius: 8, background: msg.type === "error" ? "#FEE2E2" : "#DCFCE7", color: msg.type === "error" ? "#991B1B" : "#166534", fontSize: "var(--cc-sm)" }}>
           {msg.text}
+        </div>
+      )}
+
+      {sub === "tipografia" && (
+        <div style={{ display: "grid", gap: 10 }}>
+          <p style={{ margin: 0, color: t.textMuted, fontSize: "var(--cc-sm)", lineHeight: 1.5 }}>
+            Elija un nivel para cada texto. Guarde el borrador, ábralo en Vista previa y publíquelo cuando se vea bien.
+            En celular los tamaños se ajustan solos, y el tamaño Pequeño, Medio o Grande de la plataforma se aplica encima.
+          </p>
+          <div style={sheet.sheetWrap} className="cc-admin-table-scroll">
+            <table style={sheet.sheetTable}>
+              <thead>
+                <tr>
+                  <th style={sheet.th}>Texto</th>
+                  <th style={sheet.th}>Tamaño</th>
+                </tr>
+              </thead>
+              <tbody>
+                {CAMPOS_TIPO.map((campo) => (
+                  <tr key={campo.id}>
+                    <td style={sheet.td}>{campo.label}</td>
+                    <td style={sheet.td}>
+                      <select
+                        value={tipo[campo.id]}
+                        onChange={(e) => setTipo((prev) => ({ ...prev, [campo.id]: e.target.value }))}
+                        style={{ width: "100%", minHeight: 40, fontSize: "var(--cc-sm)" }}
+                      >
+                        {NIVELES_TIPO.map((nivel) => <option key={nivel.id} value={nivel.id}>{nivel.label}</option>)}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" disabled={busy} style={btn} onClick={() => enviar("/sitio-web/admin/config", { method: "PUT", headers: authHeaders(token), body: JSON.stringify({ tipografia_borrador: tipo }) })}>
+              Guardar borrador
+            </button>
+            <button type="button" disabled={busy} style={{ ...btn, background: t.primary, color: "#fff" }} onClick={() => enviar("/sitio-web/admin/config", { method: "PUT", headers: authHeaders(token), body: JSON.stringify({ tipografia: tipo, tipografia_borrador: tipo }) })}>
+              Publicar tipografía
+            </button>
+          </div>
         </div>
       )}
 

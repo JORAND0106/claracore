@@ -45,7 +45,19 @@ CONFIG_CAMPOS = (
     "video_poster_url",
     "video_publicado",
     "og_image_url",
+    "tipografia",
 )
+
+NIVELES_TIPO = ("muy_pequeno", "pequeno", "mediano", "grande", "muy_grande")
+CAMPOS_TIPO = ("marca", "titular", "frase", "seccion", "contenido", "tarjeta")
+TIPOGRAFIA_DEFAULT = {
+    "marca": "grande",
+    "titular": "pequeno",
+    "frase": "pequeno",
+    "seccion": "mediano",
+    "contenido": "mediano",
+    "tarjeta": "mediano",
+}
 
 SEMILLA = {
     "config": {
@@ -65,6 +77,7 @@ SEMILLA = {
         "video_poster_url": "",
         "video_publicado": False,
         "og_image_url": "",
+        "tipografia": dict(TIPOGRAFIA_DEFAULT),
     },
     "slider": [],
     "servicios": [
@@ -117,6 +130,7 @@ def contenido_publico() -> dict:
             config["video_url"] = ""
             config["video_poster_url"] = ""
         config["video_publicado"] = bool(config.get("video_publicado"))
+        config["tipografia"] = normalizar_tipografia(config_rows[0].get("tipografia"))
         slider = [
             {"id": r["id"], "url": r.get("url"), "thumb_url": r.get("thumb_url"), "texto": r.get("texto") or "", "orden": r.get("orden") or 0}
             for r in _publicado(_rows("sitio_web_slider"))
@@ -189,12 +203,18 @@ def contenido_admin() -> dict:
 
 def guardar_config(cambios: dict) -> dict:
     payload = {k: cambios[k] for k in CONFIG_CAMPOS if k in cambios}
+    if "tipografia_borrador" in cambios:
+        payload["tipografia_borrador"] = cambios["tipografia_borrador"]
     if "clientes_activo" in payload:
         payload["clientes_activo"] = bool(payload["clientes_activo"])
     if "video_publicado" in payload:
         payload["video_publicado"] = bool(payload["video_publicado"])
+    if "tipografia" in payload:
+        payload["tipografia"] = normalizar_tipografia(payload["tipografia"])
+    if "tipografia_borrador" in cambios:
+        payload["tipografia_borrador"] = normalizar_tipografia(cambios.get("tipografia_borrador"))
     for k, v in list(payload.items()):
-        if k not in ("clientes_activo", "video_publicado"):
+        if k not in ("clientes_activo", "video_publicado", "tipografia", "tipografia_borrador"):
             payload[k] = "" if v is None else str(v).strip()
     payload["updated_at"] = _ahora()
     existente = _sb().table("sitio_web_config").select("id").eq("id", 1).limit(1).execute().data or []
@@ -357,6 +377,23 @@ def reemplazar_medio_config(campo_url: str, campo_blob: str, data: bytes, conten
         _borrar_blob(anterior)
     actual = _sb().table("sitio_web_config").select("*").eq("id", 1).limit(1).execute().data or []
     return actual[0] if actual else imagen
+
+
+def normalizar_tipografia(valor: Any) -> dict:
+    base = dict(TIPOGRAFIA_DEFAULT)
+    if isinstance(valor, str):
+        try:
+            import json
+            valor = json.loads(valor)
+        except Exception:
+            valor = {}
+    if not isinstance(valor, dict):
+        return base
+    for campo in CAMPOS_TIPO:
+        nivel = str(valor.get(campo) or "").strip().lower()
+        if nivel in NIVELES_TIPO:
+            base[campo] = nivel
+    return base
 
 
 def texto_limpio(valor: Any, max_len: int = 4000) -> str:
