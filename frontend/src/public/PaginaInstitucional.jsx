@@ -1,30 +1,36 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { API_BASE } from '../apiBase'
 import { hrefContacto, normalizarSitioWeb, SITIO_WEB_SEMILLA } from './sitioWebContenido'
 import './paginaInstitucional.css'
-
-const ICONOS = {
-  obra: '▣',
-  presupuesto: '▤',
-  seguimiento: '◉',
-  topografia: '⌖',
-  documentos: '▦',
-  generico: '◆',
-}
 
 function themeIsDarkChrome(activeTheme) {
   return activeTheme === 'dark'
 }
 
-function ContornoFondo() {
+function Patron({ className = '' }) {
   return (
-    <svg className="pi-hero__contours" viewBox="0 0 1200 640" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
-      <g fill="none" stroke="currentColor" strokeWidth="1.2">
-        <path d="M-40 420 C 140 300, 260 470, 430 360 S 760 280, 980 390 S 1240 470, 1320 340" opacity="0.35" />
-        <path d="M-40 470 C 160 360, 280 520, 470 410 S 790 330, 1010 440 S 1260 500, 1340 400" opacity="0.28" />
-        <path d="M-40 520 C 180 430, 300 560, 500 470 S 820 390, 1040 500 S 1280 540, 1360 460" opacity="0.22" />
-        <path d="M-40 250 C 180 180, 320 280, 520 210 S 860 140, 1100 230" opacity="0.18" />
+    <svg className={`pi-patron ${className}`} viewBox="0 0 640 400" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+      <g fill="none" stroke="currentColor" strokeWidth="1.4">
+        <path d="M-20 250 C 80 180, 160 290, 260 220 S 460 150, 680 240" opacity="0.55" />
+        <path d="M-20 290 C 90 230, 180 330, 290 260 S 490 190, 690 280" opacity="0.4" />
+        <path d="M-20 210 C 70 150, 170 240, 280 180 S 470 120, 680 190" opacity="0.32" />
+        <path d="M-20 330 C 110 280, 200 360, 320 310 S 520 250, 700 320" opacity="0.28" />
+        <path d="M40 80 C 140 40, 240 110, 360 70 S 520 30, 640 90" opacity="0.22" />
       </g>
+    </svg>
+  )
+}
+
+function IconoServicio({ nombre }) {
+  const comun = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }
+  return (
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+      {nombre === 'topografia' && <><circle cx="12" cy="12" r="7" {...comun} /><path d="M12 5v14M5 12h14" {...comun} /></>}
+      {nombre === 'presupuesto' && <><path d="M5 19V9M10 19V5M15 19v-7M20 19V8" {...comun} /></>}
+      {nombre === 'seguimiento' && <><path d="M4 16l5-5 4 3 7-8" {...comun} /><path d="M4 20h16" {...comun} /></>}
+      {nombre === 'documentos' && <><path d="M7 4h7l4 4v12H7z" {...comun} /><path d="M14 4v4h4" {...comun} /></>}
+      {nombre === 'obra' && <><path d="M4 18h16M7 18V9l5-4 5 4v9" {...comun} /></>}
+      {!['topografia', 'presupuesto', 'seguimiento', 'documentos', 'obra'].includes(nombre) && <><circle cx="12" cy="12" r="7" {...comun} /><path d="M12 8v8M8 12h8" {...comun} /></>}
     </svg>
   )
 }
@@ -32,68 +38,124 @@ function ContornoFondo() {
 function aplicarSeo(config) {
   if (typeof document === 'undefined' || !config) return
   if (config.seo_titulo) document.title = config.seo_titulo
-  const desc = document.querySelector('meta[name="description"]')
-  if (desc && config.seo_descripcion) desc.setAttribute('content', config.seo_descripcion)
-  const ogTitle = document.querySelector('meta[property="og:title"]')
-  if (ogTitle && config.seo_titulo) ogTitle.setAttribute('content', config.seo_titulo)
-  const ogDesc = document.querySelector('meta[property="og:description"]')
-  if (ogDesc && config.seo_descripcion) ogDesc.setAttribute('content', config.seo_descripcion)
+  const pares = [
+    ['meta[name="description"]', config.seo_descripcion],
+    ['meta[property="og:title"]', config.seo_titulo],
+    ['meta[property="og:description"]', config.seo_descripcion],
+    ['meta[name="twitter:title"]', config.seo_titulo],
+    ['meta[name="twitter:description"]', config.seo_descripcion],
+  ]
+  pares.forEach(([sel, valor]) => {
+    const nodo = document.querySelector(sel)
+    if (nodo && valor) nodo.setAttribute('content', valor)
+  })
+  if (config.og_image_url) {
+    document.querySelector('meta[property="og:image"]')?.setAttribute('content', config.og_image_url)
+    document.querySelector('meta[name="twitter:image"]')?.setAttribute('content', config.og_image_url)
+  }
 }
 
-function SliderPortada({ slides }) {
-  const [indice, setIndice] = useState(0)
-  const [inicioX, setInicioX] = useState(null)
-  const reduce = typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+function VideoPortada({ videoUrl, posterUrl }) {
+  const videoRef = useRef(null)
+  const [reproduciendo, setReproduciendo] = useState(false)
+  const hayVideo = Boolean(videoUrl)
 
-  useEffect(() => {
-    if (slides.length < 2 || reduce) return undefined
-    const id = window.setInterval(() => {
-      setIndice((prev) => (prev + 1) % slides.length)
-    }, 6500)
-    return () => window.clearInterval(id)
-  }, [slides.length, reduce])
-
-  if (!slides.length) return null
-  const actual = slides[Math.min(indice, slides.length - 1)]
-
-  function ir(delta) {
-    setIndice((prev) => (prev + delta + slides.length) % slides.length)
+  function iniciar() {
+    if (!hayVideo) return
+    setReproduciendo(true)
   }
 
+  useEffect(() => {
+    if (!reproduciendo || !videoRef.current) return
+    const nodo = videoRef.current
+    nodo.play().catch(() => {})
+  }, [reproduciendo])
+
   return (
-    <div
-      className="pi-slider"
-      onTouchStart={(e) => setInicioX(e.changedTouches[0]?.clientX ?? null)}
-      onTouchEnd={(e) => {
-        if (inicioX == null) return
-        const dx = (e.changedTouches[0]?.clientX ?? inicioX) - inicioX
-        if (Math.abs(dx) > 40) ir(dx < 0 ? 1 : -1)
-        setInicioX(null)
-      }}
-    >
-      <img src={actual.url} alt={actual.texto || 'Imagen de portada'} />
-      {actual.texto ? <p className="pi-slider__caption">{actual.texto}</p> : null}
-      {slides.length > 1 && (
+    <div className={`pi-video${hayVideo ? '' : ' pi-video--vacio'}`}>
+      {reproduciendo && hayVideo ? (
+        <video
+          ref={videoRef}
+          className="pi-video__media"
+          src={videoUrl}
+          poster={posterUrl || undefined}
+          controls
+          playsInline
+          preload="none"
+        >
+          Su navegador no puede reproducir este video.
+        </video>
+      ) : (
         <>
-          <button type="button" className="pi-slider__nav pi-slider__nav--prev" onClick={() => ir(-1)} aria-label="Foto anterior">‹</button>
-          <button type="button" className="pi-slider__nav pi-slider__nav--next" onClick={() => ir(1)} aria-label="Foto siguiente">›</button>
-          <div className="pi-slider__dots" role="tablist" aria-label="Fotos de portada">
-            {slides.map((slide, i) => (
-              <button
-                key={slide.id || slide.url}
-                type="button"
-                className={i === indice ? 'is-active' : ''}
-                aria-label={`Foto ${i + 1}`}
-                aria-selected={i === indice}
-                onClick={() => setIndice(i)}
-              />
-            ))}
-          </div>
+          {posterUrl ? (
+            <img className="pi-video__poster" src={posterUrl} alt="" />
+          ) : (
+            <Patron />
+          )}
+          <div className="pi-video__veil" />
+          {hayVideo ? (
+            <button type="button" className="pi-video__play" onClick={iniciar} aria-label="Reproducir video">
+              <span aria-hidden="true">▶</span>
+            </button>
+          ) : (
+            <p className="pi-video__hint">El video institucional se publicará aquí.</p>
+          )}
         </>
       )}
     </div>
+  )
+}
+
+function FranjaFotos({ fotos }) {
+  const pista = useRef(null)
+  function desplazar(dir) {
+    pista.current?.scrollBy({ left: dir * Math.min(pista.current.clientWidth * 0.8, 420), behavior: 'smooth' })
+  }
+  return (
+    <section className="pi-franja" aria-label="Fotografías">
+      <div className="pi-franja__bar">
+        <p className="pi-kicker">Obra e infraestructura</p>
+        {fotos.length > 1 && (
+          <div className="pi-franja__nav">
+            <button type="button" onClick={() => desplazar(-1)} aria-label="Fotos anteriores">‹</button>
+            <button type="button" onClick={() => desplazar(1)} aria-label="Fotos siguientes">›</button>
+          </div>
+        )}
+      </div>
+      <div className="pi-franja__pista" ref={pista}>
+        {(fotos.length ? fotos : [0, 1, 2]).map((foto, i) => (
+          <figure key={foto.id || foto.url || i} className="pi-franja__item">
+            {foto.url ? (
+              <img src={foto.thumb_url || foto.url} alt={foto.texto || ''} loading="lazy" decoding="async" />
+            ) : (
+              <Patron />
+            )}
+            {foto.texto ? <figcaption>{foto.texto}</figcaption> : null}
+          </figure>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function Mosaico({ fotos }) {
+  const piezas = fotos.length ? fotos.slice(0, 5) : [null, null, null, null, null]
+  return (
+    <section className="pi-section" aria-label="Mosaico de fotografías" data-pi-reveal>
+      <p className="pi-kicker">Mirada de campo</p>
+      <h2>El trabajo, visto de cerca</h2>
+      <div className="pi-mosaico">
+        {piezas.map((foto, i) => (
+          <figure key={foto?.id || foto?.url || i} className={`pi-mosaico__pieza pi-mosaico__pieza--${i + 1}`}>
+            {foto?.url ? (
+              <img src={foto.thumb_url || foto.url} alt="" loading="lazy" decoding="async" />
+            ) : (
+              <Patron />
+            )}
+          </figure>
+        ))}
+      </div>
+    </section>
   )
 }
 
@@ -103,79 +165,64 @@ function Galeria({ fotos }) {
     <ul className="pi-gallery">
       {fotos.map((foto) => (
         <li key={foto.id || foto.url}>
-          <img src={foto.thumb_url || foto.url} alt="" />
+          <img src={foto.thumb_url || foto.url} alt="" loading="lazy" decoding="async" />
         </li>
       ))}
     </ul>
   )
 }
 
-export default function PaginaInstitucional({
-  t,
-  activeTheme,
-  themeSelector,
-  onLogin,
-  onRegistro,
-}) {
+export default function PaginaInstitucional({ t, activeTheme, themeSelector, onLogin, onRegistro }) {
   const dark = themeIsDarkChrome(activeTheme)
   const year = new Date().getFullYear()
   const [sitio, setSitio] = useState(SITIO_WEB_SEMILLA)
   const [servicioAbierto, setServicioAbierto] = useState(null)
-  const config = sitio.config
+  const config = sitio.config || {}
   const mostrarClientes = config.clientes_activo === true && sitio.clientes.length > 0
+  const fotosServicio = useMemo(
+    () => sitio.servicios.flatMap((s) => [...(s.fotos || []), ...(s.lineas || []).flatMap((ln) => ln.fotos || [])]),
+    [sitio.servicios],
+  )
 
   useEffect(() => {
     let vivo = true
     const previa = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('vista') === 'previa'
-    const token = previa
-      ? (localStorage.getItem('cc_token') || sessionStorage.getItem('cc_token'))
-      : null
+    const token = previa ? (localStorage.getItem('cc_token') || sessionStorage.getItem('cc_token')) : null
     const url = token ? `${API_BASE}/sitio-web/admin` : `${API_BASE}/sitio-web`
     fetch(url, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!vivo || !data) return
-        if (token && data.servicios && !data.servicios[0]?.lineas) {
-          setSitio(normalizarSitioWeb(armarVistaPrevia(data)))
-        } else {
-          setSitio(normalizarSitioWeb(data))
-        }
+        if (token && data.servicios && !data.servicios[0]?.lineas) setSitio(normalizarSitioWeb(armarVistaPrevia(data)))
+        else setSitio(normalizarSitioWeb(data))
       })
       .catch(() => {})
     return () => { vivo = false }
   }, [])
 
-  useEffect(() => {
-    aplicarSeo(config)
-  }, [config])
+  useEffect(() => { aplicarSeo(config) }, [config])
 
   useEffect(() => {
     if (!servicioAbierto) return undefined
-    const onKey = (e) => {
-      if (e.key === 'Escape') setServicioAbierto(null)
-    }
+    const onKey = (e) => { if (e.key === 'Escape') setServicioAbierto(null) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [servicioAbierto])
 
   useEffect(() => {
     const nodes = Array.from(document.querySelectorAll('[data-pi-reveal]'))
-    const reduce = typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (reduce || typeof IntersectionObserver === 'undefined') {
       nodes.forEach((node) => node.classList.add('is-visible'))
       return undefined
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return
-          entry.target.classList.add('is-visible')
-          observer.unobserve(entry.target)
-        })
-      },
-      { threshold: 0.16, rootMargin: '0px 0px -8% 0px' },
-    )
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return
+        entry.target.classList.add('is-visible')
+        observer.unobserve(entry.target)
+      })
+    }, { threshold: 0.14, rootMargin: '0px 0px -6% 0px' })
     nodes.forEach((node) => observer.observe(node))
     return () => observer.disconnect()
   }, [sitio])
@@ -184,6 +231,8 @@ export default function PaginaInstitucional({
     const texto = (config.pie_texto || '').trim()
     return texto ? `${texto} © ${year}` : `ClaraCore Solutions S.A.S. © ${year}. Todos los derechos reservados.`
   }, [config.pie_texto, year])
+
+  const videoVisible = Boolean(config.video_url) || Boolean(config.video_poster_url)
 
   return (
     <div
@@ -204,42 +253,30 @@ export default function PaginaInstitucional({
       }}
     >
       <a className="pi-skip" href="#contenido">Saltar al contenido</a>
-
       <header className="pi-header">
         <a className="pi-header__brand" href="#inicio" aria-label="ClaraCore, inicio">
-          <img
-            src="/CLARA.CORE.png"
-            alt="ClaraCore"
-            className="cc-brand-logo pi-header__logo"
-            style={{ filter: dark ? 'brightness(0) invert(1)' : 'none' }}
-          />
+          <img src="/CLARA.CORE.png" alt="ClaraCore" className="cc-brand-logo pi-header__logo" style={{ filter: dark ? 'brightness(0) invert(1)' : 'none' }} />
         </a>
         <div className="pi-header__theme">{themeSelector}</div>
         <div className="pi-header__actions">
-          <button type="button" className="pi-btn pi-btn--ghost" onClick={onRegistro}>
-            Crear cuenta
-          </button>
-          <button type="button" className="pi-btn pi-btn--primary" onClick={onLogin}>
-            Iniciar sesión
-          </button>
+          <button type="button" className="pi-btn pi-btn--ghost" onClick={onRegistro}>Crear cuenta</button>
+          <button type="button" className="pi-btn pi-btn--primary" onClick={onLogin}>Iniciar sesión</button>
         </div>
       </header>
 
       <main id="contenido">
-        <section id="inicio" className={`pi-hero${sitio.slider.length ? ' pi-hero--slider' : ''}`} aria-labelledby="pi-hero-title">
-          {sitio.slider.length ? <SliderPortada slides={sitio.slider} /> : (
-            <div className="pi-hero__visual" aria-hidden="true">
-              <ContornoFondo />
-            </div>
-          )}
-          <div className="pi-hero__content">
+        <section id="inicio" className="pi-hero" aria-labelledby="pi-hero-title">
+          <div className="pi-hero__copy">
             <p className="pi-kicker">{config.portada_kicker}</p>
             <h1 id="pi-hero-title">{config.portada_titulo}</h1>
             <p className="pi-hero__lead">{config.portada_frase}</p>
           </div>
+          <VideoPortada videoUrl={videoVisible ? config.video_url : ''} posterUrl={config.video_poster_url || ''} />
         </section>
 
-        <section id="quienes-somos" className="pi-section pi-section--tint" aria-labelledby="pi-about-title" data-pi-reveal>
+        <FranjaFotos fotos={sitio.slider} />
+
+        <section id="quienes-somos" className="pi-section pi-section--papel" aria-labelledby="pi-about-title" data-pi-reveal>
           <p className="pi-kicker">La empresa</p>
           <h2 id="pi-about-title">Quiénes somos</h2>
           <p className="pi-prose">{config.quienes_somos}</p>
@@ -248,50 +285,47 @@ export default function PaginaInstitucional({
         <section className="pi-section pi-section--split" aria-label="Misión y visión">
           <article id="mision" className="pi-card" data-pi-reveal>
             <p className="pi-kicker">Propósito</p>
-            <h2 id="pi-mision-title">Misión</h2>
+            <h2>Misión</h2>
             <p className="pi-prose">{config.mision}</p>
           </article>
           <article id="vision" className="pi-card" data-pi-reveal>
             <p className="pi-kicker">Horizonte</p>
-            <h2 id="pi-vision-title">Visión</h2>
+            <h2>Visión</h2>
             <p className="pi-prose">{config.vision}</p>
           </article>
         </section>
 
-        <section id="servicios" className="pi-section pi-section--tint" aria-labelledby="pi-servicios-title" data-pi-reveal>
+        <section id="servicios" className="pi-section pi-section--papel" aria-labelledby="pi-servicios-title" data-pi-reveal>
           <p className="pi-kicker">Qué hacemos</p>
           <h2 id="pi-servicios-title">Servicios</h2>
           <p className="pi-prose pi-prose--lead">{config.servicios_intro}</p>
           <div className="pi-services">
-            {sitio.servicios.map((servicio) => (
-              <button
-                key={servicio.id || servicio.nombre}
-                type="button"
-                className="pi-card pi-card--service"
-                onClick={() => setServicioAbierto(servicio)}
-              >
-                <span className="pi-card__icon" aria-hidden="true">{ICONOS[servicio.icono] || ICONOS.generico}</span>
-                <h3>{servicio.nombre}</h3>
-                <p>{servicio.resumen}</p>
-                <span className="pi-card__more">Ver detalle</span>
-              </button>
-            ))}
+            {sitio.servicios.map((servicio) => {
+              const foto = servicio.fotos?.[0]
+              return (
+                <button key={servicio.id || servicio.nombre} type="button" className="pi-card pi-card--service" onClick={() => setServicioAbierto(servicio)}>
+                  <span className="pi-card__media">
+                    {foto?.url ? <img src={foto.thumb_url || foto.url} alt="" loading="lazy" decoding="async" /> : <Patron />}
+                  </span>
+                  <span className="pi-card__icon"><IconoServicio nombre={servicio.icono} /></span>
+                  <h3>{servicio.nombre}</h3>
+                  <p>{servicio.resumen}</p>
+                  <span className="pi-card__more">Ver detalle</span>
+                </button>
+              )
+            })}
           </div>
         </section>
 
-        <section
-          id="clientes"
-          className="pi-section"
-          aria-labelledby="pi-clientes-title"
-          hidden={!mostrarClientes}
-          data-pi-reveal
-        >
+        <Mosaico fotos={fotosServicio} />
+
+        <section id="clientes" className="pi-section" aria-labelledby="pi-clientes-title" hidden={!mostrarClientes} data-pi-reveal>
           <p className="pi-kicker">Confianza</p>
           <h2 id="pi-clientes-title">Clientes</h2>
           <ul className="pi-clients">
             {sitio.clientes.map((cliente) => (
               <li key={cliente.id || cliente.url} className="pi-clients__item">
-                <img src={cliente.thumb_url || cliente.url} alt="" />
+                <img src={cliente.thumb_url || cliente.url} alt="" loading="lazy" decoding="async" />
               </li>
             ))}
           </ul>
@@ -308,9 +342,7 @@ export default function PaginaInstitucional({
                 <li key={item.id || `${item.tipo}-${item.valor}`}>
                   {item.etiqueta ? <span>{item.etiqueta}</span> : null}
                   {href ? (
-                    <a className="pi-contact" href={href} target={item.tipo === 'red' || item.tipo === 'whatsapp' ? '_blank' : undefined} rel="noreferrer">
-                      {item.valor}
-                    </a>
+                    <a className="pi-contact" href={href} target={item.tipo === 'red' || item.tipo === 'whatsapp' ? '_blank' : undefined} rel="noreferrer">{item.valor}</a>
                   ) : (
                     <strong className="pi-contact">{item.valor}</strong>
                   )}
@@ -319,11 +351,21 @@ export default function PaginaInstitucional({
             })}
           </ul>
         </section>
+
+        <section className="pi-cierre" aria-label="Ingreso a la plataforma">
+          <div>
+            <p className="pi-kicker">Plataforma</p>
+            <h2>El contrato, con información a la mano</h2>
+            <p>Ingrese para continuar el trabajo diario, o cree una cuenta si aún no forma parte de un contrato.</p>
+          </div>
+          <div className="pi-cierre__acciones">
+            <button type="button" className="pi-btn pi-btn--primary" onClick={onLogin}>Iniciar sesión</button>
+            <button type="button" className="pi-btn pi-btn--ghost" onClick={onRegistro}>Crear cuenta</button>
+          </div>
+        </section>
       </main>
 
-      <footer className="pi-footer">
-        <p>{pie}</p>
-      </footer>
+      <footer className="pi-footer"><p>{pie}</p></footer>
 
       {servicioAbierto && (
         <div className="pi-detail" role="dialog" aria-modal="true" aria-labelledby="pi-detail-title" onClick={() => setServicioAbierto(null)}>

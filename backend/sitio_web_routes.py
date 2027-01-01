@@ -31,6 +31,7 @@ class ConfigIn(BaseModel):
     contacto_intro: str | None = None
     pie_texto: str | None = None
     clientes_activo: bool | None = None
+    video_publicado: bool | None = None
 
 
 class SliderIn(BaseModel):
@@ -116,6 +117,46 @@ def sitio_web_admin(_user=Depends(_dev)):
 def sitio_web_guardar_config(body: ConfigIn, _user=Depends(_dev)):
     try:
         return svc.guardar_config(body.model_dump(exclude_unset=True))
+    except Exception as exc:
+        raise _http(exc)
+
+
+@router.post("/admin/video")
+async def sitio_web_subir_video(file: UploadFile = File(...), _user=Depends(_dev)):
+    try:
+        raw = await file.read()
+        medio = svc.subir_video(raw, file.content_type or "")
+        rows = svc.contenido_admin().get("config") or {}
+        anterior = rows.get("video_blob") or ""
+        svc.guardar_config({"video_publicado": False})
+        from main import supabase
+
+        supabase.table("sitio_web_config").update({
+            "video_url": medio["video_url"],
+            "video_blob": medio["video_blob"],
+            "video_publicado": False,
+        }).eq("id", 1).execute()
+        if anterior and anterior != medio["video_blob"]:
+            svc._borrar_blob(anterior)
+        return svc.contenido_admin().get("config")
+    except Exception as exc:
+        raise _http(exc)
+
+
+@router.post("/admin/video/portada")
+async def sitio_web_subir_portada_video(file: UploadFile = File(...), _user=Depends(_dev)):
+    try:
+        raw = await file.read()
+        return svc.reemplazar_medio_config("video_poster_url", "video_poster_blob", raw, file.content_type or "", "video-portada")
+    except Exception as exc:
+        raise _http(exc)
+
+
+@router.post("/admin/og-image")
+async def sitio_web_subir_og(file: UploadFile = File(...), _user=Depends(_dev)):
+    try:
+        raw = await file.read()
+        return svc.reemplazar_medio_config("og_image_url", "og_image_blob", raw, file.content_type or "", "compartir")
     except Exception as exc:
         raise _http(exc)
 

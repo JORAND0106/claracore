@@ -44,6 +44,8 @@ describe('página institucional pública', () => {
     assert.match(src, /Crear cuenta/)
     assert.doesNotMatch(src, /Olvidé mi contraseña/)
     assert.match(src, /\/sitio-web/)
+    assert.match(src, /Reproducir video/)
+    assert.match(src, /preload="none"/)
     assert.match(src, /hidden=\{!mostrarClientes\}/)
   })
 })

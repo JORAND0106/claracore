@@ -9,7 +9,7 @@ os.environ.setdefault("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiJ9.e30.x")
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("ALGORITHM", "HS256")
 
-from sitio_web_service import SEMILLA, optimizar_imagen
+from sitio_web_service import SEMILLA, optimizar_imagen, validar_video
 
 
 def _jpeg_bytes():
@@ -40,6 +40,20 @@ def test_optimizar_jpeg_liviano():
     assert principal[:2] == b"\xff\xd8"
     assert mini[:2] == b"\xff\xd8"
     assert len(mini) <= len(principal)
+
+
+def test_video_rechaza_tipo_y_tamano():
+    try:
+        validar_video(b"abc", "video/quicktime")
+        assert False, "debía rechazar el tipo"
+    except ValueError as exc:
+        assert "MP4" in str(exc)
+    try:
+        validar_video(b"x" * (80 * 1024 * 1024 + 1), "video/mp4")
+        assert False, "debía rechazar el tamaño"
+    except ValueError as exc:
+        assert "80 MB" in str(exc)
+    assert validar_video(b"mp4", "video/mp4") == "video/mp4"
 
 
 def test_semilla_conserva_textos_publicos():
