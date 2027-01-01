@@ -14,6 +14,11 @@ from typing import Any, Optional
 _log = logging.getLogger("claracore.sitio_web")
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_VIDEO_BYTES = 80 * 1024 * 1024
+TIPOS_VIDEO = {
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+}
 TIPOS_IMAGEN = {
     "image/jpeg": "jpg",
     "image/jpg": "jpg",
@@ -36,6 +41,10 @@ CONFIG_CAMPOS = (
     "contacto_intro",
     "pie_texto",
     "clientes_activo",
+    "video_url",
+    "video_poster_url",
+    "video_publicado",
+    "og_image_url",
 )
 
 SEMILLA = {
@@ -52,6 +61,10 @@ SEMILLA = {
         "contacto_intro": "Para información institucional, escriba al correo de contacto de ClaraCore.",
         "pie_texto": "ClaraCore Solutions S.A.S. Todos los derechos reservados.",
         "clientes_activo": False,
+        "video_url": "",
+        "video_poster_url": "",
+        "video_publicado": False,
+        "og_image_url": "",
     },
     "slider": [],
     "servicios": [
@@ -100,6 +113,10 @@ def contenido_publico() -> dict:
         if not config_rows:
             return SEMILLA
         config = {k: config_rows[0].get(k) for k in CONFIG_CAMPOS}
+        if config.get("video_publicado") is not True:
+            config["video_url"] = ""
+            config["video_poster_url"] = ""
+        config["video_publicado"] = bool(config.get("video_publicado"))
         slider = [
             {"id": r["id"], "url": r.get("url"), "thumb_url": r.get("thumb_url"), "texto": r.get("texto") or "", "orden": r.get("orden") or 0}
             for r in _publicado(_rows("sitio_web_slider"))
@@ -174,8 +191,10 @@ def guardar_config(cambios: dict) -> dict:
     payload = {k: cambios[k] for k in CONFIG_CAMPOS if k in cambios}
     if "clientes_activo" in payload:
         payload["clientes_activo"] = bool(payload["clientes_activo"])
+    if "video_publicado" in payload:
+        payload["video_publicado"] = bool(payload["video_publicado"])
     for k, v in list(payload.items()):
-        if k != "clientes_activo":
+        if k not in ("clientes_activo", "video_publicado"):
             payload[k] = "" if v is None else str(v).strip()
     payload["updated_at"] = _ahora()
     existente = _sb().table("sitio_web_config").select("id").eq("id", 1).limit(1).execute().data or []
@@ -300,6 +319,44 @@ def subir_imagen(data: bytes, content_type: str, carpeta: str) -> dict:
     url = upload_blob(f"{base}.jpg", principal, ct, account_storage=False)
     thumb = upload_blob(f"{base}-thumb.jpg", mini, ct, account_storage=False)
     return {"blob_path": f"{base}.jpg", "url": url, "thumb_url": thumb}
+
+
+def validar_video(data: bytes, content_type: str) -> str:
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if ct not in TIPOS_VIDEO:
+        raise ValueError("Formato de video no permitido. Use MP4 o WEBM.")
+    if not data:
+        raise ValueError("El archivo de video está vacío.")
+    if len(data) > MAX_VIDEO_BYTES:
+        raise ValueError("El video supera el tamaño máximo de 80 MB.")
+    return ct
+
+
+def subir_video(data: bytes, content_type: str) -> dict:
+    ct = validar_video(data, content_type)
+    from azure_blob_storage import upload_blob
+
+    ext = TIPOS_VIDEO[ct]
+    path = f"sitio-web/video/{uuid.uuid4().hex}.{ext}"
+    url = upload_blob(path, data, ct, account_storage=False)
+    return {"video_blob": path, "video_url": url}
+
+
+def reemplazar_medio_config(campo_url: str, campo_blob: str, data: bytes, content_type: str, carpeta: str) -> dict:
+    imagen = subir_imagen(data, content_type, carpeta)
+    rows = _sb().table("sitio_web_config").select("*").eq("id", 1).limit(1).execute().data or []
+    anterior = (rows[0].get(campo_blob) or "") if rows else ""
+    if not rows:
+        guardar_config({})
+    _sb().table("sitio_web_config").update({
+        campo_url: imagen["url"],
+        campo_blob: imagen["blob_path"],
+        "updated_at": _ahora(),
+    }).eq("id", 1).execute()
+    if anterior and anterior != imagen["blob_path"]:
+        _borrar_blob(anterior)
+    actual = _sb().table("sitio_web_config").select("*").eq("id", 1).limit(1).execute().data or []
+    return actual[0] if actual else imagen
 
 
 def texto_limpio(valor: Any, max_len: int = 4000) -> str:

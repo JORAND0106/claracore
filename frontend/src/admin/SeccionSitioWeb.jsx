@@ -6,6 +6,7 @@ import { tFrom } from "../theme/adminPanelTheme";
 const SUBTABS = [
   { id: "textos", label: "Textos" },
   { id: "portada", label: "Portada" },
+  { id: "medios", label: "Video y vista previa" },
   { id: "servicios", label: "Servicios" },
   { id: "contacto", label: "Contacto" },
   { id: "clientes", label: "Clientes" },
@@ -143,6 +144,54 @@ export default function SeccionSitioWeb({ token, theme, t: tProp }) {
           <button type="button" disabled={busy} style={{ ...btn, background: t.primary, color: "#fff", alignSelf: "start" }} onClick={() => enviar("/sitio-web/admin/config", { method: "PUT", headers: authHeaders(token), body: JSON.stringify(textos) })}>
             Guardar textos
           </button>
+        </div>
+      )}
+
+      {sub === "medios" && (
+        <div style={{ display: "grid", gap: 14 }}>
+          <p style={{ margin: 0, color: t.textMuted, fontSize: "var(--cc-sm)", lineHeight: 1.5 }}>
+            Prepare el video en MP4, con imagen H.264 y audio AAC, a 720p o 1080p. El tamaño recomendado es hasta 25 MB; el servidor acepta hasta 80 MB.
+            El video no se descarga hasta que alguien pulsa reproducir. Después de subirlo, publíquelo para que se vea en la página.
+          </p>
+          <label style={{ color: t.text, fontWeight: 700, fontSize: "var(--cc-sm)" }}>
+            Video promocional
+            <input type="file" accept="video/mp4,video/webm" disabled={busy} onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const fd = new FormData();
+              fd.append("file", file);
+              enviar("/sitio-web/admin/video", { method: "POST", headers: authHeaders(token, false), body: fd });
+              e.target.value = "";
+            }} />
+          </label>
+          {data.config?.video_url ? <p style={{ margin: 0, color: t.text, fontSize: "var(--cc-sm)" }}>Video cargado. {data.config.video_publicado ? "Publicado." : "Sin publicar."}</p> : <p style={{ margin: 0, color: t.textMuted }}>Todavía no hay video.</p>}
+          <button type="button" style={btn} disabled={busy || !data.config?.video_url} onClick={() => enviar("/sitio-web/admin/config", { method: "PUT", headers: authHeaders(token), body: JSON.stringify({ video_publicado: !data.config?.video_publicado }) })}>
+            {data.config?.video_publicado ? "Despublicar video" : "Publicar video"}
+          </button>
+          <label style={{ color: t.text, fontWeight: 700, fontSize: "var(--cc-sm)" }}>
+            Imagen de portada del video
+            <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const fd = new FormData();
+              fd.append("file", file);
+              enviar("/sitio-web/admin/video/portada", { method: "POST", headers: authHeaders(token, false), body: fd });
+              e.target.value = "";
+            }} />
+          </label>
+          {data.config?.video_poster_url ? <img src={data.config.video_poster_url} alt="" style={{ width: 180, height: 100, objectFit: "cover", borderRadius: 8 }} /> : null}
+          <label style={{ color: t.text, fontWeight: 700, fontSize: "var(--cc-sm)" }}>
+            Imagen de vista previa al compartir
+            <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const fd = new FormData();
+              fd.append("file", file);
+              enviar("/sitio-web/admin/og-image", { method: "POST", headers: authHeaders(token, false), body: fd });
+              e.target.value = "";
+            }} />
+          </label>
+          {data.config?.og_image_url ? <img src={data.config.og_image_url} alt="" style={{ width: 240, height: 126, objectFit: "cover", borderRadius: 8 }} /> : <p style={{ margin: 0, color: t.textMuted }}>Si no carga una imagen, se usa la vista previa institucional actual.</p>}
         </div>
       )}
 
