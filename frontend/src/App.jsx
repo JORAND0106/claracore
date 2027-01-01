@@ -371,6 +371,7 @@ import { leerPantalla, olvidarPantalla, recordarPantalla } from './workspace/pan
 import EmojiPicker from './EmojiPicker'
 import { API_BASE, logApiFailure, SUPABASE_ANON_KEY, SUPABASE_URL } from './apiBase'
 import DeployVersionBadge from './components/DeployVersionBadge'
+import PaginaInstitucional from './public/PaginaInstitucional'
 import { getContratoPlanoGeojson } from './contratoPlanoGeojsonCache'
 import CompetenciaSelect from './components/CompetenciaSelect'
 import CcConfirmModal from './components/CcConfirmModal'
@@ -864,16 +865,16 @@ const THEME_MODE_OPTIONS = [
   { id: 'rest', icon: '🌿', label: 'Descansar' },
 ]
 
-function ThemeModeSelector({ t, themeMode, onTheme, style = {} }) {
+function ThemeModeSelector({ t, themeMode, onTheme, style = {}, compact = false }) {
   return (
     <div
       style={{
         display: 'flex',
-        gap: '4px',
+        gap: compact ? '2px' : '4px',
         background: t.bg,
         border: `1px solid ${t.border}`,
         borderRadius: '20px',
-        padding: '4px',
+        padding: compact ? '3px' : '4px',
         flexShrink: 0,
         ...style,
       }}
@@ -895,13 +896,13 @@ function ThemeModeSelector({ t, themeMode, onTheme, style = {} }) {
               color: active ? '#fff' : t.textMuted,
               border: 'none',
               borderRadius: '14px',
-              padding: '6px 10px',
-              fontSize: '1.25rem',
+              padding: compact ? '4px 7px' : '6px 10px',
+              fontSize: compact ? '1.05rem' : '1.25rem',
               lineHeight: 1,
               cursor: 'pointer',
               transition: 'all 0.2s',
-              minWidth: 36,
-              minHeight: 36,
+              minWidth: compact ? 32 : 36,
+              minHeight: compact ? 32 : 36,
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -1443,58 +1444,25 @@ function ModalOlvide({ t, onClose, initialEmail = '', initialPaso = 'email' }) {
 }
 
 // ─── LANDING PAGE ─────────────────────────────────────────────────────────────
-function LandingPage({ t, activeTheme, themeMode, onTheme, onLogin, onRegistro, onOlvide }) {
+function LandingPage({ t, activeTheme, themeMode, onTheme, onLogin, onRegistro }) {
   return (
-    <div style={{ minHeight: '100vh', width: '100%', background: t.landingBg, display: 'flex', flexDirection: 'column' }}>
-      <div style={{ position: 'absolute', top: '20px', right: '24px', backdropFilter: 'blur(8px)', maxWidth: 'min(420px, 96vw)' }}>
+    <PaginaInstitucional
+      t={t}
+      activeTheme={activeTheme}
+      onLogin={onLogin}
+      onRegistro={onRegistro}
+      themeSelector={(
         <ThemeModeSelector
           t={t}
           themeMode={themeMode}
           onTheme={onTheme}
+          compact
           style={{
             background: themeIsDarkChrome(activeTheme) ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.7)',
           }}
         />
-      </div>
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '60px 24px' }}>
-        <div style={{ marginBottom: '16px', animation: 'fadeDown 0.6s ease' }}>
-          <img
-            src="/CLARA.CORE.png"
-            alt="ClaraCore"
-            className="cc-brand-logo cc-brand-logo--landing"
-            style={{ filter: themeIsDarkChrome(activeTheme) ? 'brightness(0) invert(1)' : 'none' }}
-          />
-        </div>
-        <p style={{ color: t.textMuted, fontSize: 'var(--cc-lg)', margin: '0 0 56px', letterSpacing: '0.5px', animation: 'fadeDown 0.7s ease', textAlign: 'center', maxWidth: '400px', lineHeight: '1.6' }}>
-          Gestión inteligente de contratos de construcción
-        </p>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', width: '100%', maxWidth: '340px', animation: 'fadeUp 0.7s ease' }}>
-          <button onClick={onLogin} style={{ background: t.primary, color: '#fff', border: 'none', borderRadius: '12px', padding: '16px', fontSize: 'var(--cc-lg)', fontWeight: '700', cursor: 'pointer', boxShadow: `0 8px 24px rgba(0,119,182,0.35)`, transition: 'transform 0.15s, box-shadow 0.15s', letterSpacing: '0.3px' }}
-            onMouseEnter={e => { e.target.style.transform = 'translateY(-2px)'; e.target.style.boxShadow = `0 12px 32px rgba(0,119,182,0.45)` }}
-            onMouseLeave={e => { e.target.style.transform = 'translateY(0)'; e.target.style.boxShadow = `0 8px 24px rgba(0,119,182,0.35)` }}>
-            Iniciar Sesión
-          </button>
-          <button onClick={onRegistro} style={{ background: 'transparent', color: t.primary, border: `2px solid ${t.primary}`, borderRadius: '12px', padding: '14px', fontSize: 'var(--cc-lg)', fontWeight: '700', cursor: 'pointer', transition: 'all 0.15s' }}
-            onMouseEnter={e => { e.target.style.background = t.primary; e.target.style.color = '#fff' }}
-            onMouseLeave={e => { e.target.style.background = 'transparent'; e.target.style.color = t.primary }}>
-            Crear Cuenta
-          </button>
-          <button onClick={onOlvide} style={{ background: 'none', border: 'none', color: t.textMuted, fontSize: 'var(--cc-body)', cursor: 'pointer', padding: '8px', textDecoration: 'underline', transition: 'color 0.15s' }}
-            onMouseEnter={e => e.target.style.color = t.primary}
-            onMouseLeave={e => e.target.style.color = t.textMuted}>
-            Olvidé mi contraseña
-          </button>
-        </div>
-      </div>
-      <div style={{ textAlign: 'center', padding: '20px', color: t.textMuted, fontSize: 'var(--cc-sm)', opacity: 0.7 }}>
-        ClaraCore © {new Date().getFullYear()} — Gestión de construcción
-      </div>
-      <style>{`
-        @keyframes fadeDown { from { opacity: 0; transform: translateY(-20px); } to { opacity: 1; transform: translateY(0); } }
-        @keyframes fadeUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-        @keyframes modalIn { from { opacity: 0; transform: scale(0.95) translateY(10px); } to { opacity: 1; transform: scale(1) translateY(0); } }
-      `}</style>
-    </div>
+      )}
+    />
   )
 }
 
@@ -29439,6 +29407,30 @@ export default function App() {
     setUsuario(null)
   }
 
+  const publicBannersRef = useRef(null)
+  const [publicBannerAlto, setPublicBannerAlto] = useState(0)
+  useLayoutEffect(() => {
+    if (usuario) {
+      setPublicBannerAlto(0)
+      document.documentElement.style.removeProperty('--pi-top-offset')
+      return undefined
+    }
+    const el = publicBannersRef.current
+    const update = () => {
+      const alto = el ? Math.ceil(el.getBoundingClientRect().height) : 0
+      setPublicBannerAlto(alto)
+      document.documentElement.style.setProperty('--pi-top-offset', `${alto}px`)
+    }
+    update()
+    const ro = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(update) : null
+    ro?.observe(el)
+    window.addEventListener('resize', update)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [usuario, mantenimiento?.activo, apiDegraded, esperandoFinMantenimiento, mantenimiento?.mensaje])
+
   if (usuario) {
     if (usuario.politicas_aceptadas !== true) {
       return (
@@ -29723,17 +29715,42 @@ export default function App() {
   return (
     <>
       <TestModeBadge />
+      <div ref={publicBannersRef} style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 99999 }}>
+      {mantenimiento?.activo && (
+        <div className="pi-public-banner pi-public-banner--mantenimiento" style={{
+          position: 'relative',
+          background: '#DC2626', color: '#fff',
+          padding: '12px 24px', display: 'flex', alignItems: 'center', gap: '16px',
+          boxShadow: '0 4px 20px rgba(220,38,38,0.5)', fontFamily: 'inherit'
+        }}>
+          <span style={{ fontSize: 'var(--cc-title)' }}>🚨</span>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: '800', fontSize: 'var(--cc-body)' }}>Actualización obligatoria del sistema</div>
+            <div style={{ fontSize: 'var(--cc-sm)', opacity: 0.9, marginTop: '2px' }}>
+              {esperandoFinMantenimiento
+                ? 'Terminando actualización del backend... recargaremos automáticamente al finalizar.'
+                : `${mantenimiento.mensaje} · Disculpa las molestias.`}
+            </div>
+          </div>
+          <div style={{ background: 'rgba(0,0,0,0.3)', borderRadius: '10px', padding: '8px 18px', textAlign: 'center', minWidth: '80px' }}>
+            <div style={{ fontSize: '28px', fontWeight: '900', lineHeight: 1 }}>{cuentaRegresiva}</div>
+            <div style={{ fontSize: 'var(--cc-caption)', opacity: 0.8 }}>segundos</div>
+          </div>
+        </div>
+      )}
       {apiDegraded && (
-        <div style={{
-          position: 'fixed', top: 0, left: 0, right: 0, zIndex: 99998,
+        <div className="pi-public-banner" style={{
+          position: 'relative',
           background: 'linear-gradient(90deg, #B45309, #D97706)', color: '#fff',
           padding: '10px 20px', display: 'flex', alignItems: 'center', gap: '14px', fontSize: 'var(--cc-sm)',
           boxShadow: '0 2px 12px rgba(0,0,0,0.2)',
         }}>
           <span style={{ fontSize: 'var(--cc-lg)' }} aria-hidden>⚠️</span>
-          <div style={{ flex: 1, lineHeight: 1.45 }}>
+          <div style={{ flex: 1, lineHeight: 1.45, minWidth: 0 }}>
             <strong style={{ display: 'block' }}>Sin conexión con el servidor ClaraCore</strong>
-            En Red (F12), <strong>502</strong> = puerta de enlace sin backend activo (no es CORS). Espera, recarga o prueba Reintentar.
+            <span className="pi-public-banner__detail">
+              En Red (F12), <strong>502</strong> = puerta de enlace sin backend activo (no es CORS). Espera, recarga o prueba Reintentar.
+            </span>
           </div>
           <button
             type="button"
@@ -29762,12 +29779,12 @@ export default function App() {
           </button>
         </div>
       )}
-      <div style={{ paddingTop: apiDegraded ? 56 : 0 }}>
+      </div>
+      <div>
       <LandingPage t={t} activeTheme={activeTheme} themeMode={themeMode}
         onTheme={handleTheme}
         onLogin={() => setModal('login')}
-        onRegistro={() => setModal('registro')}
-        onOlvide={() => { setOlvideDeepLink(null); setModal('olvide') }} />
+        onRegistro={() => setModal('registro')} />
       </div>
             {modal === 'login' && <ModalLogin t={t} onClose={() => setModal(null)} onLoginOk={handleLoginOk} onForgot={() => { setOlvideDeepLink(null); setModal('olvide') }} />}
       {modal === 'empresas_desarrollador' && bienvenidaEmpresa && (
