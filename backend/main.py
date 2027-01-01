@@ -3126,6 +3126,8 @@ app.include_router(contabilidad_router)
 
 from caja_menor_routes import router as caja_menor_router
 app.include_router(caja_menor_router)
+from sitio_web_routes import router as sitio_web_router
+app.include_router(sitio_web_router)
 from cuentas_facturas_routes import router as cuentas_facturas_router
 app.include_router(cuentas_facturas_router)
 

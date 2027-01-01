@@ -25,6 +25,7 @@ import { useClaraViewport } from "./useClaraViewport";
 import { esDesarrolladorUsuario } from "./utils/permisosContrato";
 import { PERMISOS_ADMIN_TODOS } from "./admin/catalogoInsumosPermisos";
 import SeccionAlmacenamientoAzure from "./admin/SeccionAlmacenamientoAzure";
+import SeccionSitioWeb from "./admin/SeccionSitioWeb";
 import SeccionEmpresas from "./admin/SeccionEmpresas";
 import SeccionIntegridadListado from "./admin/SeccionIntegridadListado";
 import SeccionUsuarios from "./admin/SeccionUsuarios";
@@ -7828,6 +7829,7 @@ const ADMIN_PANEL_TABS = [
   { id: "diagnostico", label: "📊 Diagnóstico plataforma", soloDeveloper: true },
   { id: "licencias-claracad", label: "Licencias ClaraCAD", soloDeveloper: true },
   { id: "almacenamiento", label: "Almacenamiento Azure", soloDeveloper: true },
+  { id: "sitio-web", label: "Sitio web", soloDeveloper: true },
 ];
 
 export default function AdminPanel({ user, token, onClose, onContratosMutated, activeTheme, t: tProp, onAbrirRegistro }) {
@@ -7952,6 +7954,10 @@ export default function AdminPanel({ user, token, onClose, onContratosMutated, a
     "licencias-claracad": {
       title: "Licencias ClaraCAD",
       sub: "Genere y revoque códigos de activación para el instalador del Agent de escritorio.",
+    },
+    "sitio-web": {
+      title: "Sitio web",
+      sub: "Textos, fotos, servicios y contacto de la página institucional. Solo Desarrollador.",
     },
   };
 
@@ -8186,6 +8192,7 @@ export default function AdminPanel({ user, token, onClose, onContratosMutated, a
               {tab === "diagnostico" && <SeccionDiagnosticoPlataforma call={call} theme={activeTheme} />}
               {tab === "licencias-claracad" && <SeccionLicenciasClaraCAD call={call} theme={activeTheme} />}
               {tab === "almacenamiento" && <SeccionAlmacenamientoAzure call={call} theme={activeTheme} />}
+              {tab === "sitio-web" && isDeveloper && <SeccionSitioWeb token={token} theme={activeTheme} t={t} />}
           </div>
         </div>
       </div>

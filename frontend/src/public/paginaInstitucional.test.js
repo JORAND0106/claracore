@@ -3,16 +3,23 @@ import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CLIENTES_PUBLICOS, clientesPublicosVisibles } from './clientesPublicos.js'
+import { SITIO_WEB_SEMILLA, hrefContacto, normalizarSitioWeb } from './sitioWebContenido.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const root = join(__dirname, '../..')
 
 describe('página institucional pública', () => {
-  it('oculta clientes mientras no haya logos autorizados', () => {
-    assert.equal(CLIENTES_PUBLICOS.length, 0)
-    assert.equal(clientesPublicosVisibles(), false)
-    assert.equal(clientesPublicosVisibles([{ src: '/clientes/logo.png' }]), true)
+  it('conserva los textos actuales y oculta clientes mientras no haya logos', () => {
+    assert.equal(SITIO_WEB_SEMILLA.clientes.length, 0)
+    assert.equal(SITIO_WEB_SEMILLA.config.clientes_activo, false)
+    assert.equal(SITIO_WEB_SEMILLA.servicios.length, 5)
+    assert.match(SITIO_WEB_SEMILLA.config.quienes_somos, /ClaraCore Solutions S\.A\.S\./)
+    assert.equal(normalizarSitioWeb(null).contactos[0].valor, 'contactenos@claracore.co')
+  })
+
+  it('arma enlaces de contacto sin inventar datos', () => {
+    assert.equal(hrefContacto({ tipo: 'correo', valor: 'contactenos@claracore.co' }), 'mailto:contactenos@claracore.co')
+    assert.equal(hrefContacto({ tipo: 'whatsapp', valor: '+57 300 000 0000' }), 'https://wa.me/573000000000')
   })
 
   it('index.html expone título, descripción, vista previa y datos de organización', () => {
@@ -30,12 +37,13 @@ describe('página institucional pública', () => {
     assert.equal(existsSync(join(root, 'public/sitemap.xml')), true)
   })
 
-  it('la página pública no publica nombres de clientes ni el acceso olvidé en la portada', () => {
+  it('la página pública mantiene el acceso y lee el contenido publicado', () => {
     const src = readFileSync(join(__dirname, 'PaginaInstitucional.jsx'), 'utf8')
     assert.match(src, /Quiénes somos/)
     assert.match(src, /Iniciar sesión/)
     assert.match(src, /Crear cuenta/)
     assert.doesNotMatch(src, /Olvidé mi contraseña/)
+    assert.match(src, /\/sitio-web/)
     assert.match(src, /hidden=\{!mostrarClientes\}/)
   })
 })
