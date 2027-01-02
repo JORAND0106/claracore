@@ -417,11 +417,13 @@ function RedaccionIA({ t, btn, token, texto, onAceptar, titulo = "Redacción con
         body: JSON.stringify({ texto, modo, indicacion }),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "La IA no respondió. El texto original se conserva.");
-      setPropuesta(body.propuesta || "");
+      if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Claude no pudo redactar el texto. El texto original se conserva.");
+      const propuestaNueva = typeof body.propuesta === "string" ? body.propuesta.trim() : "";
+      if (!propuestaNueva) throw new Error("Claude respondió sin texto. El texto original se conserva.");
+      setPropuesta(propuestaNueva);
     } catch (e) {
       setPropuesta("");
-      setError(e.message || "La IA no respondió. El texto original se conserva.");
+      setError(e.message || "Claude no pudo redactar el texto. El texto original se conserva.");
     } finally {
       setBusy(false);
     }
@@ -437,9 +439,10 @@ function RedaccionIA({ t, btn, token, texto, onAceptar, titulo = "Redacción con
       </div>
       <input value={indicacion} onChange={(e) => setIndicacion(e.target.value)} placeholder="Indicación opcional" style={campo(t)} />
       <button type="button" style={btn} disabled={busy || !texto.trim()} onClick={pedir}>{busy ? "Redactando…" : "Pedir propuesta"}</button>
-      {error ? <p style={{ margin: 0, color: "#991B1B", fontSize: "var(--cc-sm)" }}>{error}</p> : null}
+      {error ? <p role="alert" style={{ margin: 0, padding: "8px 10px", borderRadius: 8, background: "#FEE2E2", color: "#991B1B", fontSize: "var(--cc-sm)", fontWeight: 700 }}>{error}</p> : null}
       {propuesta ? (
         <div style={{ display: "grid", gap: 6 }}>
+          {propuesta === texto.trim() ? <p style={{ margin: 0, fontSize: "var(--cc-sm)", fontWeight: 700 }}>La propuesta quedó igual al texto original. Puede pedir otra versión.</p> : null}
           <p style={{ margin: 0, fontSize: "var(--cc-sm)", color: t.textMuted }}>Original</p>
           <p style={{ margin: 0, fontSize: "var(--cc-sm)", whiteSpace: "pre-wrap" }}>{texto}</p>
           <p style={{ margin: 0, fontSize: "var(--cc-sm)", color: t.textMuted }}>Propuesta</p>

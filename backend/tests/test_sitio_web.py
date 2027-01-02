@@ -9,7 +9,15 @@ os.environ.setdefault("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiJ9.e30.x")
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("ALGORITHM", "HS256")
 
-from sitio_web_service import SEMILLA, normalizar_etiquetas, normalizar_tipografia, optimizar_imagen, validar_video
+from sitio_web_service import (
+    SEMILLA,
+    mensaje_error_redaccion,
+    normalizar_etiquetas,
+    normalizar_tipografia,
+    optimizar_imagen,
+    texto_desde_respuesta_redaccion,
+    validar_video,
+)
 
 
 def _jpeg_bytes():
@@ -61,6 +69,28 @@ def test_tipografia_rechaza_niveles_fuera_de_rango():
     assert limpia["marca"] == "grande"
     assert limpia["titular"] == "pequeno"
     assert "extra" not in limpia
+
+
+def test_redaccion_sin_llave_no_devuelve_el_texto_original(monkeypatch):
+    import sitio_web_service as svc
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    try:
+        svc.redactar_texto("Texto original de la portada.", "mejorar")
+        assert False, "debía fallar sin llave"
+    except ValueError as exc:
+        assert "llave" in str(exc).lower()
+        assert "Texto original de la portada." not in str(exc)
+
+
+def test_error_redaccion_nombra_la_causa_sin_devolver_el_original():
+    assert "saldo" in mensaje_error_redaccion(400, {"error": {"type": "invalid_request_error", "message": "Your credit balance is too low"}})
+    assert "llave" in mensaje_error_redaccion(401, {"error": {"type": "authentication_error", "message": "invalid x-api-key"}})
+    assert "modelo" in mensaje_error_redaccion(404, {"error": {"type": "not_found_error", "message": "model: claude-haiku-4-5"}})
+    assert "límite" in mensaje_error_redaccion(429, {"error": {"type": "rate_limit_error", "message": "rate limited"}})
+    assert "conexión" in mensaje_error_redaccion(None, None, ConnectionError("dns"))
+    assert texto_desde_respuesta_redaccion({"content": [{"type": "thinking", "thinking": "x"}, {"type": "text", "text": "Frase nueva."}]}) == "Frase nueva."
+    assert texto_desde_respuesta_redaccion({"content": []}) == ""
 
 
 def test_etiquetas_vacias_no_inventan_textos():
