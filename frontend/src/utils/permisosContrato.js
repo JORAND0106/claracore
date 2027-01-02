@@ -104,12 +104,15 @@ export function esRolExcluidoInformeValidacion(usuario) {
 }
 
 /**
- * Popup diario 9:00: permiso editar Dashboard de validación (Reporte de Cantidades)
+ * Popup diario 9:00: permiso crear o editar reportes de cantidades
  * y sin rol Operativo/Contratista Gerencial.
  */
 export function usuarioDebeVerInformePeriodicoPopup(usuario, contratoId) {
   if (esRolExcluidoInformeValidacion(usuario)) return false
-  return usuarioPuedeEditarRegistrosSicoe(usuario, contratoId)
+  return (
+    usuarioPuedeCrearRegistrosSicoe(usuario, contratoId)
+    || usuarioPuedeEditarRegistrosSicoe(usuario, contratoId)
+  )
 }
 
 /** Web Push: editar o validar SICOE, o cargo Administrador/Desarrollador. */

@@ -352,7 +352,7 @@ import {
   sicoeRegistroDesdeItemPlantilla,
 } from './modules/sicoe-obra/sicoePlantillaLineasWizard'
 import { permisosProgramacionObra } from './progObraPermisos'
-import { permisosTopografia, usuarioPuedeEditarRegistrosSicoe } from './utils/permisosContrato'
+import { permisosTopografia, usuarioPuedeEditarRegistrosSicoe, usuarioDebeVerInformePeriodicoPopup } from './utils/permisosContrato'
 import { esVistaSubcontratista, usuarioAisladoPorEmpresaSub } from './utils/empresaUsuario'
 import { SICOE_ALERTA_SYNC_EVENT } from './components/topografia/planillaTuberia/planillaTuberiaUtils'
 import { accesoAlmacen } from './almacen/almacenPermisos'
@@ -23415,7 +23415,7 @@ function Dashboard({ t, activeTheme, themeMode, onTheme, usuario, setUsuario, on
   }, [contratoIdDash, actaFiltroMatriz])
 
   const cargarMatrizInformePeriodico = useCallback((signal) => {
-    if (!contratoIdDash) {
+    if (!contratoIdDash || !usuarioDebeVerInformePeriodicoPopup(usuario, contratoIdDash)) {
       setMatrizValidacionInformeLoad(false)
       return
     }
@@ -23444,13 +23444,13 @@ function Dashboard({ t, activeTheme, themeMode, onTheme, usuario, setUsuario, on
         if (signal?.aborted) return
         setMatrizValidacionInformeLoad(false)
       })
-  }, [contratoIdDash, API_URL])
+  }, [contratoIdDash, API_URL, usuario])
 
   const ensureMatrizInformePeriodico = useCallback(() => {
-    if (!contratoIdDash) return
+    if (!contratoIdDash || !usuarioDebeVerInformePeriodicoPopup(usuario, contratoIdDash)) return
     cargarMatrizInformePeriodico()
     cargarNivelesDashContrato()
-  }, [contratoIdDash, cargarMatrizInformePeriodico, cargarNivelesDashContrato])
+  }, [contratoIdDash, usuario, cargarMatrizInformePeriodico, cargarNivelesDashContrato])
 
   useLayoutEffect(() => {
     setActaFiltroMatriz('vigente')

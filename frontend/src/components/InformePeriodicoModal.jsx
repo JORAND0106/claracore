@@ -277,17 +277,16 @@ export default function InformePeriodicoModal({
           <button
             type="button"
             onClick={onOk}
-            disabled={!hasShared}
             style={{
               minWidth: 88,
               minHeight: 44,
               borderRadius: 10,
               border: 'none',
-              background: hasShared ? t.primary : t.border,
-              color: hasShared ? '#fff' : t.textMuted,
+              background: t.primary,
+              color: '#fff',
               fontWeight: 700,
               fontSize: du.body,
-              cursor: hasShared ? 'pointer' : 'not-allowed',
+              cursor: 'pointer',
             }}
           >
             OK

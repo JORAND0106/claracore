@@ -1098,6 +1098,10 @@ class InformePeriodicoCopiaBody(BaseModel):
     slot_id: str = Field(..., min_length=12, max_length=32)
 
 
+class InformePeriodicoAvisoBody(BaseModel):
+    contrato_id: int
+
+
 class ContratoUpdate(BaseModel):
     numero: Optional[str] = None
     objeto: Optional[str] = None
@@ -2341,7 +2345,31 @@ def _puede_registrar_informe_periodico_copia(current_user, contrato_id: int) -> 
         uid = int(current_user.get("sub"))
     except (TypeError, ValueError):
         return False
-    return _cargo_permiso_editar_reporte_cantidades_user_id(uid, contrato_id)
+    return (
+        _cargo_permiso_crear_reporte_cantidades_user_id(uid, contrato_id)
+        or _cargo_permiso_editar_reporte_cantidades_user_id(uid, contrato_id)
+    )
+
+
+def _informe_periodico_slot_colombia(now: Optional[datetime] = None) -> Optional[str]:
+    from informe_periodico_horario import slot_informe_periodico_colombia
+    return slot_informe_periodico_colombia(now)
+
+
+def _puede_ver_aviso_informe_periodico(current_user, contrato_id: int) -> bool:
+    """Crear o editar Reporte de Cantidades, sin rol Operativo/Contratista Gerencial."""
+    if _es_desarrollador(current_user):
+        return True
+    try:
+        uid = int(current_user.get("sub"))
+    except (TypeError, ValueError):
+        return False
+    if _usuario_es_rol_excluido_informe_validacion(uid):
+        return False
+    return (
+        _cargo_permiso_crear_reporte_cantidades_user_id(uid, contrato_id)
+        or _cargo_permiso_editar_reporte_cantidades_user_id(uid, contrato_id)
+    )
 
 
 def _cargo_permiso_eliminar_reporte_cantidades_user_id(
@@ -10820,7 +10848,7 @@ def registrar_informe_periodico_copia(
     if not _puede_registrar_informe_periodico_copia(current_user, cid):
         raise HTTPException(
             status_code=403,
-            detail="Sin permiso de edición en Reporte de Cantidades para este contrato",
+            detail="Sin permiso de crear o editar en Reporte de Cantidades para este contrato",
         )
     slot_fecha, slot_hora = _parse_informe_periodico_slot_id(slot_id)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -10876,6 +10904,116 @@ def informe_periodico_copia_completado(
     if rows:
         return {"completado": True, "copiado_at": rows[0].get("copiado_at")}
     return {"completado": False, "copiado_at": None}
+
+
+def _informe_periodico_aviso_confirmado(uid: int, contrato_id: int, slot_id: str) -> Optional[str]:
+    def _q():
+        return (
+            supabase.table("informe_periodico_aviso")
+            .select("confirmado_at")
+            .eq("usuario_id", uid)
+            .eq("contrato_id", int(contrato_id))
+            .eq("slot_id", slot_id)
+            .limit(1)
+            .execute()
+            .data
+        )
+
+    try:
+        rows = supabase_execute(_q) or []
+    except Exception as e:
+        raise HTTPException(
+            status_code=503,
+            detail=f"No se pudo consultar el aviso del informe: {e}",
+        ) from e
+    if rows:
+        return rows[0].get("confirmado_at")
+    return None
+
+
+@app.get("/informe-periodico/aviso")
+def informe_periodico_aviso_estado(
+    contrato_id: int,
+    current_user=Depends(get_current_user),
+):
+    """
+    Indica si debe mostrarse el aviso diario de este contrato.
+    El día y la hora se calculan en America/Bogota. Sin permiso: mostrar=false
+    y no se entrega información del informe.
+    """
+    cid = int(contrato_id)
+    _require_contract_access(current_user, cid)
+    slot_id = _informe_periodico_slot_colombia()
+    if not _puede_ver_aviso_informe_periodico(current_user, cid):
+        return {
+            "mostrar": False,
+            "confirmado": False,
+            "elegible": False,
+            "slot_id": slot_id,
+            "confirmado_at": None,
+        }
+    if not slot_id:
+        return {
+            "mostrar": False,
+            "confirmado": False,
+            "elegible": True,
+            "slot_id": None,
+            "confirmado_at": None,
+        }
+    uid = int(current_user["sub"])
+    confirmado_at = _informe_periodico_aviso_confirmado(uid, cid, slot_id)
+    return {
+        "mostrar": confirmado_at is None,
+        "confirmado": confirmado_at is not None,
+        "elegible": True,
+        "slot_id": slot_id,
+        "confirmado_at": confirmado_at,
+    }
+
+
+@app.post("/informe-periodico/aviso")
+def informe_periodico_aviso_confirmar(
+    body: InformePeriodicoAvisoBody,
+    current_user=Depends(get_current_user),
+):
+    """Registra que el usuario confirmó el aviso (OK o cierre) para el contrato y el día Colombia."""
+    cid = int(body.contrato_id)
+    _require_contract_access(current_user, cid)
+    if not _puede_ver_aviso_informe_periodico(current_user, cid):
+        raise HTTPException(
+            status_code=403,
+            detail="Sin permiso de crear o editar reportes de cantidades para este contrato",
+        )
+    slot_id = _informe_periodico_slot_colombia()
+    if not slot_id:
+        raise HTTPException(
+            status_code=400,
+            detail="El aviso solo se confirma en día hábil a partir de las 9:00 hora Colombia",
+        )
+    slot_fecha, slot_hora = _parse_informe_periodico_slot_id(slot_id)
+    uid = int(current_user["sub"])
+    now_iso = datetime.now(timezone.utc).isoformat()
+    row = {
+        "usuario_id": uid,
+        "contrato_id": cid,
+        "slot_id": slot_id,
+        "slot_fecha": slot_fecha,
+        "slot_hora": slot_hora,
+        "confirmado_at": now_iso,
+    }
+
+    def _upsert():
+        return (
+            supabase.table("informe_periodico_aviso")
+            .upsert(row, on_conflict="usuario_id,contrato_id,slot_id")
+            .execute()
+        )
+
+    try:
+        supabase_execute(_upsert)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"No se pudo registrar el aviso: {e}") from e
+    return {"ok": True, "slot_id": slot_id, "confirmado_at": now_iso, "mostrar": False}
 
 
 @app.post("/auth/solicitar-reset")

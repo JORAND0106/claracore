@@ -13,12 +13,18 @@ describe('permisosContrato · informe validación popup', () => {
     assert.equal(esRolExcluidoInformeValidacion({ rol_nombre: 'Contratista Operativo' }), false)
   })
 
-  it('popup solo con editar y sin rol gerencial excluido', () => {
+  it('popup con crear o editar y sin rol gerencial excluido', () => {
     const editor = {
       rol_nombre: 'Contratista Operativo',
       permisos: [{ funcion_nombre: 'Reporte de Cantidades', editar: true, contrato_id: 2 }],
     }
     assert.equal(usuarioDebeVerInformePeriodicoPopup(editor, 2), true)
+
+    const creador = {
+      rol_nombre: 'Contratista Operativo',
+      permisos: [{ funcion_nombre: 'Reporte de Cantidades', crear: true, editar: false, contrato_id: 2 }],
+    }
+    assert.equal(usuarioDebeVerInformePeriodicoPopup(creador, 2), true)
 
     const gerencial = {
       rol_nombre: 'Contratista Gerencial',
@@ -28,7 +34,7 @@ describe('permisosContrato · informe validación popup', () => {
 
     const soloVer = {
       rol_nombre: 'Contratista Operativo',
-      permisos: [{ funcion_nombre: 'Reporte de Cantidades', editar: false, ver: true, contrato_id: 2 }],
+      permisos: [{ funcion_nombre: 'Reporte de Cantidades', editar: false, crear: false, ver: true, contrato_id: 2 }],
     }
     assert.equal(usuarioDebeVerInformePeriodicoPopup(soloVer, 2), false)
   })

@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { getActiveInformePeriodicoSlotId } from '../utils/informePeriodicoSchedule'
 import {
-  getActiveInformePeriodicoSlotId,
-  markInformePeriodicoSlotCompleted,
-  shouldShowInformePeriodicoReminder,
-} from '../utils/informePeriodicoSchedule'
-import { registrarInformePeriodicoCopiaServidor } from '../utils/informePeriodicoServer'
+  confirmarInformePeriodicoAviso,
+  consultarInformePeriodicoAviso,
+  registrarInformePeriodicoCopiaServidor,
+} from '../utils/informePeriodicoServer'
 import { usuarioDebeVerInformePeriodicoPopup } from '../utils/permisosContrato'
 
+const AVISO_CHANNEL = 'cc_informe_periodico_aviso'
+
 /**
- * Controla cuándo mostrar el modal de informe periódico.
- * Una sola ventana diaria (9:00, lun–vie) para cargos con editar en Dashboard
- * de validación, excluyendo Operativo/Contratista Gerencial.
- * Reaparece al cambiar de módulo / recargar hasta copiar la captura del día.
+ * Aviso diario del informe de validaciones.
+ * Elegible: crear o editar reportes de cantidades, sin rol gerencial excluido.
+ * La confirmación (OK, clic fuera o Escape) queda en el servidor, por usuario y contrato.
  */
 export function useInformePeriodicoReminder({
   usuario,
@@ -24,95 +25,147 @@ export function useInformePeriodicoReminder({
 }) {
   const [open, setOpen] = useState(false)
   const [copiedInModal, setCopiedInModal] = useState(false)
-  const pendingRef = useRef(false)
   const slotRef = useRef(null)
+  const confirmadoSlotRef = useRef(null)
+  const genRef = useRef(0)
 
   const eligible = usuarioDebeVerInformePeriodicoPopup(usuario, contratoId)
 
-  const evaluate = useCallback(() => {
-    if (!eligible || !usuario?.id || !contratoId) {
-      pendingRef.current = false
-      slotRef.current = null
-      return false
-    }
-    const now = new Date()
-    const slotId = getActiveInformePeriodicoSlotId(now)
-    slotRef.current = slotId
-    const force = shouldShowInformePeriodicoReminder(usuario.id, contratoId, now)
-    pendingRef.current = force
-    return force
-  }, [eligible, usuario?.id, contratoId])
+  const tokenActual = useCallback(() => {
+    return typeof getAuthToken === 'function' ? getAuthToken() : null
+  }, [getAuthToken])
 
-  const openIfPending = useCallback(() => {
-    if (evaluate()) {
-      setCopiedInModal(false)
-      setOpen(true)
-    } else {
+  const cerrarSiConfirmadoEnOtroLado = useCallback(async () => {
+    if (!eligible || !contratoId) return
+    const token = tokenActual()
+    const estado = await consultarInformePeriodicoAviso({ apiUrl, token, contratoId })
+    if (estado?.confirmado && estado.slot_id) {
+      confirmadoSlotRef.current = estado.slot_id
       setOpen(false)
-      pendingRef.current = false
     }
-  }, [evaluate])
+  }, [eligible, contratoId, apiUrl, tokenActual])
 
-  // Carga inicial y recarga de página
-  useEffect(() => {
-    openIfPending()
-  }, [openIfPending])
-
-  // Cada cambio de módulo (incl. admin / contabilidad)
-  useEffect(() => {
-    if (evaluate()) {
-      setCopiedInModal(false)
-      setOpen(true)
+  const evaluarYMostrar = useCallback(async () => {
+    const gen = ++genRef.current
+    if (!eligible || !usuario?.id || !contratoId) {
+      slotRef.current = null
+      setOpen(false)
+      return
     }
-  }, [moduloActivo, showAdmin, showContabilidad, evaluate])
+    const slotLocal = getActiveInformePeriodicoSlotId(new Date())
+    slotRef.current = slotLocal
+    if (!slotLocal) {
+      setOpen(false)
+      return
+    }
+    if (confirmadoSlotRef.current === slotLocal) {
+      setOpen(false)
+      return
+    }
+    const estado = await consultarInformePeriodicoAviso({
+      apiUrl,
+      token: tokenActual(),
+      contratoId,
+    })
+    if (gen !== genRef.current) return
+    if (!estado || estado.elegible === false || !estado.mostrar) {
+      if (estado?.confirmado && estado.slot_id) confirmadoSlotRef.current = estado.slot_id
+      setOpen(false)
+      return
+    }
+    if (estado.slot_id) slotRef.current = estado.slot_id
+    setCopiedInModal(false)
+    setOpen(true)
+  }, [eligible, usuario?.id, contratoId, apiUrl, tokenActual])
 
-  // Cruce de ventana horaria mientras la app permanece abierta
+  useEffect(() => {
+    void evaluarYMostrar()
+  }, [evaluarYMostrar])
+
+  useEffect(() => {
+    void evaluarYMostrar()
+  }, [moduloActivo, showAdmin, showContabilidad, evaluarYMostrar])
+
   useEffect(() => {
     const tick = () => {
-      const prevSlot = slotRef.current
-      const force = evaluate()
-      const nextSlot = slotRef.current
-      if (force && nextSlot !== prevSlot) {
-        setCopiedInModal(false)
-        setOpen(true)
-      } else if (!force) {
+      const prev = slotRef.current
+      const next = getActiveInformePeriodicoSlotId(new Date())
+      if (next && next !== prev) {
+        void evaluarYMostrar()
+        return
+      }
+      if (open) void cerrarSiConfirmadoEnOtroLado()
+      else if (!next) setOpen(false)
+    }
+    const id = window.setInterval(tick, 15_000)
+    const onFocus = () => {
+      if (open) void cerrarSiConfirmadoEnOtroLado()
+      else void evaluarYMostrar()
+    }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onFocus)
+    let channel = null
+    try {
+      channel = new BroadcastChannel(AVISO_CHANNEL)
+      channel.onmessage = (ev) => {
+        const data = ev?.data
+        if (!data || Number(data.contratoId) !== Number(contratoId)) return
+        if (usuario?.id && Number(data.userId) !== Number(usuario.id)) return
+        if (data.slotId) confirmadoSlotRef.current = data.slotId
         setOpen(false)
       }
+    } catch {
+      channel = null
     }
-    const id = window.setInterval(tick, 30_000)
-    return () => window.clearInterval(id)
-  }, [evaluate])
+    return () => {
+      window.clearInterval(id)
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onFocus)
+      try { channel?.close() } catch { /* noop */ }
+    }
+  }, [open, contratoId, usuario?.id, evaluarYMostrar, cerrarSiConfirmadoEnOtroLado])
 
-  /** Cierra el modal; si aún no copió, volverá a abrirse al cambiar de módulo o recargar. */
-  const dismissWithoutCopy = useCallback(() => {
+  const confirmarAviso = useCallback(async () => {
+    const slotId = slotRef.current || getActiveInformePeriodicoSlotId(new Date())
+    const ok = await confirmarInformePeriodicoAviso({
+      apiUrl,
+      token: tokenActual(),
+      contratoId,
+    })
+    if (!ok) return
     setOpen(false)
-  }, [])
+    if (slotId) confirmadoSlotRef.current = slotId
+    try {
+      const channel = new BroadcastChannel(AVISO_CHANNEL)
+      channel.postMessage({
+        userId: usuario?.id,
+        contratoId,
+        slotId,
+      })
+      channel.close()
+    } catch {
+      /* BroadcastChannel no disponible */
+    }
+  }, [usuario?.id, contratoId, apiUrl, tokenActual])
 
   const onCopySuccess = useCallback(() => {
     const slotId = slotRef.current || getActiveInformePeriodicoSlotId(new Date())
-    if (usuario?.id && contratoId && slotId) {
-      markInformePeriodicoSlotCompleted(usuario.id, contratoId, slotId)
-      const token = typeof getAuthToken === 'function' ? getAuthToken() : null
+    if (contratoId && slotId) {
       registrarInformePeriodicoCopiaServidor({
         apiUrl,
-        token,
+        token: tokenActual(),
         contratoId,
         slotId,
       })
     }
-    pendingRef.current = false
     setCopiedInModal(true)
-  }, [usuario?.id, contratoId, apiUrl, getAuthToken])
-
-  const onOk = useCallback(() => {
-    setOpen(false)
-  }, [])
+  }, [contratoId, apiUrl, tokenActual])
 
   return {
     open: open && eligible,
     copiedInModal,
-    dismissWithoutCopy,
+    dismissWithoutCopy: confirmarAviso,
     onCopySuccess,
-    onOk,
+    onOk: confirmarAviso,
   }
 }

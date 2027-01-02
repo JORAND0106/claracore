@@ -1,48 +1,43 @@
-import { describe, it, beforeEach } from 'node:test'
+import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   getActiveInformePeriodicoSlotId,
   INFORME_PERIODICO_SLOTS_PROD,
   isInformePeriodicoWeekday,
-  isInformePeriodicoSlotCompleted,
-  markInformePeriodicoSlotCompleted,
-  shouldShowInformePeriodicoReminder,
+  minutesOfDay,
 } from './informePeriodicoSchedule.js'
 
-function ensureLocalStorage() {
-  const store = new Map()
-  globalThis.localStorage = {
-    getItem: (k) => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => store.set(k, String(v)),
-    removeItem: (k) => {
-      store.delete(k)
-    },
-  }
-}
-
-function d(y, m, day, h, min) {
-  return new Date(y, m - 1, day, h, min, 0, 0)
+/** Instantánea UTC que en Colombia (UTC−5) cae en la fecha/hora indicada. */
+function bogota(y, m, day, h, min) {
+  return new Date(Date.UTC(y, m - 1, day, h + 5, min, 0, 0))
 }
 
 describe('informePeriodicoSchedule', () => {
-  beforeEach(() => ensureLocalStorage())
-
-  it('lunes 9:00 activa ventana 0900', () => {
-    const dt = d(2026, 8, 3, 9, 0) // lunes
+  it('lunes 9:00 Colombia activa ventana 0900 aunque el dispositivo esté en UTC', () => {
+    const dt = bogota(2026, 8, 3, 9, 0)
     assert.equal(getActiveInformePeriodicoSlotId(dt), '2026-08-03_0900')
   })
 
-  it('lunes 8:59 fuera de horario', () => {
-    assert.equal(getActiveInformePeriodicoSlotId(d(2026, 8, 3, 8, 59)), null)
+  it('lunes 8:59 Colombia fuera de horario', () => {
+    assert.equal(getActiveInformePeriodicoSlotId(bogota(2026, 8, 3, 8, 59)), null)
   })
 
-  it('lunes 15:30 sigue en la única ventana 0900 del día', () => {
-    assert.equal(getActiveInformePeriodicoSlotId(d(2026, 8, 3, 15, 30)), '2026-08-03_0900')
+  it('lunes 15:30 Colombia sigue en la única ventana 0900 del día', () => {
+    assert.equal(getActiveInformePeriodicoSlotId(bogota(2026, 8, 3, 15, 30)), '2026-08-03_0900')
   })
 
-  it('sábado fuera de horario', () => {
-    assert.equal(isInformePeriodicoWeekday(d(2026, 8, 1, 10, 0)), false)
-    assert.equal(getActiveInformePeriodicoSlotId(d(2026, 8, 1, 10, 0)), null)
+  it('sábado Colombia fuera de horario', () => {
+    const sabado = bogota(2026, 8, 1, 10, 0)
+    assert.equal(isInformePeriodicoWeekday(sabado), false)
+    assert.equal(getActiveInformePeriodicoSlotId(sabado), null)
+  })
+
+  it('medianoche Colombia del martes no usa el día UTC', () => {
+    // 2026-08-04 04:30 UTC = 2026-08-03 23:30 Colombia (lunes)
+    const dt = new Date(Date.UTC(2026, 7, 4, 4, 30, 0))
+    assert.equal(isInformePeriodicoWeekday(dt), true)
+    assert.equal(minutesOfDay(dt), 23 * 60 + 30)
+    assert.equal(getActiveInformePeriodicoSlotId(dt), '2026-08-03_0900')
   })
 
   it('horario de producción: una sola franja a las 9:00', () => {
@@ -53,17 +48,7 @@ describe('informePeriodicoSchedule', () => {
     )
   })
 
-  it('persistencia por ventana horaria diaria', () => {
-    const uid = 999001
-    const cid = 2
-    const slot = '2026-08-03_0900'
-    const key = `cc_informe_periodico_v1_${uid}_${cid}_${slot}`
-    localStorage.removeItem(key)
-    assert.equal(isInformePeriodicoSlotCompleted(uid, cid, slot), false)
-    assert.equal(shouldShowInformePeriodicoReminder(uid, cid, d(2026, 8, 3, 9, 15)), true)
-    markInformePeriodicoSlotCompleted(uid, cid, slot)
-    assert.equal(isInformePeriodicoSlotCompleted(uid, cid, slot), true)
-    assert.equal(shouldShowInformePeriodicoReminder(uid, cid, d(2026, 8, 3, 9, 15)), false)
-    localStorage.removeItem(key)
+  it('el día siguiente después de las 9 vuelve a tener ventana propia', () => {
+    assert.equal(getActiveInformePeriodicoSlotId(bogota(2026, 8, 4, 9, 0)), '2026-08-04_0900')
   })
 })
