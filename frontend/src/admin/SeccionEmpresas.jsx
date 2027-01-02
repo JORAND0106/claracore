@@ -65,6 +65,21 @@ export default function SeccionEmpresas({ call, theme, t }) {
     }
   }
 
+  async function generarCodigo() {
+    if (!empresa) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await call("POST", `/admin/empresas/${empresa.id}/codigo-acceso`);
+      await cargar();
+      setMsg({ type: "ok", text: "Código de acceso actualizado. El código anterior ya no sirve." });
+    } catch (err) {
+      setMsg({ type: "error", text: err?.message || "No se pudo generar el código." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function guardarEmpresa() {
     if (!empresa) return;
     setBusy(true);
@@ -184,20 +199,21 @@ export default function SeccionEmpresas({ call, theme, t }) {
         <table style={sheet.sheetTable}>
           <thead>
             <tr>
-              {["Empresa", "NIT", "Administrador", "Empleadores", "Contratos", ""].map((h) => (
+              {["Empresa", "NIT", "Administrador", "Código de acceso", "Empleadores", "Contratos", ""].map((h) => (
                 <th key={h || "abrir"} style={sheet.th}>{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {(data.empresas || []).length === 0 && (
-              <tr><td style={sheet.td} colSpan={6}>Todavía no hay empresas.</td></tr>
+              <tr><td style={sheet.td} colSpan={7}>Todavía no hay empresas.</td></tr>
             )}
             {(data.empresas || []).map((emp) => (
               <tr key={emp.id}>
                 <td style={sheet.td}>{emp.nombre}</td>
                 <td style={sheet.td}>{emp.nit || "—"}</td>
                 <td style={sheet.td}>{emp.administrador_usuario_id || "—"}</td>
+                <td style={sheet.td}>{emp.codigo_acceso || "Sin código"}</td>
                 <td style={sheet.td}>{(emp.empleadores || []).length}</td>
                 <td style={sheet.td}>{(emp.contratos || []).length}</td>
                 <td style={sheet.td}>
@@ -270,6 +286,42 @@ export default function SeccionEmpresas({ call, theme, t }) {
 
       {empresa && (
         <>
+          <div style={{ fontSize: "var(--cc-md)", fontWeight: 800, marginBottom: 8 }}>Código de acceso de {empresa.nombre}</div>
+          <div style={{ ...sheet.sheetWrap, marginBottom: 8 }}>
+            <table style={sheet.sheetTable}>
+              <tbody>
+                <tr>
+                  <td style={sheet.tdLabel}>Código</td>
+                  <td style={sheet.td}>
+                    <span style={{ fontWeight: 800, letterSpacing: "0.08em" }}>{empresa.codigo_acceso || "Todavía no tiene código"}</span>
+                  </td>
+                  <td style={sheet.td}>
+                    <button
+                      type="button"
+                      disabled={!empresa.codigo_acceso}
+                      onClick={() => navigator.clipboard?.writeText(empresa.codigo_acceso)}
+                      style={{ fontSize: "var(--cc-sm)", cursor: "pointer", minHeight: 36 }}
+                    >
+                      Copiar
+                    </button>
+                  </td>
+                  <td style={sheet.td}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={generarCodigo}
+                      style={{ fontSize: "var(--cc-sm)", cursor: "pointer", minHeight: 36 }}
+                    >
+                      {empresa.codigo_acceso ? "Regenerar código" : "Generar código"}
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p style={{ fontSize: "var(--cc-sm)", color: t?.textMuted, marginTop: 0 }}>
+            Al regenerar, el código anterior deja de funcionar. El resto de datos de la empresa no cambia.
+          </p>
           <div style={{ fontSize: "var(--cc-md)", fontWeight: 800, marginBottom: 8 }}>Empleadores de {empresa.nombre}</div>
           <div style={{ ...sheet.sheetWrap, marginBottom: 8 }}>
             <table style={sheet.sheetTable}>
