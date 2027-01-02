@@ -3,6 +3,7 @@ import { API_BASE } from "../apiBase";
 import { topoSheetStyles } from "../components/topografia/topoSheetStyles";
 import { tFrom } from "../theme/adminPanelTheme";
 import { CAMPOS_TIPO, NIVELES_TIPO, TIPOGRAFIA_DEFAULT, estiloTipografia, normalizarTipografia } from "../public/sitioTipografia";
+import EditorVisualSitio from "./EditorVisualSitio";
 import "../public/paginaInstitucional.css";
 
 const SUBTABS = [
@@ -52,6 +53,7 @@ export default function SeccionSitioWeb({ token, theme, t: tProp }) {
   const [textos, setTextos] = useState({});
   const [servicioId, setServicioId] = useState(null);
   const [tipo, setTipo] = useState(TIPOGRAFIA_DEFAULT);
+  const [modo, setModo] = useState("editor");
 
   const cargar = useCallback(async () => {
     const res = await fetch(`${API_BASE}/sitio-web/admin`, { headers: authHeaders(token, false) });
@@ -104,6 +106,10 @@ export default function SeccionSitioWeb({ token, theme, t: tProp }) {
     fontWeight: 700,
   };
 
+  if (modo === "editor") {
+    return <EditorVisualSitio token={token} theme={theme} t={t} onUsarFormularios={() => setModo("formularios")} />;
+  }
+
   if (!data) {
     return <p style={{ color: t.textMuted }}>Cargando sitio web…</p>;
   }
@@ -115,17 +121,15 @@ export default function SeccionSitioWeb({ token, theme, t: tProp }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <p style={{ margin: 0, color: t.textMuted, fontSize: "var(--cc-sm)", lineHeight: 1.5 }}>
         Solo el cargo Desarrollador puede editar el sitio. Lo que no esté publicado no se ve en la página pública.
-        Use Vista previa para revisar borradores antes de publicar.
+        El editor visual es la forma principal de editar. Estos formularios quedan como respaldo.
       </p>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" onClick={() => setModo("editor")} style={{ ...btn, background: t.primary, color: "#fff" }}>Volver al editor</button>
         {SUBTABS.map((item) => (
           <button key={item.id} type="button" onClick={() => setSub(item.id)} style={{ ...btn, background: sub === item.id ? t.primary : t.bgCard, color: sub === item.id ? "#fff" : t.text }}>
             {item.label}
           </button>
         ))}
-        <a href="/?vista=previa" target="_blank" rel="noreferrer" style={{ ...btn, textDecoration: "none", display: "inline-flex", alignItems: "center" }}>
-          Vista previa
-        </a>
       </div>
       {msg && (
         <div style={{ padding: "8px 10px", borderRadius: 8, background: msg.type === "error" ? "#FEE2E2" : "#DCFCE7", color: msg.type === "error" ? "#991B1B" : "#166534", fontSize: "var(--cc-sm)" }}>

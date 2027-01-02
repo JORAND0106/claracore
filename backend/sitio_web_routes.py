@@ -112,6 +112,56 @@ def sitio_web_admin(_user=Depends(_dev)):
     try:
         return svc.contenido_admin()
     except Exception as exc:
+        if "borrador" in str(exc).lower():
+            raise HTTPException(status_code=503, detail="Ejecute el script del editor visual antes de usar el borrador.")
+        raise _http(exc)
+
+
+class BorradorIn(BaseModel):
+    borrador: dict
+
+
+@router.put("/admin/borrador")
+def sitio_web_guardar_borrador(body: BorradorIn, _user=Depends(_dev)):
+    try:
+        return {"borrador": svc.guardar_borrador(body.borrador)}
+    except Exception as exc:
+        raise _http(exc)
+
+
+@router.post("/admin/publicar")
+def sitio_web_publicar(body: BorradorIn, _user=Depends(_dev)):
+    try:
+        svc.guardar_borrador(body.borrador)
+        return svc.publicar_borrador(body.borrador)
+    except Exception as exc:
+        raise _http(exc)
+
+
+@router.post("/admin/descartar")
+def sitio_web_descartar(_user=Depends(_dev)):
+    try:
+        svc.descartar_borrador()
+        return svc.contenido_admin()
+    except Exception as exc:
+        raise _http(exc)
+
+
+@router.post("/admin/medio")
+async def sitio_web_subir_medio(file: UploadFile = File(...), _user=Depends(_dev)):
+    try:
+        raw = await file.read()
+        return svc.subir_imagen(raw, file.content_type or "", "editor")
+    except Exception as exc:
+        raise _http(exc)
+
+
+@router.post("/admin/medio-video")
+async def sitio_web_subir_medio_video(file: UploadFile = File(...), _user=Depends(_dev)):
+    try:
+        raw = await file.read()
+        return svc.subir_video(raw, file.content_type or "")
+    except Exception as exc:
         raise _http(exc)
 
 

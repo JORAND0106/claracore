@@ -190,8 +190,12 @@ def _foto_publica(row: dict) -> dict:
 
 def contenido_admin() -> dict:
     config_rows = _sb().table("sitio_web_config").select("*").eq("id", 1).limit(1).execute().data or []
+    borrador = None
+    if config_rows and isinstance(config_rows[0].get("borrador"), dict):
+        borrador = config_rows[0].get("borrador")
     return {
-        "config": config_rows[0] if config_rows else {"id": 1, **SEMILLA["config"]},
+        "config": _sin_borrador(config_rows[0]) if config_rows else {"id": 1, **SEMILLA["config"]},
+        "borrador": borrador,
         "slider": _rows("sitio_web_slider"),
         "servicios": _rows("sitio_web_servicios"),
         "lineas": _rows("sitio_web_lineas"),
@@ -394,6 +398,153 @@ def normalizar_tipografia(valor: Any) -> dict:
         if nivel in NIVELES_TIPO:
             base[campo] = nivel
     return base
+
+
+def _sin_borrador(config: dict) -> dict:
+    limpio = dict(config or {})
+    limpio.pop("borrador", None)
+    return limpio
+
+
+def leer_borrador() -> Optional[dict]:
+    rows = _sb().table("sitio_web_config").select("borrador").eq("id", 1).limit(1).execute().data or []
+    if not rows:
+        return None
+    valor = rows[0].get("borrador")
+    return valor if isinstance(valor, dict) else None
+
+
+def guardar_borrador(borrador: dict) -> dict:
+    if not isinstance(borrador, dict):
+        raise ValueError("El borrador no es válido.")
+    existente = _sb().table("sitio_web_config").select("id").eq("id", 1).limit(1).execute().data or []
+    if existente:
+        _sb().table("sitio_web_config").update({"borrador": borrador, "updated_at": _ahora()}).eq("id", 1).execute()
+    else:
+        _sb().table("sitio_web_config").insert({"id": 1, **SEMILLA["config"], "borrador": borrador}).execute()
+    return borrador
+
+
+def descartar_borrador() -> None:
+    _sb().table("sitio_web_config").update({"borrador": None, "updated_at": _ahora()}).eq("id", 1).execute()
+
+
+def _ids(rows: list[dict]) -> set[int]:
+    out = set()
+    for row in rows or []:
+        try:
+            out.add(int(row.get("id")))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _publicar_lista(table: str, actuales: list[dict], nuevos: list[dict], campos: tuple[str, ...]) -> dict[int, int]:
+    mapa: dict[int, int] = {}
+    vistos = set()
+    for indice, item in enumerate(nuevos or []):
+        payload = {campo: item.get(campo) for campo in campos if campo in item}
+        payload["orden"] = indice + 1
+        try:
+            item_id = int(item.get("id"))
+        except (TypeError, ValueError):
+            item_id = 0
+        if item_id > 0 and item_id in _ids(actuales):
+            actualizar(table, item_id, payload)
+            mapa[item_id] = item_id
+            vistos.add(item_id)
+        else:
+            creado = crear(table, payload)
+            nuevo_id = int(creado["id"])
+            mapa[item_id or -nuevo_id] = nuevo_id
+            if item_id:
+                mapa[item_id] = nuevo_id
+    for row in actuales:
+        rid = int(row["id"])
+        if rid not in vistos:
+            eliminar(table, rid)
+    return mapa
+
+
+def publicar_borrador(borrador: dict) -> dict:
+    if not isinstance(borrador, dict):
+        raise ValueError("No hay un borrador para publicar.")
+    actual = contenido_admin()
+    config = dict(borrador.get("config") or {})
+    cambios = {k: config.get(k) for k in CONFIG_CAMPOS if k in config}
+    if "tipografia" in config:
+        cambios["tipografia"] = normalizar_tipografia(config.get("tipografia"))
+        cambios["tipografia_borrador"] = cambios["tipografia"]
+    guardar_config(cambios)
+    if config.get("video_url") is not None or config.get("video_poster_url") is not None or config.get("og_image_url") is not None:
+        _sb().table("sitio_web_config").update({
+            "video_url": config.get("video_url") or "",
+            "video_poster_url": config.get("video_poster_url") or "",
+            "og_image_url": config.get("og_image_url") or "",
+            "video_publicado": bool(config.get("video_publicado")),
+            "updated_at": _ahora(),
+        }).eq("id", 1).execute()
+
+    _publicar_lista(
+        "sitio_web_slider",
+        actual.get("slider") or [],
+        borrador.get("slider") or [],
+        ("url", "thumb_url", "blob_path", "texto", "activo", "publicado"),
+    )
+    mapa_serv = _publicar_lista(
+        "sitio_web_servicios",
+        actual.get("servicios") or [],
+        borrador.get("servicios") or [],
+        ("nombre", "resumen", "icono", "visible", "publicado"),
+    )
+    lineas = []
+    for linea in borrador.get("lineas") or []:
+        copia = dict(linea)
+        sid = copia.get("servicio_id")
+        try:
+            sid_n = int(sid)
+        except (TypeError, ValueError):
+            sid_n = 0
+        copia["servicio_id"] = mapa_serv.get(sid_n, sid_n)
+        lineas.append(copia)
+    mapa_lin = _publicar_lista(
+        "sitio_web_lineas",
+        actual.get("lineas") or [],
+        lineas,
+        ("servicio_id", "nombre", "descripcion", "visible", "publicado"),
+    )
+    fotos = []
+    for foto in borrador.get("fotos") or []:
+        copia = dict(foto)
+        try:
+            ambito_id = int(copia.get("ambito_id"))
+        except (TypeError, ValueError):
+            ambito_id = 0
+        if copia.get("ambito") == "servicio":
+            copia["ambito_id"] = mapa_serv.get(ambito_id, ambito_id)
+        elif copia.get("ambito") == "linea":
+            copia["ambito_id"] = mapa_lin.get(ambito_id, ambito_id)
+        fotos.append(copia)
+    _publicar_lista(
+        "sitio_web_fotos",
+        actual.get("fotos") or [],
+        fotos,
+        ("ambito", "ambito_id", "url", "thumb_url", "blob_path", "activo", "publicado"),
+    )
+    _publicar_lista(
+        "sitio_web_contactos",
+        actual.get("contactos") or [],
+        borrador.get("contactos") or [],
+        ("tipo", "etiqueta", "valor", "visible", "publicado"),
+    )
+    _publicar_lista(
+        "sitio_web_clientes",
+        actual.get("clientes") or [],
+        borrador.get("clientes") or [],
+        ("url", "thumb_url", "blob_path", "activo", "publicado"),
+    )
+    descartar_borrador()
+    return contenido_admin()
 
 
 def texto_limpio(valor: Any, max_len: int = 4000) -> str:

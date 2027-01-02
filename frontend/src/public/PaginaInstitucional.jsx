@@ -173,19 +173,21 @@ function Galeria({ fotos }) {
   )
 }
 
-export default function PaginaInstitucional({ t, activeTheme, themeSelector, onLogin, onRegistro }) {
+export default function PaginaInstitucional({ t, activeTheme, themeSelector, onLogin, onRegistro, sitioExterno = null, modoEdicion = false, onEditar = null, seleccion = '' }) {
   const dark = themeIsDarkChrome(activeTheme)
   const year = new Date().getFullYear()
-  const [sitio, setSitio] = useState(SITIO_WEB_SEMILLA)
+  const [sitioInterno, setSitio] = useState(SITIO_WEB_SEMILLA)
+  const sitio = sitioExterno || sitioInterno
   const [servicioAbierto, setServicioAbierto] = useState(null)
   const config = sitio.config || {}
-  const mostrarClientes = config.clientes_activo === true && sitio.clientes.length > 0
+  const mostrarClientes = modoEdicion || (config.clientes_activo === true && sitio.clientes.length > 0)
   const fotosServicio = useMemo(
     () => sitio.servicios.flatMap((s) => [...(s.fotos || []), ...(s.lineas || []).flatMap((ln) => ln.fotos || [])]),
     [sitio.servicios],
   )
 
   useEffect(() => {
+    if (sitioExterno) return undefined
     let vivo = true
     const previa = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('vista') === 'previa'
     const token = previa ? (localStorage.getItem('cc_token') || sessionStorage.getItem('cc_token')) : null
@@ -199,7 +201,7 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
       })
       .catch(() => {})
     return () => { vivo = false }
-  }, [])
+  }, [sitioExterno])
 
   useEffect(() => { aplicarSeo(config) }, [config])
 
@@ -234,6 +236,13 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
   }, [config.pie_texto, year])
 
   const videoVisible = Boolean(config.video_url) || Boolean(config.video_poster_url)
+  const editar = (clave, evento) => {
+    if (!modoEdicion || !onEditar) return
+    evento.preventDefault()
+    evento.stopPropagation()
+    onEditar(clave)
+  }
+  const marca = (clave) => (modoEdicion ? { 'data-pi-edit': clave, onClick: (evento) => editar(clave, evento), className: seleccion === clave ? 'pi-editando' : undefined } : {})
 
   return (
     <div
@@ -277,43 +286,47 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
                 style={{ filter: dark ? 'brightness(0) invert(1)' : 'none' }}
               />
             </p>
-            <p className="pi-kicker">{config.portada_kicker}</p>
-            <h1 id="pi-hero-title" className="pi-hero__titulo">{config.portada_titulo}</h1>
-            <p className="pi-hero__lead">{config.portada_frase}</p>
+            <p className="pi-kicker" {...marca('portada_kicker')}>{config.portada_kicker}</p>
+            <h1 id="pi-hero-title" className={`pi-hero__titulo${seleccion === 'portada_titulo' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('portada_titulo', e) } : {})}>{config.portada_titulo}</h1>
+            <p className={`pi-hero__lead${seleccion === 'portada_frase' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('portada_frase', e) } : {})}>{config.portada_frase}</p>
           </div>
-          <VideoPortada videoUrl={videoVisible ? config.video_url : ''} posterUrl={config.video_poster_url || ''} />
+          <div {...marca('video')}>
+            <VideoPortada videoUrl={videoVisible ? config.video_url : ''} posterUrl={config.video_poster_url || ''} />
+          </div>
         </section>
 
-        <FranjaFotos fotos={sitio.slider} />
+        <div {...marca('slider')}>
+          <FranjaFotos fotos={sitio.slider} />
+        </div>
 
         <section id="quienes-somos" className="pi-section pi-section--papel" aria-labelledby="pi-about-title" data-pi-reveal>
           <p className="pi-kicker">La empresa</p>
           <h2 id="pi-about-title">Quiénes somos</h2>
-          <p className="pi-prose">{config.quienes_somos}</p>
+          <p className={`pi-prose${seleccion === 'quienes_somos' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('quienes_somos', e) } : {})}>{config.quienes_somos}</p>
         </section>
 
         <section className="pi-section pi-section--split" aria-label="Misión y visión">
           <article id="mision" className="pi-card" data-pi-reveal>
             <p className="pi-kicker">Propósito</p>
             <h2>Misión</h2>
-            <p className="pi-prose">{config.mision}</p>
+            <p className={`pi-prose${seleccion === 'mision' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('mision', e) } : {})}>{config.mision}</p>
           </article>
           <article id="vision" className="pi-card" data-pi-reveal>
             <p className="pi-kicker">Horizonte</p>
             <h2>Visión</h2>
-            <p className="pi-prose">{config.vision}</p>
+            <p className={`pi-prose${seleccion === 'vision' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('vision', e) } : {})}>{config.vision}</p>
           </article>
         </section>
 
         <section id="servicios" className="pi-section pi-section--papel" aria-labelledby="pi-servicios-title" data-pi-reveal>
           <p className="pi-kicker">Qué hacemos</p>
           <h2 id="pi-servicios-title">Servicios</h2>
-          <p className="pi-prose pi-prose--lead">{config.servicios_intro}</p>
+          <p className={`pi-prose pi-prose--lead${seleccion === 'servicios_intro' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('servicios_intro', e) } : {})}>{config.servicios_intro}</p>
           <div className="pi-services">
             {sitio.servicios.map((servicio) => {
               const foto = servicio.fotos?.[0]
               return (
-                <button key={servicio.id || servicio.nombre} type="button" className="pi-card pi-card--service" onClick={() => setServicioAbierto(servicio)}>
+                <button key={servicio.id || servicio.nombre} type="button" className={`pi-card pi-card--service${seleccion === `servicio:${servicio.id}` ? ' pi-editando' : ''}`} onClick={(e) => { if (modoEdicion) { editar(`servicio:${servicio.id}`, e); return } setServicioAbierto(servicio) }}>
                   <span className="pi-card__media">
                     {foto?.url ? <img src={foto.thumb_url || foto.url} alt="" loading="lazy" decoding="async" /> : <Patron />}
                   </span>
@@ -329,7 +342,7 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
 
         <Mosaico fotos={fotosServicio} />
 
-        <section id="clientes" className="pi-section" aria-labelledby="pi-clientes-title" hidden={!mostrarClientes} data-pi-reveal>
+        <section id="clientes" className="pi-section" aria-labelledby="pi-clientes-title" hidden={!mostrarClientes} data-pi-reveal {...marca('clientes')}>
           <p className="pi-kicker">Confianza</p>
           <h2 id="pi-clientes-title">Clientes</h2>
           <ul className="pi-clients">
@@ -344,12 +357,12 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
         <section id="contacto" className="pi-section pi-section--contact" aria-labelledby="pi-contacto-title" data-pi-reveal>
           <p className="pi-kicker">Hablemos</p>
           <h2 id="pi-contacto-title">Contacto</h2>
-          <p className="pi-prose">{config.contacto_intro}</p>
+          <p className={`pi-prose${seleccion === 'contacto_intro' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('contacto_intro', e) } : {})}>{config.contacto_intro}</p>
           <ul className="pi-contact-list">
             {sitio.contactos.map((item) => {
               const href = hrefContacto(item)
               return (
-                <li key={item.id || `${item.tipo}-${item.valor}`}>
+                <li key={item.id || `${item.tipo}-${item.valor}`} {...(modoEdicion ? { onClick: (e) => editar(`contacto:${item.id}`, e) } : {})}>
                   {item.etiqueta ? <span>{item.etiqueta}</span> : null}
                   {href ? (
                     <a className="pi-contact" href={href} target={item.tipo === 'red' || item.tipo === 'whatsapp' ? '_blank' : undefined} rel="noreferrer">{item.valor}</a>
@@ -375,7 +388,7 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
         </section>
       </main>
 
-      <footer className="pi-footer"><p>{pie}</p></footer>
+      <footer className={`pi-footer${seleccion === 'pie_texto' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('pie_texto', e) } : {})}><p>{pie}</p></footer>
 
       {servicioAbierto && (
         <div className="pi-detail" role="dialog" aria-modal="true" aria-labelledby="pi-detail-title" onClick={() => setServicioAbierto(null)}>

@@ -21,6 +21,7 @@
   --pi-tipo-mult: var(--cc-font-mult, 1);
 }
 
+.pi-editando { outline: 2px solid var(--pi-primary, #0077b6); outline-offset: 3px; border-radius: 8px; }
 .pi-page--dark { --pi-accent: #e0b15a; }
 .pi-page--rest { --pi-accent: #9a6230; }
 
