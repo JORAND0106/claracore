@@ -49,7 +49,7 @@ export default function TarjetaSeleccion({
         textAlign: 'left',
         cursor: 'pointer',
         width: '100%',
-        minHeight: 148,
+        minHeight: 168,
         padding: 'var(--cc-space-4, 16px)',
         borderRadius: 14,
         border: `1px solid ${sinEmpresa ? t.primary : t.border}`,
@@ -113,11 +113,28 @@ export default function TarjetaSeleccion({
           {detalle}
         </div>
       ) : null}
-      {pie ? (
-        <div style={{ marginTop: 'auto', fontSize: 'var(--cc-caption)', color: t.primary, fontWeight: 700 }}>
-          {pie}
-        </div>
-      ) : null}
+      <div
+        aria-hidden="true"
+        className="cc-tarjeta-seleccion__flecha"
+        style={{
+          marginTop: 'auto',
+          alignSelf: 'flex-end',
+          width: 28,
+          height: 28,
+          borderRadius: 999,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: t.primary,
+          background: t.inputBg,
+          border: `1px solid ${t.border}`,
+          fontSize: 'var(--cc-md)',
+          lineHeight: 1,
+          fontWeight: 700,
+        }}
+      >
+        →
+      </div>
     </button>
   )
 }
@@ -138,6 +155,13 @@ export function EstilosTarjetasSeleccion() {
         transform: translateY(-3px);
         outline: none;
       }
+      .cc-tarjeta-seleccion:hover .cc-tarjeta-seleccion__flecha,
+      .cc-tarjeta-seleccion:focus-visible .cc-tarjeta-seleccion__flecha {
+        transform: translateX(3px);
+      }
+      .cc-tarjeta-seleccion__flecha {
+        transition: transform 160ms ease;
+      }
       .cc-tarjeta-seleccion:active {
         transform: translateY(0);
       }
@@ -148,7 +172,9 @@ export function EstilosTarjetasSeleccion() {
         }
         .cc-tarjeta-seleccion:hover,
         .cc-tarjeta-seleccion:focus-visible,
-        .cc-tarjeta-seleccion:active {
+        .cc-tarjeta-seleccion:active,
+        .cc-tarjeta-seleccion:hover .cc-tarjeta-seleccion__flecha,
+        .cc-tarjeta-seleccion:focus-visible .cc-tarjeta-seleccion__flecha {
           transform: none;
         }
       }
