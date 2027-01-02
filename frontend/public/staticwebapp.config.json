@@ -1,10 +1,6 @@
 {
   "routes": [
     {
-      "route": "/",
-      "rewrite": "/api/sitio-og"
-    },
-    {
       "route": "/index.html",
       "headers": {
         "Cache-Control": "no-cache, no-store, must-revalidate"

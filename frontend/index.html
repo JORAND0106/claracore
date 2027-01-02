@@ -69,7 +69,43 @@
     <link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,500;7..72,700&display=swap" rel="stylesheet" />
   </head>
   <body>
+    <div id="cc-arranque" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Segoe UI,sans-serif;background:#F0F9FF;color:#0F2942;text-align:center">
+      <div>
+        <p id="cc-arranque-texto" style="margin:0 0 14px;font-size:18px;line-height:1.5">Cargando ClaraCore…</p>
+        <button id="cc-arranque-reintentar" type="button" hidden style="background:#0077B6;color:#fff;border:0;border-radius:10px;padding:12px 20px;font-size:16px;font-weight:700;cursor:pointer">Reintentar</button>
+      </div>
+    </div>
     <div id="root"></div>
+    <script>
+      (function () {
+        var aviso = document.getElementById('cc-arranque')
+        var texto = document.getElementById('cc-arranque-texto')
+        var boton = document.getElementById('cc-arranque-reintentar')
+        function fallo(mensaje) {
+          if (!aviso) return
+          aviso.hidden = false
+          aviso.style.display = 'flex'
+          if (texto) texto.textContent = mensaje
+          if (boton) boton.hidden = false
+        }
+        if (boton) boton.addEventListener('click', function () { window.location.reload() })
+        window.addEventListener('error', function () {
+          var root = document.getElementById('root')
+          if (root && root.childElementCount === 0) {
+            fallo('No se pudo abrir ClaraCore. Revise la conexión e intente de nuevo.')
+          }
+        })
+        window.setTimeout(function () {
+          var root = document.getElementById('root')
+          if (root && root.childElementCount === 0) {
+            fallo('La carga está tardando más de lo normal. Puede reintentar.')
+          }
+        }, 20000)
+        window.__ccOcultarArranque = function () {
+          if (aviso) aviso.style.display = 'none'
+        }
+      })()
+    </script>
     <noscript>
       <h1>Gestión inteligente de contratos de construcción</h1>
       <p>ClaraCore Solutions S.A.S. es una empresa colombiana de tecnología para la construcción.</p>
