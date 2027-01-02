@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { API_BASE } from '../apiBase'
 import { hrefContacto, normalizarSitioWeb, SITIO_WEB_SEMILLA } from './sitioWebContenido'
 import { estiloTipografia } from './sitioTipografia'
+import { seccionOculta, textoEtiqueta } from './sitioEtiquetas'
 import './paginaInstitucional.css'
 
 function themeIsDarkChrome(activeTheme) {
@@ -56,7 +57,7 @@ function aplicarSeo(config) {
   }
 }
 
-function VideoPortada({ videoUrl, posterUrl }) {
+function VideoPortada({ videoUrl, posterUrl, vacio, modoEdicion, onEditar, seleccion }) {
   const videoRef = useRef(null)
   const [reproduciendo, setReproduciendo] = useState(false)
   const hayVideo = Boolean(videoUrl)
@@ -99,7 +100,7 @@ function VideoPortada({ videoUrl, posterUrl }) {
               <span aria-hidden="true">▶</span>
             </button>
           ) : (
-            <p className="pi-video__hint">El video institucional se publicará aquí.</p>
+            <p className={`pi-video__hint${seleccion === 'etiqueta:video_vacio' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => { e.preventDefault(); e.stopPropagation(); onEditar('etiqueta:video_vacio') } } : {})}>{vacio}</p>
           )}
         </>
       )}
@@ -107,7 +108,7 @@ function VideoPortada({ videoUrl, posterUrl }) {
   )
 }
 
-function FranjaFotos({ fotos }) {
+function FranjaFotos({ fotos, kicker, modoEdicion, onEditar, seleccion }) {
   const pista = useRef(null)
   function desplazar(dir) {
     pista.current?.scrollBy({ left: dir * Math.min(pista.current.clientWidth * 0.8, 420), behavior: 'smooth' })
@@ -115,7 +116,7 @@ function FranjaFotos({ fotos }) {
   return (
     <section className="pi-franja" aria-label="Fotografías">
       <div className="pi-franja__bar">
-        <p className="pi-kicker">Obra e infraestructura</p>
+        <p className={`pi-kicker${seleccion === 'etiqueta:franja_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => { e.preventDefault(); e.stopPropagation(); onEditar('etiqueta:franja_kicker') } } : {})}>{kicker}</p>
         {fotos.length > 1 && (
           <div className="pi-franja__nav">
             <button type="button" onClick={() => desplazar(-1)} aria-label="Fotos anteriores">‹</button>
@@ -139,12 +140,12 @@ function FranjaFotos({ fotos }) {
   )
 }
 
-function Mosaico({ fotos }) {
+function Mosaico({ fotos, kicker, titulo, modoEdicion, onEditar, seleccion }) {
   const piezas = fotos.length ? fotos.slice(0, 5) : [null, null, null, null, null]
   return (
     <section className="pi-section" aria-label="Mosaico de fotografías" data-pi-reveal>
-      <p className="pi-kicker">Mirada de campo</p>
-      <h2>El trabajo, visto de cerca</h2>
+      <p className={`pi-kicker${seleccion === 'etiqueta:mosaico_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => { e.preventDefault(); onEditar('etiqueta:mosaico_kicker') } } : {})}>{kicker}</p>
+      <h2 className={seleccion === 'etiqueta:mosaico_titulo' ? 'pi-editando' : undefined} {...(modoEdicion ? { onClick: (e) => { e.preventDefault(); onEditar('etiqueta:mosaico_titulo') } } : {})}>{titulo}</h2>
       <div className="pi-mosaico">
         {piezas.map((foto, i) => (
           <figure key={foto?.id || foto?.url || i} className={`pi-mosaico__pieza pi-mosaico__pieza--${i + 1}`}>
@@ -180,6 +181,8 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
   const sitio = sitioExterno || sitioInterno
   const [servicioAbierto, setServicioAbierto] = useState(null)
   const config = sitio.config || {}
+  const et = (clave) => textoEtiqueta(config.etiquetas, clave)
+  const oculta = (clave) => !modoEdicion && seccionOculta(config.etiquetas, clave)
   const mostrarClientes = modoEdicion || (config.clientes_activo === true && sitio.clientes.length > 0)
   const fotosServicio = useMemo(
     () => sitio.servicios.flatMap((s) => [...(s.fotos || []), ...(s.lineas || []).flatMap((ln) => ln.fotos || [])]),
@@ -263,15 +266,15 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
         color: t.text,
       }}
     >
-      <a className="pi-skip" href="#contenido">Saltar al contenido</a>
+      <a className={`pi-skip${seleccion === 'etiqueta:saltar' ? ' pi-editando' : ''}`} href="#contenido" {...(modoEdicion ? { onClick: (e) => editar('etiqueta:saltar', e) } : {})}>{et('saltar')}</a>
       <header className="pi-header">
         <a className="pi-header__brand" href="#inicio" aria-label="ClaraCore, inicio">
           <img src="/CLARA.CORE.png" alt="ClaraCore" className="cc-brand-logo pi-header__logo" style={{ filter: dark ? 'brightness(0) invert(1)' : 'none' }} />
         </a>
         <div className="pi-header__theme">{themeSelector}</div>
         <div className="pi-header__actions">
-          <button type="button" className="pi-btn pi-btn--ghost" onClick={onRegistro}>Crear cuenta</button>
-          <button type="button" className="pi-btn pi-btn--primary" onClick={onLogin}>Iniciar sesión</button>
+          <button type="button" className={`pi-btn pi-btn--ghost${seleccion === 'etiqueta:btn_crear' ? ' pi-editando' : ''}`} onClick={(e) => { if (modoEdicion) { editar('etiqueta:btn_crear', e); return } onRegistro() }}>{et('btn_crear')}</button>
+          <button type="button" className={`pi-btn pi-btn--primary${seleccion === 'etiqueta:btn_ingresar' ? ' pi-editando' : ''}`} onClick={(e) => { if (modoEdicion) { editar('etiqueta:btn_ingresar', e); return } onLogin() }}>{et('btn_ingresar')}</button>
         </div>
       </header>
 
@@ -291,36 +294,43 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
             <p className={`pi-hero__lead${seleccion === 'portada_frase' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('portada_frase', e) } : {})}>{config.portada_frase}</p>
           </div>
           <div {...marca('video')}>
-            <VideoPortada videoUrl={videoVisible ? config.video_url : ''} posterUrl={config.video_poster_url || ''} />
+            <VideoPortada videoUrl={videoVisible ? config.video_url : ''} posterUrl={config.video_poster_url || ''} vacio={et('video_vacio')} modoEdicion={modoEdicion} onEditar={onEditar} seleccion={seleccion} />
           </div>
         </section>
 
+        {!oculta('ocultar_franja') && (
         <div {...marca('slider')}>
-          <FranjaFotos fotos={sitio.slider} />
+          <FranjaFotos fotos={sitio.slider} kicker={et('franja_kicker')} modoEdicion={modoEdicion} onEditar={onEditar} seleccion={seleccion} />
         </div>
+        )}
 
+        {!oculta('ocultar_empresa') && (
         <section id="quienes-somos" className="pi-section pi-section--papel" aria-labelledby="pi-about-title" data-pi-reveal>
-          <p className="pi-kicker">La empresa</p>
-          <h2 id="pi-about-title">Quiénes somos</h2>
+          <p className={`pi-kicker${seleccion === 'etiqueta:empresa_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:empresa_kicker', e) } : {})}>{et('empresa_kicker')}</p>
+          <h2 id="pi-about-title" className={seleccion === 'etiqueta:empresa_titulo' ? 'pi-editando' : undefined} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:empresa_titulo', e) } : {})}>{et('empresa_titulo')}</h2>
           <p className={`pi-prose${seleccion === 'quienes_somos' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('quienes_somos', e) } : {})}>{config.quienes_somos}</p>
         </section>
+        )}
 
+        {!oculta('ocultar_proposito') && (
         <section className="pi-section pi-section--split" aria-label="Misión y visión">
           <article id="mision" className="pi-card" data-pi-reveal>
-            <p className="pi-kicker">Propósito</p>
-            <h2>Misión</h2>
+            <p className={`pi-kicker${seleccion === 'etiqueta:mision_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:mision_kicker', e) } : {})}>{et('mision_kicker')}</p>
+            <h2 className={seleccion === 'etiqueta:mision_titulo' ? 'pi-editando' : undefined} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:mision_titulo', e) } : {})}>{et('mision_titulo')}</h2>
             <p className={`pi-prose${seleccion === 'mision' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('mision', e) } : {})}>{config.mision}</p>
           </article>
           <article id="vision" className="pi-card" data-pi-reveal>
-            <p className="pi-kicker">Horizonte</p>
-            <h2>Visión</h2>
+            <p className={`pi-kicker${seleccion === 'etiqueta:vision_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:vision_kicker', e) } : {})}>{et('vision_kicker')}</p>
+            <h2 className={seleccion === 'etiqueta:vision_titulo' ? 'pi-editando' : undefined} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:vision_titulo', e) } : {})}>{et('vision_titulo')}</h2>
             <p className={`pi-prose${seleccion === 'vision' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('vision', e) } : {})}>{config.vision}</p>
           </article>
         </section>
+        )}
 
+        {!oculta('ocultar_servicios') && (
         <section id="servicios" className="pi-section pi-section--papel" aria-labelledby="pi-servicios-title" data-pi-reveal>
-          <p className="pi-kicker">Qué hacemos</p>
-          <h2 id="pi-servicios-title">Servicios</h2>
+          <p className={`pi-kicker${seleccion === 'etiqueta:servicios_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:servicios_kicker', e) } : {})}>{et('servicios_kicker')}</p>
+          <h2 id="pi-servicios-title" className={seleccion === 'etiqueta:servicios_titulo' ? 'pi-editando' : undefined} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:servicios_titulo', e) } : {})}>{et('servicios_titulo')}</h2>
           <p className={`pi-prose pi-prose--lead${seleccion === 'servicios_intro' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('servicios_intro', e) } : {})}>{config.servicios_intro}</p>
           <div className="pi-services">
             {sitio.servicios.map((servicio) => {
@@ -333,18 +343,21 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
                   <span className="pi-card__icon"><IconoServicio nombre={servicio.icono} /></span>
                   <h3>{servicio.nombre}</h3>
                   <p>{servicio.resumen}</p>
-                  <span className="pi-card__more">Ver detalle</span>
+                  <span className={`pi-card__more${seleccion === 'etiqueta:ver_detalle' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:ver_detalle', e) } : {})}>{et('ver_detalle')}</span>
                 </button>
               )
             })}
           </div>
         </section>
+        )}
 
-        <Mosaico fotos={fotosServicio} />
+        {!oculta('ocultar_mosaico') && (
+        <Mosaico fotos={fotosServicio} kicker={et('mosaico_kicker')} titulo={et('mosaico_titulo')} modoEdicion={modoEdicion} onEditar={onEditar} seleccion={seleccion} />
+        )}
 
         <section id="clientes" className="pi-section" aria-labelledby="pi-clientes-title" hidden={!mostrarClientes} data-pi-reveal {...marca('clientes')}>
-          <p className="pi-kicker">Confianza</p>
-          <h2 id="pi-clientes-title">Clientes</h2>
+          <p className={`pi-kicker${seleccion === 'etiqueta:clientes_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:clientes_kicker', e) } : {})}>{et('clientes_kicker')}</p>
+          <h2 id="pi-clientes-title" className={seleccion === 'etiqueta:clientes_titulo' ? 'pi-editando' : undefined} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:clientes_titulo', e) } : {})}>{et('clientes_titulo')}</h2>
           <ul className="pi-clients">
             {sitio.clientes.map((cliente) => (
               <li key={cliente.id || cliente.url} className="pi-clients__item">
@@ -354,9 +367,10 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
           </ul>
         </section>
 
+        {!oculta('ocultar_contacto') && (
         <section id="contacto" className="pi-section pi-section--contact" aria-labelledby="pi-contacto-title" data-pi-reveal>
-          <p className="pi-kicker">Hablemos</p>
-          <h2 id="pi-contacto-title">Contacto</h2>
+          <p className={`pi-kicker${seleccion === 'etiqueta:contacto_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:contacto_kicker', e) } : {})}>{et('contacto_kicker')}</p>
+          <h2 id="pi-contacto-title" className={seleccion === 'etiqueta:contacto_titulo' ? 'pi-editando' : undefined} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:contacto_titulo', e) } : {})}>{et('contacto_titulo')}</h2>
           <p className={`pi-prose${seleccion === 'contacto_intro' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('contacto_intro', e) } : {})}>{config.contacto_intro}</p>
           <ul className="pi-contact-list">
             {sitio.contactos.map((item) => {
@@ -374,18 +388,21 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
             })}
           </ul>
         </section>
+        )}
 
+        {!oculta('ocultar_cierre') && (
         <section className="pi-cierre" aria-label="Ingreso a la plataforma">
           <div>
-            <p className="pi-kicker">Plataforma</p>
-            <h2>El contrato, con información a la mano</h2>
-            <p>Ingrese para continuar el trabajo diario, o cree una cuenta si aún no forma parte de un contrato.</p>
+            <p className={`pi-kicker${seleccion === 'etiqueta:cierre_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:cierre_kicker', e) } : {})}>{et('cierre_kicker')}</p>
+            <h2 className={seleccion === 'etiqueta:cierre_titulo' ? 'pi-editando' : undefined} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:cierre_titulo', e) } : {})}>{et('cierre_titulo')}</h2>
+            <p className={seleccion === 'etiqueta:cierre_texto' ? 'pi-editando' : undefined} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:cierre_texto', e) } : {})}>{et('cierre_texto')}</p>
           </div>
           <div className="pi-cierre__acciones">
-            <button type="button" className="pi-btn pi-btn--primary" onClick={onLogin}>Iniciar sesión</button>
-            <button type="button" className="pi-btn pi-btn--ghost" onClick={onRegistro}>Crear cuenta</button>
+            <button type="button" className={`pi-btn pi-btn--primary${seleccion === 'etiqueta:btn_ingresar' ? ' pi-editando' : ''}`} onClick={(e) => { if (modoEdicion) { editar('etiqueta:btn_ingresar', e); return } onLogin() }}>{et('btn_ingresar')}</button>
+            <button type="button" className={`pi-btn pi-btn--ghost${seleccion === 'etiqueta:btn_crear' ? ' pi-editando' : ''}`} onClick={(e) => { if (modoEdicion) { editar('etiqueta:btn_crear', e); return } onRegistro() }}>{et('btn_crear')}</button>
           </div>
         </section>
+        )}
       </main>
 
       <footer className={`pi-footer${seleccion === 'pie_texto' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('pie_texto', e) } : {})}><p>{pie}</p></footer>
@@ -394,7 +411,7 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
         <div className="pi-detail" role="dialog" aria-modal="true" aria-labelledby="pi-detail-title" onClick={() => setServicioAbierto(null)}>
           <div className="pi-detail__panel" onClick={(e) => e.stopPropagation()}>
             <button type="button" className="pi-detail__close" onClick={() => setServicioAbierto(null)} aria-label="Cerrar detalle">×</button>
-            <p className="pi-kicker">Servicio</p>
+            <p className={`pi-kicker${seleccion === 'etiqueta:detalle_kicker' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('etiqueta:detalle_kicker', e) } : {})}>{et('detalle_kicker')}</p>
             <h2 id="pi-detail-title">{servicioAbierto.nombre}</h2>
             <p className="pi-prose">{servicioAbierto.resumen}</p>
             <Galeria fotos={servicioAbierto.fotos} />

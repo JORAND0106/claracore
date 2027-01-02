@@ -9,7 +9,7 @@ os.environ.setdefault("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiJ9.e30.x")
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("ALGORITHM", "HS256")
 
-from sitio_web_service import SEMILLA, normalizar_tipografia, optimizar_imagen, validar_video
+from sitio_web_service import SEMILLA, normalizar_etiquetas, normalizar_tipografia, optimizar_imagen, validar_video
 
 
 def _jpeg_bytes():
@@ -61,6 +61,14 @@ def test_tipografia_rechaza_niveles_fuera_de_rango():
     assert limpia["marca"] == "grande"
     assert limpia["titular"] == "pequeno"
     assert "extra" not in limpia
+
+
+def test_etiquetas_vacias_no_inventan_textos():
+    assert normalizar_etiquetas({}) == {}
+    assert normalizar_etiquetas({"empresa_titulo": "  Nuestra empresa  ", "ocultar_mosaico": True, "extra": "x"}) == {
+        "empresa_titulo": "Nuestra empresa",
+        "ocultar_mosaico": True,
+    }
 
 
 def test_semilla_conserva_textos_publicos():
@@ -135,4 +143,6 @@ def test_escritura_exige_desarrollador(monkeypatch):
         assert prohibido_editor.status_code == 403
         prohibido_publicar = client.post("/sitio-web/admin/publicar", json={"borrador": {"config": {}}})
         assert prohibido_publicar.status_code == 403
+        prohibido_ia = client.post("/sitio-web/admin/redactar", json={"texto": "Hola", "modo": "mejorar"})
+        assert prohibido_ia.status_code == 403
         app.dependency_overrides.clear()

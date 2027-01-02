@@ -40,9 +40,11 @@ describe('página institucional pública', () => {
 
   it('la página pública mantiene el acceso y lee el contenido publicado', () => {
     const src = readFileSync(join(__dirname, 'PaginaInstitucional.jsx'), 'utf8')
-    assert.match(src, /Quiénes somos/)
-    assert.match(src, /Iniciar sesión/)
-    assert.match(src, /Crear cuenta/)
+    const etiquetas = readFileSync(join(__dirname, 'sitioEtiquetas.js'), 'utf8')
+    assert.match(etiquetas, /Quiénes somos/)
+    assert.match(etiquetas, /Iniciar sesión/)
+    assert.match(etiquetas, /Crear cuenta/)
+    assert.match(src, /textoEtiqueta/)
     assert.doesNotMatch(src, /Olvidé mi contraseña/)
     assert.match(src, /\/sitio-web/)
     assert.match(src, /Reproducir video/)
