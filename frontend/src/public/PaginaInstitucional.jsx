@@ -57,7 +57,7 @@ function aplicarSeo(config) {
   }
 }
 
-function VideoPortada({ videoUrl, posterUrl, vacio }) {
+function VideoPortada({ videoUrl, posterUrl, vacio, modoEdicion, onEditar, seleccion }) {
   const videoRef = useRef(null)
   const [reproduciendo, setReproduciendo] = useState(false)
   const hayVideo = Boolean(videoUrl)
@@ -100,7 +100,7 @@ function VideoPortada({ videoUrl, posterUrl, vacio }) {
               <span aria-hidden="true">▶</span>
             </button>
           ) : (
-            <p className="pi-video__hint">{vacio}</p>
+            <p className={`pi-video__hint${seleccion === 'etiqueta:video_vacio' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => { e.preventDefault(); e.stopPropagation(); onEditar('etiqueta:video_vacio') } } : {})}>{vacio}</p>
           )}
         </>
       )}
@@ -294,7 +294,7 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
             <p className={`pi-hero__lead${seleccion === 'portada_frase' ? ' pi-editando' : ''}`} {...(modoEdicion ? { onClick: (e) => editar('portada_frase', e) } : {})}>{config.portada_frase}</p>
           </div>
           <div {...marca('video')}>
-            <VideoPortada videoUrl={videoVisible ? config.video_url : ''} posterUrl={config.video_poster_url || ''} vacio={et('video_vacio')} />
+            <VideoPortada videoUrl={videoVisible ? config.video_url : ''} posterUrl={config.video_poster_url || ''} vacio={et('video_vacio')} modoEdicion={modoEdicion} onEditar={onEditar} seleccion={seleccion} />
           </div>
         </section>
 

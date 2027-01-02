@@ -579,7 +579,7 @@ def normalizar_etiquetas(valor: Any) -> dict:
     for clave in ETIQUETAS_TEXTO:
         texto = str(src.get(clave) or "").strip()
         if texto:
-            out[clave] = texto[:400]
+            out[clave] = texto[:4000]
     for clave in SECCIONES_OCULTAS:
         if src.get(clave) is True:
             out[clave] = True
