@@ -24,8 +24,9 @@ export const TIPOGRAFIA_DEFAULT = {
   tarjeta: 'mediano',
 }
 
-const PX = {
-  marca: { muy_pequeno: 52, pequeno: 68, mediano: 84, grande: 108, muy_grande: 132 },
+/** Tamaño de referencia con la fuente Mediana de la plataforma. La marca se mide por el ancho del logo. */
+export const BASE_TIPO = {
+  marca: { muy_pequeno: 240, pequeno: 300, mediano: 360, grande: 420, muy_grande: 500 },
   titular: { muy_pequeno: 16, pequeno: 20, mediano: 24, grande: 28, muy_grande: 32 },
   frase: { muy_pequeno: 14, pequeno: 16, mediano: 18, grande: 21, muy_grande: 24 },
   seccion: { muy_pequeno: 20, pequeno: 24, mediano: 30, grande: 36, muy_grande: 42 },
@@ -33,38 +34,34 @@ const PX = {
   tarjeta: { muy_pequeno: 13, pequeno: 15, mediano: 17, grande: 19, muy_grande: 21 },
 }
 
-const LIMITE = {
-  marca: [44, 148],
-  titular: [15, 34],
+export const LIMITE_TIPO = {
+  marca: [200, 540],
+  titular: [15, 36],
   frase: [13, 26],
-  seccion: [18, 44],
+  seccion: [18, 46],
   contenido: [13, 24],
   tarjeta: [12, 22],
 }
 
 export function normalizarTipografia(valor) {
   const base = { ...TIPOGRAFIA_DEFAULT }
-  const src = valor && typeof valor === 'object' ? valor : {}
+  let src = valor
+  if (typeof src === 'string') {
+    try { src = JSON.parse(src) } catch { src = {} }
+  }
+  if (!src || typeof src !== 'object') return base
   for (const campo of Object.keys(TIPOGRAFIA_DEFAULT)) {
-    if (PX[campo][src[campo]]) base[campo] = src[campo]
+    if (BASE_TIPO[campo][src[campo]]) base[campo] = src[campo]
   }
   return base
 }
 
-function multiplicadorPlataforma() {
-  if (typeof document === 'undefined') return 1
-  const body = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--cc-body')) || 18
-  return Math.min(1.25, Math.max(0.82, body / 18))
-}
-
+/** Variables base. El CSS aplica el multiplicador de la plataforma, la escala móvil y los límites. */
 export function estiloTipografia(valor) {
   const niveles = normalizarTipografia(valor)
-  const mult = multiplicadorPlataforma()
   const estilo = {}
-  for (const campo of Object.keys(PX)) {
-    const [min, max] = LIMITE[campo]
-    const px = Math.round(PX[campo][niveles[campo]] * mult)
-    estilo[`--pi-tipo-${campo}`] = `${Math.min(max, Math.max(min, px))}px`
+  for (const campo of Object.keys(BASE_TIPO)) {
+    estilo[`--pi-base-${campo}`] = `${BASE_TIPO[campo][niveles[campo]]}px`
   }
   return estilo
 }

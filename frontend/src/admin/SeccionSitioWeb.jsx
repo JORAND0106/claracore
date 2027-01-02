@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_BASE } from "../apiBase";
 import { topoSheetStyles } from "../components/topografia/topoSheetStyles";
 import { tFrom } from "../theme/adminPanelTheme";
-import { CAMPOS_TIPO, NIVELES_TIPO, TIPOGRAFIA_DEFAULT, normalizarTipografia } from "../public/sitioTipografia";
+import { CAMPOS_TIPO, NIVELES_TIPO, TIPOGRAFIA_DEFAULT, estiloTipografia, normalizarTipografia } from "../public/sitioTipografia";
+import "../public/paginaInstitucional.css";
 
 const SUBTABS = [
   { id: "textos", label: "Textos" },
@@ -66,14 +67,14 @@ export default function SeccionSitioWeb({ token, theme, t: tProp }) {
     cargar().catch((e) => setMsg({ type: "error", text: e.message }));
   }, [cargar]);
 
-  async function enviar(path, options) {
+  async function enviar(path, options, okText) {
     setBusy(true);
     setMsg(null);
     try {
       const res = await fetch(`${API_BASE}${path}`, options);
       if (!res.ok) throw new Error(await leerError(res));
       await cargar();
-      setMsg({ type: "success", text: "Cambio guardado. Publique el elemento para que se vea en la página." });
+      setMsg({ type: "success", text: okText || "Cambio guardado. Publique el elemento para que se vea en la página." });
     } catch (e) {
       setMsg({ type: "error", text: e.message || "Error" });
     } finally {
@@ -164,11 +165,29 @@ export default function SeccionSitioWeb({ token, theme, t: tProp }) {
               </tbody>
             </table>
           </div>
+          <div
+            className="pi-tipo-muestra"
+            style={{
+              ...estiloTipografia(tipo),
+              "--pi-border": t.border,
+              "--pi-card": t.bgCard,
+              "--pi-text": t.text,
+              "--pi-muted": t.textMuted,
+            }}
+          >
+            <p style={{ margin: 0, color: t.textMuted, fontSize: "var(--cc-sm)", fontWeight: 700 }}>Vista previa de estos tamaños</p>
+            <img src="/CLARA.CORE.png" alt="" className="cc-brand-logo pi-hero__logo" />
+            <p className="pi-hero__titulo">Gestión inteligente de contratos de construcción</p>
+            <p className="pi-hero__lead">Control técnico, financiero y documental de cada contrato de obra.</p>
+            <h2 style={{ margin: 0, fontFamily: 'Literata, "Segoe UI", serif', fontSize: "clamp(18px, calc(var(--pi-base-seccion, 30px) * var(--pi-tipo-mult, 1)), 46px)" }}>Quiénes somos</h2>
+            <p style={{ margin: 0, fontSize: "clamp(13px, calc(var(--pi-base-contenido, 18px) * var(--pi-tipo-mult, 1)), 24px)", lineHeight: 1.6 }}>Texto de contenido de la página.</p>
+            <p style={{ margin: 0, fontSize: "clamp(12px, calc(var(--pi-base-tarjeta, 17px) * var(--pi-tipo-mult, 1)), 22px)", lineHeight: 1.5 }}>Texto de una tarjeta de servicio.</p>
+          </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" disabled={busy} style={btn} onClick={() => enviar("/sitio-web/admin/config", { method: "PUT", headers: authHeaders(token), body: JSON.stringify({ tipografia_borrador: tipo }) })}>
+            <button type="button" disabled={busy} style={btn} onClick={() => enviar("/sitio-web/admin/config", { method: "PUT", headers: authHeaders(token), body: JSON.stringify({ tipografia_borrador: tipo }) }, "Borrador guardado. Ábralo en Vista previa antes de publicar.")}>
               Guardar borrador
             </button>
-            <button type="button" disabled={busy} style={{ ...btn, background: t.primary, color: "#fff" }} onClick={() => enviar("/sitio-web/admin/config", { method: "PUT", headers: authHeaders(token), body: JSON.stringify({ tipografia: tipo, tipografia_borrador: tipo }) })}>
+            <button type="button" disabled={busy} style={{ ...btn, background: t.primary, color: "#fff" }} onClick={() => enviar("/sitio-web/admin/config", { method: "PUT", headers: authHeaders(token), body: JSON.stringify({ tipografia: tipo, tipografia_borrador: tipo }) }, "Tipografía publicada. Ya se ve en la página pública.")}>
               Publicar tipografía
             </button>
           </div>

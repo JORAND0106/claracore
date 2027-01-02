@@ -105,4 +105,24 @@ def test_escritura_exige_desarrollador(monkeypatch):
         monkeypatch.setattr(main, "_es_desarrollador", lambda _u: True)
         ok = client.put("/sitio-web/admin/config", json={"mision": "Texto de prueba"})
         assert ok.status_code == 200
+
+        app.dependency_overrides[main.get_current_user] = lambda: {
+            "sub": "9",
+            "cargo_nombre": "Administrador",
+            "rol_nombre": "Administrador",
+        }
+        monkeypatch.setattr(main, "_es_desarrollador", lambda _u: False)
+        prohibido_tipo = client.put("/sitio-web/admin/config", json={"tipografia": {"marca": "muy_grande"}})
+        assert prohibido_tipo.status_code == 403
+
+        app.dependency_overrides[main.get_current_user] = lambda: {
+            "sub": "1",
+            "cargo_nombre": "Desarrollador",
+            "rol_nombre": "Desarrollador",
+        }
+        monkeypatch.setattr(main, "_es_desarrollador", lambda _u: True)
+        ok_tipo = client.put("/sitio-web/admin/config", json={"tipografia": {"marca": "gigante", "titular": "pequeno"}})
+        assert ok_tipo.status_code == 200
+        assert ok_tipo.json()["tipografia"]["marca"] == "grande"
+        assert ok_tipo.json()["tipografia"]["titular"] == "pequeno"
         app.dependency_overrides.clear()

@@ -68,6 +68,7 @@ export function applyClaraTypography(fontKey) {
   r.style.setProperty('--cc-label', PX(s.label))
   r.style.setProperty('--cc-sm', PX(s.sm))
   r.style.setProperty('--cc-body', PX(s.body))
+  r.style.setProperty('--cc-font-mult', String(Math.round((s.body / 18) * 1000) / 1000))
   r.style.setProperty('--cc-input', PX(s.input))
   r.style.setProperty('--cc-md', PX(s.md))
   r.style.setProperty('--cc-lg', PX(s.lg))

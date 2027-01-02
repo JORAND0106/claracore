@@ -194,7 +194,7 @@ export default function PaginaInstitucional({ t, activeTheme, themeSelector, onL
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!vivo || !data) return
-        if (token && data.servicios && !data.servicios[0]?.lineas) setSitio(normalizarSitioWeb(armarVistaPrevia(data)))
+        if (token) setSitio(normalizarSitioWeb(armarVistaPrevia(data)))
         else setSitio(normalizarSitioWeb(data))
       })
       .catch(() => {})
