@@ -13,7 +13,7 @@ function columnasSelector(width) {
  * Popup de selección de contrato al login (multi-contrato):
  * grilla ancha de tarjetas cuadradas con logos en miniatura.
  */
-export default function ModalSelectorContrato({ t, contratos = [], onSelect }) {
+export default function ModalSelectorContrato({ t, contratos = [], onSelect, ocupado = false, error = '' }) {
   const { width } = useClaraViewport()
   const cols = columnasSelector(width)
   const modalWidth = width <= CLARA_BP.mobileMax ? '100%' : '960px'
@@ -58,8 +58,11 @@ export default function ModalSelectorContrato({ t, contratos = [], onSelect }) {
           🏗️ Selecciona el contrato
         </div>
         <div style={{ fontSize: 'var(--cc-sm)', color: t.textMuted, marginBottom: 18, lineHeight: 1.4 }}>
-          Tienes acceso a varios contratos. Elige a cuál ingresar.
+          {ocupado ? 'Entrando al contrato…' : 'Tienes acceso a varios contratos. Elige a cuál ingresar.'}
         </div>
+        {error ? (
+          <div style={{ fontSize: 'var(--cc-sm)', color: '#DC2626', marginBottom: 12 }}>{error}</div>
+        ) : null}
 
         <div
           style={{
@@ -74,7 +77,8 @@ export default function ModalSelectorContrato({ t, contratos = [], onSelect }) {
               <button
                 key={c.id}
                 type="button"
-                onClick={() => onSelect?.(c.id)}
+                onClick={() => { if (!ocupado) onSelect?.(c.id) }}
+                disabled={ocupado}
                 title={c.numero}
                 style={{
                   aspectRatio: '1 / 1',
