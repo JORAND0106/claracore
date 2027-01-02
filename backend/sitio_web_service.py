@@ -586,6 +586,58 @@ def normalizar_etiquetas(valor: Any) -> dict:
     return out
 
 
+MODELO_REDACCION = "claude-haiku-4-5"
+
+
+def _sin_secretos(texto: str) -> str:
+    limpio = " ".join(str(texto or "").split())
+    for marca in ("sk-ant-", "x-api-key", "ANTHROPIC_API_KEY"):
+        if marca.lower() in limpio.lower():
+            return "detalle omitido porque podía incluir una clave"
+    return limpio[:400]
+
+
+def mensaje_error_redaccion(status: int | None, payload: Any, exc: Exception | None = None) -> str:
+    """Traduce el fallo de Claude a un mensaje para el Desarrollador. No incluye claves."""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    tipo = ""
+    detalle = ""
+    if isinstance(error, dict):
+        tipo = str(error.get("type") or "")
+        detalle = str(error.get("message") or "")
+    elif isinstance(payload, dict):
+        detalle = str(payload.get("detail") or payload.get("message") or "")
+    blob = f"{tipo} {detalle} {exc or ''}".lower()
+    if status in (401, 403) or "authentication" in blob or "invalid x-api-key" in blob or "api key" in blob:
+        return "La llave de Claude no es válida. El texto original se conserva."
+    if "credit" in blob or "balance" in blob or "billing" in blob or status == 402:
+        return "La cuenta de Claude no tiene saldo suficiente. El texto original se conserva."
+    if status == 404 or "not_found" in blob or "model:" in blob:
+        return "El modelo de Claude no está disponible. El texto original se conserva."
+    if status == 429 or "rate_limit" in blob or "overloaded" in blob:
+        return "Claude alcanzó el límite de uso. El texto original se conserva. Intente de nuevo en unos minutos."
+    if exc is not None and status is None:
+        nombre = type(exc).__name__.lower()
+        if "timeout" in nombre or "timeout" in blob:
+            return "Claude no respondió a tiempo. El texto original se conserva."
+        return "No hubo conexión con el servicio de Claude. El texto original se conserva."
+    seguro = _sin_secretos(detalle or tipo or (str(exc) if exc else ""))
+    if seguro:
+        return f"Claude no pudo redactar el texto: {seguro}. El texto original se conserva."
+    return "Claude no pudo redactar el texto. El texto original se conserva."
+
+
+def texto_desde_respuesta_redaccion(payload: Any) -> str:
+    partes = payload.get("content") if isinstance(payload, dict) else None
+    if not isinstance(partes, list):
+        return ""
+    textos = []
+    for parte in partes:
+        if isinstance(parte, dict) and parte.get("type") in (None, "text") and parte.get("text"):
+            textos.append(str(parte.get("text")))
+    return "\n".join(textos).strip()
+
+
 def redactar_texto(texto: str, modo: str, indicacion: str = "") -> str:
     import os
     import httpx
@@ -597,7 +649,8 @@ def redactar_texto(texto: str, modo: str, indicacion: str = "") -> str:
         raise ValueError("El texto es demasiado largo para redactarlo.")
     api_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
     if not api_key:
-        raise ValueError("La redacción con IA no está disponible en este momento.")
+        _log.warning("sitio web redacción: ANTHROPIC_API_KEY ausente")
+        raise ValueError("La llave de Claude no está cargada en el servidor. El texto original se conserva.")
     instrucciones = {
         "mejorar": "Mejora la redacción sin cambiar el sentido.",
         "corto": "Haz el texto más corto, sin perder el sentido.",
@@ -623,19 +676,40 @@ def redactar_texto(texto: str, modo: str, indicacion: str = "") -> str:
                 "content-type": "application/json",
             },
             json={
-                "model": "claude-haiku-4-5",
+                "model": MODELO_REDACCION,
                 "max_tokens": 1200,
                 "messages": [{"role": "user", "content": prompt}],
             },
             timeout=40,
         )
-        res.raise_for_status()
-        partes = res.json().get("content") or []
-        propuesto = "".join(p.get("text") or "" for p in partes if isinstance(p, dict)).strip()
     except Exception as exc:
-        raise ValueError("La IA no respondió. El texto original se conserva.") from exc
+        _log.warning(
+            "sitio web redacción: sin respuesta de Claude modelo=%s llave_cargada=si error=%s",
+            MODELO_REDACCION,
+            type(exc).__name__,
+        )
+        raise ValueError(mensaje_error_redaccion(None, None, exc)) from exc
+    try:
+        payload = res.json()
+    except Exception:
+        payload = {}
+    if res.status_code >= 400:
+        mensaje = mensaje_error_redaccion(res.status_code, payload)
+        error = payload.get("error") if isinstance(payload, dict) else None
+        tipo = error.get("type") if isinstance(error, dict) else ""
+        detalle = error.get("message") if isinstance(error, dict) else ""
+        _log.warning(
+            "sitio web redacción: Claude HTTP %s tipo=%s modelo=%s llave_cargada=si detalle=%s",
+            res.status_code,
+            tipo or "-",
+            MODELO_REDACCION,
+            _sin_secretos(detalle),
+        )
+        raise ValueError(mensaje)
+    propuesto = texto_desde_respuesta_redaccion(payload)
     if not propuesto:
-        raise ValueError("La IA no devolvió una propuesta. El texto original se conserva.")
+        _log.warning("sitio web redacción: respuesta vacía modelo=%s", MODELO_REDACCION)
+        raise ValueError("Claude respondió sin texto. El texto original se conserva.")
     return propuesto
 
 
