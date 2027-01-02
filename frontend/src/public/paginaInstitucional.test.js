@@ -4,6 +4,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SITIO_WEB_SEMILLA, hrefContacto, normalizarSitioWeb } from './sitioWebContenido.js'
+import { estiloTipografia, normalizarTipografia } from './sitioTipografia.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const root = join(__dirname, '../..')
@@ -47,5 +48,24 @@ describe('página institucional pública', () => {
     assert.match(src, /Reproducir video/)
     assert.match(src, /preload="none"/)
     assert.match(src, /hidden=\{!mostrarClientes\}/)
+    assert.match(src, /pi-hero__logo/)
+    assert.match(src, /estiloTipografia/)
+    assert.match(src, /if \(token\) setSitio\(normalizarSitioWeb\(armarVistaPrevia\(data\)\)\)/)
+  })
+
+  it('limita los niveles de tipografía y deja el multiplicador a la hoja de estilos', () => {
+    const limpia = normalizarTipografia({ marca: 'gigante', titular: 'pequeno', extra: 'grande' })
+    assert.equal(limpia.marca, 'grande')
+    assert.equal(limpia.titular, 'pequeno')
+    assert.equal(limpia.frase, 'pequeno')
+    assert.equal(estiloTipografia(limpia)['--pi-base-marca'], '420px')
+    assert.equal(estiloTipografia({ marca: 'muy_grande' })['--pi-base-marca'], '500px')
+    const css = readFileSync(join(__dirname, 'paginaInstitucional.css'), 'utf8')
+    assert.match(css, /--cc-font-mult, 1/)
+    const escala = readFileSync(join(__dirname, '../typographyScale.js'), 'utf8')
+    assert.match(escala, /--cc-font-mult/)
+    assert.match(css, /--pi-tipo-vista: 0\.88/)
+    assert.match(css, /clamp\(15px/)
+    assert.match(css, /clamp\(200px/)
   })
 })

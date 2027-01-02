@@ -13,6 +13,14 @@ export const SITIO_WEB_SEMILLA = {
     contacto_intro: 'Para información institucional, escriba al correo de contacto de ClaraCore.',
     pie_texto: 'ClaraCore Solutions S.A.S. Todos los derechos reservados.',
     clientes_activo: false,
+    tipografia: {
+      marca: 'grande',
+      titular: 'pequeno',
+      frase: 'pequeno',
+      seccion: 'mediano',
+      contenido: 'mediano',
+      tarjeta: 'mediano',
+    },
   },
   slider: [],
   servicios: [

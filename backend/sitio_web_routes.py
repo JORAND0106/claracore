@@ -32,6 +32,8 @@ class ConfigIn(BaseModel):
     pie_texto: str | None = None
     clientes_activo: bool | None = None
     video_publicado: bool | None = None
+    tipografia: dict | None = None
+    tipografia_borrador: dict | None = None
 
 
 class SliderIn(BaseModel):
@@ -116,7 +118,12 @@ def sitio_web_admin(_user=Depends(_dev)):
 @router.put("/admin/config")
 def sitio_web_guardar_config(body: ConfigIn, _user=Depends(_dev)):
     try:
-        return svc.guardar_config(body.model_dump(exclude_unset=True))
+        cambios = body.model_dump(exclude_unset=True)
+        if cambios.get("tipografia") is not None:
+            cambios["tipografia"] = svc.normalizar_tipografia(cambios["tipografia"])
+        if cambios.get("tipografia_borrador") is not None:
+            cambios["tipografia_borrador"] = svc.normalizar_tipografia(cambios["tipografia_borrador"])
+        return svc.guardar_config(cambios)
     except Exception as exc:
         raise _http(exc)
 

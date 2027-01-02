@@ -9,7 +9,7 @@ os.environ.setdefault("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiJ9.e30.x")
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("ALGORITHM", "HS256")
 
-from sitio_web_service import SEMILLA, optimizar_imagen, validar_video
+from sitio_web_service import SEMILLA, normalizar_tipografia, optimizar_imagen, validar_video
 
 
 def _jpeg_bytes():
@@ -56,6 +56,13 @@ def test_video_rechaza_tipo_y_tamano():
     assert validar_video(b"mp4", "video/mp4") == "video/mp4"
 
 
+def test_tipografia_rechaza_niveles_fuera_de_rango():
+    limpia = normalizar_tipografia({"marca": "gigante", "titular": "pequeno", "extra": "grande"})
+    assert limpia["marca"] == "grande"
+    assert limpia["titular"] == "pequeno"
+    assert "extra" not in limpia
+
+
 def test_semilla_conserva_textos_publicos():
     assert "ClaraCore Solutions S.A.S." in SEMILLA["config"]["quienes_somos"]
     assert SEMILLA["contactos"][0]["valor"] == "contactenos@claracore.co"
@@ -98,4 +105,24 @@ def test_escritura_exige_desarrollador(monkeypatch):
         monkeypatch.setattr(main, "_es_desarrollador", lambda _u: True)
         ok = client.put("/sitio-web/admin/config", json={"mision": "Texto de prueba"})
         assert ok.status_code == 200
+
+        app.dependency_overrides[main.get_current_user] = lambda: {
+            "sub": "9",
+            "cargo_nombre": "Administrador",
+            "rol_nombre": "Administrador",
+        }
+        monkeypatch.setattr(main, "_es_desarrollador", lambda _u: False)
+        prohibido_tipo = client.put("/sitio-web/admin/config", json={"tipografia": {"marca": "muy_grande"}})
+        assert prohibido_tipo.status_code == 403
+
+        app.dependency_overrides[main.get_current_user] = lambda: {
+            "sub": "1",
+            "cargo_nombre": "Desarrollador",
+            "rol_nombre": "Desarrollador",
+        }
+        monkeypatch.setattr(main, "_es_desarrollador", lambda _u: True)
+        ok_tipo = client.put("/sitio-web/admin/config", json={"tipografia": {"marca": "gigante", "titular": "pequeno"}})
+        assert ok_tipo.status_code == 200
+        assert ok_tipo.json()["tipografia"]["marca"] == "grande"
+        assert ok_tipo.json()["tipografia"]["titular"] == "pequeno"
         app.dependency_overrides.clear()
