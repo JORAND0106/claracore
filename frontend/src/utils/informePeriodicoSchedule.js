@@ -1,4 +1,6 @@
-/** Horario del popup de informe de validación (lun–vie). Una sola ventana diaria a las 9:00. */
+/** Horario del popup de informe de validación (lun–vie). Una sola ventana diaria a las 9:00 hora Colombia. */
+import { TZ_COLOMBIA } from './fechaColombia.js'
+
 export const INFORME_PERIODICO_SLOTS_PROD = [
   { key: '0900', startMinutes: 9 * 60 + 0 },
 ]
@@ -8,30 +10,52 @@ export const INFORME_PERIODICO_SLOTS = [...INFORME_PERIODICO_SLOTS_PROD].sort(
   (a, b) => a.startMinutes - b.startMinutes,
 )
 
-const STORAGE_PREFIX = 'cc_informe_periodico_v1'
+const WEEKDAY_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+
+/** Partes de calendario en America/Bogota, independientes de la zona del dispositivo. */
+export function partesColombia(date = new Date()) {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: TZ_COLOMBIA,
+    weekday: 'short',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  })
+  const parts = Object.fromEntries(fmt.formatToParts(date).map((p) => [p.type, p.value]))
+  const hour = Number(parts.hour === '24' ? '0' : parts.hour)
+  const minute = Number(parts.minute)
+  return {
+    weekday: WEEKDAY_INDEX[parts.weekday] ?? 0,
+    year: parts.year,
+    month: parts.month,
+    day: parts.day,
+    hour,
+    minute,
+    minutes: hour * 60 + minute,
+  }
+}
 
 export function isInformePeriodicoWeekday(date = new Date()) {
-  const d = date.getDay()
+  const d = partesColombia(date).weekday
   return d >= 1 && d <= 5
 }
 
-/** Minutos desde medianoche (hora local). */
+/** Minutos desde medianoche en hora Colombia. */
 export function minutesOfDay(date = new Date()) {
-  return date.getHours() * 60 + date.getMinutes()
+  return partesColombia(date).minutes
 }
 
 function formatSlotId(date, slot) {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, '0')
-  const d = String(date.getDate()).padStart(2, '0')
-  return `${y}-${m}-${d}_${slot.key}`
+  const p = partesColombia(date)
+  return `${p.year}-${p.month}-${p.day}_${slot.key}`
 }
 
 /**
  * Identificador estable de la ventana horaria activa, p. ej. "2026-08-03_0900".
- * null si fuera de horario o fin de semana.
- * Con un solo slot a las 9:00, la ventana permanece activa el resto del día hábil
- * (hasta que el usuario complete la copia).
+ * null si fuera de horario o fin de semana (hora Colombia).
  */
 export function getActiveInformePeriodicoSlotId(date = new Date()) {
   if (!isInformePeriodicoWeekday(date)) return null
@@ -44,33 +68,4 @@ export function getActiveInformePeriodicoSlotId(date = new Date()) {
     if (mins >= slot.startMinutes) active = slot
   }
   return formatSlotId(date, active)
-}
-
-function storageKey(userId, contratoId, slotId) {
-  return `${STORAGE_PREFIX}_${userId}_${contratoId}_${slotId}`
-}
-
-export function isInformePeriodicoSlotCompleted(userId, contratoId, slotId) {
-  if (!userId || !contratoId || !slotId) return false
-  try {
-    return localStorage.getItem(storageKey(userId, contratoId, slotId)) === '1'
-  } catch {
-    return false
-  }
-}
-
-export function markInformePeriodicoSlotCompleted(userId, contratoId, slotId) {
-  if (!userId || !contratoId || !slotId) return
-  try {
-    localStorage.setItem(storageKey(userId, contratoId, slotId), '1')
-  } catch {
-    /* quota / private mode */
-  }
-}
-
-/** true si debe mostrarse el recordatorio ahora (sin considerar copia pendiente en UI). */
-export function shouldShowInformePeriodicoReminder(userId, contratoId, date = new Date()) {
-  const slotId = getActiveInformePeriodicoSlotId(date)
-  if (!slotId) return false
-  return !isInformePeriodicoSlotCompleted(userId, contratoId, slotId)
 }
