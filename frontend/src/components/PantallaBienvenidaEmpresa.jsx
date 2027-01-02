@@ -6,7 +6,7 @@ import TarjetaSeleccion, { EstilosTarjetasSeleccion, GrillaTarjetas } from './Ta
  * Un contrato: la tarjeta completa da acceso.
  * Varios: tarjetas para elegir.
  */
-export default function PantallaBienvenidaEmpresa({ t, empresa, contratos = [], onIngresar, onVolver }) {
+export default function PantallaBienvenidaEmpresa({ t, empresa, contratos = [], onIngresar, onVolver, ocupado = false, error = '' }) {
   const lista = Array.isArray(contratos) ? contratos : []
   const uno = lista.length === 1 ? lista[0] : null
   const nombre = empresa?.nombre || 'La empresa'
@@ -61,12 +61,19 @@ export default function PantallaBienvenidaEmpresa({ t, empresa, contratos = [], 
                     titulo={c.numero}
                     subtitulo={c.contratista || 'Contratista por confirmar'}
                     detalle={`Interventoría: ${c.interventoria || '—'}`}
-                    pie="Toca para entrar"
-                    onClick={() => onIngresar(c)}
+                    pie={ocupado ? 'Entrando…' : 'Toca para entrar'}
+                    onClick={() => { if (!ocupado) onIngresar(c) }}
                   />
                 ))}
               </GrillaTarjetas>
             )}
+
+            {ocupado ? (
+              <p style={{ margin: '12px 0 0', fontSize: 'var(--cc-sm)', color: t.textMuted }}>Entrando al contrato…</p>
+            ) : null}
+            {error ? (
+              <p style={{ margin: '12px 0 0', fontSize: 'var(--cc-sm)', color: '#DC2626' }}>{error}</p>
+            ) : null}
 
             {onVolver ? (
               <button

@@ -1120,27 +1120,45 @@ function ModalLogin({ t, onClose, onLoginOk, onForgot }) {
   const [loading, setLoading] = useState(false)
   const [mantener, setMantener] = useState(true)
 
+  const ingresoEnCurso = useRef(false)
+  const sesionParcial = useRef(null)
+  const [lento, setLento] = useState(false)
+
   async function handleLogin() {
-    if (!email || !password) { setError('Completa todos los campos'); return }
-    setLoading(true); setError('')
+    if (ingresoEnCurso.current || loading) return
+    if (!sesionParcial.current && (!email || !password)) { setError('Completa todos los campos'); return }
+    ingresoEnCurso.current = true
+    setLoading(true); setError(''); setLento(false)
+    const avisoLento = setTimeout(() => setLento(true), 6000)
     try {
-      const res = await fetch(`${API}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
-      })
-      const data = await res.json()
-      if (!res.ok) { setError(data.detail || 'Credenciales incorrectas'); return }
-      const storage = mantener ? localStorage : sessionStorage
-      storage.setItem('cc_token', data.access_token)
-      storage.setItem('cc_usuario', JSON.stringify(data.usuario))
-      clearSessionLogoutSignal()
-      touchSessionActivity()
-      onLoginOk(data.usuario, data.access_token)
-    } catch {
-      setError('No se pudo conectar con el servidor')
+      let usuarioLogin = sesionParcial.current?.usuario
+      let tokenLogin = sesionParcial.current?.token
+      if (!tokenLogin) {
+        const res = await fetch(`${API}/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) { setError(data.detail || 'Credenciales incorrectas'); return }
+        const storage = mantener ? localStorage : sessionStorage
+        storage.setItem('cc_token', data.access_token)
+        storage.setItem('cc_usuario', JSON.stringify(data.usuario))
+        clearSessionLogoutSignal()
+        touchSessionActivity()
+        usuarioLogin = data.usuario
+        tokenLogin = data.access_token
+        sesionParcial.current = { usuario: usuarioLogin, token: tokenLogin }
+      }
+      await onLoginOk(usuarioLogin, tokenLogin)
+      sesionParcial.current = null
+    } catch (err) {
+      setError(err?.message || 'No se pudo completar el ingreso. Intente de nuevo.')
     } finally {
+      clearTimeout(avisoLento)
+      setLento(false)
       setLoading(false)
+      ingresoEnCurso.current = false
     }
   }
 
@@ -1164,11 +1182,16 @@ function ModalLogin({ t, onClose, onLoginOk, onForgot }) {
         </label>
       </div>
       {error && <div style={{ background: '#FEE2E2', color: '#DC2626', borderRadius: '8px', padding: '10px 14px', fontSize: 'var(--cc-sm)', marginBottom: '16px' }}>{error}</div>}
-      <button onClick={handleLogin} disabled={loading} style={{
+      {loading && lento && (
+        <div style={{ background: t.bg, color: t.textMuted, border: `1px solid ${t.border}`, borderRadius: '8px', padding: '10px 14px', fontSize: 'var(--cc-sm)', marginBottom: '16px' }}>
+          El ingreso está tardando más de lo normal. Espere un momento; no hace falta tocar otra vez.
+        </div>
+      )}
+      <button type="button" onClick={handleLogin} disabled={loading} aria-busy={loading} style={{
         width: '100%', background: t.primary, color: '#fff', border: 'none',
         borderRadius: '10px', padding: '13px', fontSize: 'var(--cc-md)', fontWeight: '700',
-        cursor: loading ? 'wait' : 'pointer', marginBottom: '16px', opacity: loading ? 0.7 : 1
-      }}>{loading ? 'Ingresando...' : 'Ingresar'}</button>
+        cursor: loading ? 'wait' : 'pointer', marginBottom: '16px', opacity: loading ? 0.85 : 1
+      }}>{loading ? 'Ingresando…' : (error ? 'Reintentar' : 'Ingresar')}</button>
       <div style={{ textAlign: 'center' }}>
         <button onClick={onForgot} style={{ background: 'none', border: 'none', color: t.primary, fontSize: 'var(--cc-sm)', cursor: 'pointer', textDecoration: 'underline' }}>
           ¿Olvidaste tu contraseña?
@@ -28791,6 +28814,8 @@ export default function App() {
   const [pendingUser, setPendingUser] = useState(null)
   const [pendingContratos, setPendingContratos] = useState([])
   const [bienvenidaEmpresa, setBienvenidaEmpresa] = useState(null)
+  const [ingresoContratoOcupado, setIngresoContratoOcupado] = useState(false)
+  const [ingresoContratoError, setIngresoContratoError] = useState('')
   const [bannerMsg, setBannerMsg] = useState(null)
   const [perfilModalAbierto, setPerfilModalAbierto] = useState(false)
   const [cumpleModalAbierto, setCumpleModalAbierto] = useState(false)
@@ -29316,58 +29341,56 @@ export default function App() {
 
   async function handleLoginOk(u, token) {
     touchSessionActivity()
-    try {
-      const res = await fetch(`${API}/admin/usuario-contratos/${u.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      const contratos = res.ok ? await res.json() : []
-      const list = Array.isArray(contratos) ? contratos : []
-      const uConContratos = { ...u, _contratos: list }
-      const storage = localStorage.getItem('cc_token') ? localStorage : sessionStorage
-      storage.setItem('cc_usuario', JSON.stringify(uConContratos))
-      try {
-        const rb = await fetch(`${API}/empresas/bienvenida`, {
-          headers: { Authorization: `Bearer ${token}` },
-        })
-        const bienvenida = rb.ok ? await rb.json() : null
-        if (debeMostrarEmpresasDesarrollador(bienvenida, uConContratos)) {
-          setPendingUser({ ...uConContratos, _token: token })
-          setPendingContratos(list)
-          setBienvenidaEmpresa(bienvenida)
-          setModal('empresas_desarrollador')
-          return
-        }
-        if (debeMostrarBienvenidaEmpresa(bienvenida, uConContratos)) {
-          setPendingUser({ ...uConContratos, _token: token })
-          setPendingContratos(Array.isArray(bienvenida.contratos) ? bienvenida.contratos : [])
-          setBienvenidaEmpresa(bienvenida)
-          setModal('bienvenida_empresa')
-          return
-        }
-      } catch { /* Si la bienvenida no responde, el ingreso sigue como hoy. */ }
-      if (list.length > 1) {
-        setPendingUser({ ...uConContratos, _token: token })
-        setPendingContratos(list)
-        setModal('selector_contrato')
-      } else if (list.length === 1) {
-        const c = list[0]
-        const uWithLogos = {
-          ...uConContratos,
-          contrato_id: uConContratos.contrato_id ?? c.id,
-          contrato_numero: uConContratos.contrato_numero ?? c.numero,
-          logo_contratista: c.logo_contratista ?? uConContratos.logo_contratista ?? null,
-          logo_interventoria: c.logo_interventoria ?? uConContratos.logo_interventoria ?? null,
-          contrato_fase: c.fase ?? 'PRESUPUESTO',
-        }
-        storage.setItem('cc_usuario', JSON.stringify(uWithLogos))
-        setUsuario(uWithLogos)
-        setModal(null)
-      } else {
-        setUsuario(uConContratos)
-        setModal(null)
+    const headers = { Authorization: `Bearer ${token}` }
+    const [resContratos, resBienvenida] = await Promise.all([
+      fetch(`${API}/admin/usuario-contratos/${u.id}`, { headers }),
+      fetch(`${API}/empresas/bienvenida`, { headers }),
+    ])
+    if (!resContratos.ok) {
+      throw new Error('Las credenciales son correctas, pero no se pudieron cargar los contratos. Toque Reintentar.')
+    }
+    const contratos = await resContratos.json().catch(() => null)
+    const list = Array.isArray(contratos) ? contratos : []
+    const uConContratos = { ...u, _contratos: list }
+    const storage = localStorage.getItem('cc_token') ? localStorage : sessionStorage
+    storage.setItem('cc_usuario', JSON.stringify(uConContratos))
+    if (!resBienvenida.ok) {
+      throw new Error('Las credenciales son correctas, pero no se pudo cargar la pantalla de empresa. Toque Reintentar.')
+    }
+    const bienvenida = await resBienvenida.json().catch(() => null)
+    if (debeMostrarEmpresasDesarrollador(bienvenida, uConContratos)) {
+      setPendingUser({ ...uConContratos, _token: token })
+      setPendingContratos(list)
+      setBienvenidaEmpresa(bienvenida)
+      setModal('empresas_desarrollador')
+      return
+    }
+    if (debeMostrarBienvenidaEmpresa(bienvenida, uConContratos)) {
+      setPendingUser({ ...uConContratos, _token: token })
+      setPendingContratos(Array.isArray(bienvenida.contratos) ? bienvenida.contratos : [])
+      setBienvenidaEmpresa(bienvenida)
+      setModal('bienvenida_empresa')
+      return
+    }
+    if (list.length > 1) {
+      setPendingUser({ ...uConContratos, _token: token })
+      setPendingContratos(list)
+      setModal('selector_contrato')
+    } else if (list.length === 1) {
+      const c = list[0]
+      const uWithLogos = {
+        ...uConContratos,
+        contrato_id: uConContratos.contrato_id ?? c.id,
+        contrato_numero: uConContratos.contrato_numero ?? c.numero,
+        logo_contratista: c.logo_contratista ?? uConContratos.logo_contratista ?? null,
+        logo_interventoria: c.logo_interventoria ?? uConContratos.logo_interventoria ?? null,
+        contrato_fase: c.fase ?? 'PRESUPUESTO',
       }
-    } catch {
-      setUsuario(u)
+      storage.setItem('cc_usuario', JSON.stringify(uWithLogos))
+      setUsuario(uWithLogos)
+      setModal(null)
+    } else {
+      setUsuario(uConContratos)
       setModal(null)
     }
   }
@@ -29439,7 +29462,35 @@ export default function App() {
     if (!pendingUser || sinEmpresa.length === 0) return
     setPendingContratos(sinEmpresa)
     if (sinEmpresa.length === 1) {
+      if (ingresoContratoOcupado) return
       const contrato = sinEmpresa[0]
+      const u = { ...pendingUser }
+      delete u._token
+      setIngresoContratoOcupado(true)
+      setIngresoContratoError('')
+      try {
+        await cambiarContratoActivo(contrato, u)
+        setModal(null)
+        setPendingUser(null)
+        setPendingContratos([])
+        setBienvenidaEmpresa(null)
+      } catch {
+        setIngresoContratoError('No se pudo entrar al contrato. Intente de nuevo.')
+      } finally {
+        setIngresoContratoOcupado(false)
+      }
+      return
+    }
+    setModal('selector_contrato')
+  }
+
+  async function handleSeleccionarContrato(contratoId) {
+    if (ingresoContratoOcupado) return
+    const contrato = pendingContratos.find(c => c.id === parseInt(contratoId, 10))
+    if (!contrato || !pendingUser) return
+    setIngresoContratoOcupado(true)
+    setIngresoContratoError('')
+    try {
       const u = { ...pendingUser }
       delete u._token
       await cambiarContratoActivo(contrato, u)
@@ -29447,21 +29498,11 @@ export default function App() {
       setPendingUser(null)
       setPendingContratos([])
       setBienvenidaEmpresa(null)
-      return
+    } catch {
+      setIngresoContratoError('No se pudo entrar al contrato. Toque la tarjeta otra vez para reintentar.')
+    } finally {
+      setIngresoContratoOcupado(false)
     }
-    setModal('selector_contrato')
-  }
-
-  async function handleSeleccionarContrato(contratoId) {
-    const contrato = pendingContratos.find(c => c.id === parseInt(contratoId, 10))
-    if (!contrato || !pendingUser) return
-    const u = { ...pendingUser }
-    delete u._token
-    await cambiarContratoActivo(contrato, u)
-    setModal(null)
-    setPendingUser(null)
-    setPendingContratos([])
-    setBienvenidaEmpresa(null)
   }
 
   async function handleLogout() {
@@ -29871,6 +29912,8 @@ export default function App() {
           empresa={bienvenidaEmpresa.empresa}
           contratos={pendingContratos}
           onIngresar={(contrato) => handleSeleccionarContrato(contrato.id)}
+          ocupado={ingresoContratoOcupado}
+          error={ingresoContratoError}
           onVolver={bienvenidaEmpresa.desdeDesarrollador ? () => setModal('empresas_desarrollador') : undefined}
         />
       )}
@@ -29879,6 +29922,8 @@ export default function App() {
           t={t}
           contratos={pendingContratos}
           onSelect={handleSeleccionarContrato}
+          ocupado={ingresoContratoOcupado}
+          error={ingresoContratoError}
         />
       )}
       {modal === 'registro' && <ModalCrearCuenta t={t} onClose={() => setModal(null)} />}
