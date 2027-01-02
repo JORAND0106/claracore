@@ -403,6 +403,7 @@ import DashAlertaContratoPresupuesto from './components/DashAlertaContratoPresup
 import { logosDesdeContratosActivo } from './utils/usuarioLogosContrato'
 import ModalSelectorContrato from './components/ModalSelectorContrato'
 import PantallaBienvenidaEmpresa from './components/PantallaBienvenidaEmpresa'
+import ConsultaCodigoEmpresa from './components/ConsultaCodigoEmpresa'
 import PantallaEmpresasDesarrollador from './components/PantallaEmpresasDesarrollador'
 import { debeMostrarBienvenidaEmpresa, debeMostrarEmpresasDesarrollador } from './utils/bienvenidaEmpresa'
 import { sanitizePlanoFeatureCollection } from './geoPlanoSanitize'
@@ -1180,22 +1181,13 @@ function ModalLogin({ t, onClose, onLoginOk, onForgot }) {
 
 // ─── MODAL CREAR CUENTA ───────────────────────────────────────────────────────
 function ModalCrearCuenta({ t, onClose }) {
-  const [form, setForm] = useState({ nombres: '', apellidos: '', email: '', cargo_id: '', contrato_id: '', password: '', confirmar: '' })
+  const [form, setForm] = useState({ nombres: '', apellidos: '', email: '', cargo_id: '', password: '', confirmar: '' })
   const [cargos, setCargos] = useState([])
-  const [contratos, setContratos] = useState([])
+  const [codigo, setCodigo] = useState('')
+  const [empresaNombre, setEmpresaNombre] = useState('')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
   const [loading, setLoading] = useState(false)
-
-  useEffect(() => {
-    fetch(`${API}/cargos`).then(r => r.json()).then(setCargos).catch(() => setCargos([]))
-    fetch(`${API}/contratos`).then(r => r.json()).then(setContratos).catch(() => setContratos([]))
-  }, [])
-
-  // El cargo seleccionado determina si contrato es obligatorio
-  const cargoSeleccionado = cargos.find(c => c.id === parseInt(form.cargo_id))
-  const esDeveloper = cargoSeleccionado?.nombre === 'Desarrollador'
-  const contratoObligatorio = !esDeveloper
 
   function set(key) {
     return e => {
@@ -1205,12 +1197,39 @@ function ModalCrearCuenta({ t, onClose }) {
     }
   }
 
+  async function handleCodigo() {
+    if (!codigo.trim()) {
+      setError('Escriba el código de acceso de su empresa'); return
+    }
+    setLoading(true); setError('')
+    try {
+      const res = await fetch(`${API}/usuarios/registro/codigo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ codigo }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(typeof data.detail === 'string' ? data.detail : 'El código no es válido. Revíselo e inténtelo de nuevo.')
+        return
+      }
+      setEmpresaNombre(data.empresa_nombre || '')
+      const cargosRes = await fetch(`${API}/cargos`)
+      const lista = cargosRes.ok ? await cargosRes.json() : []
+      setCargos(Array.isArray(lista) ? lista : [])
+    } catch {
+      setError('No se pudo conectar con el servidor')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   async function handleRegistro() {
+    if (!empresaNombre) {
+      setError('Primero valide el código de acceso de su empresa'); return
+    }
     if (!form.nombres || !form.apellidos || !form.email || !form.cargo_id || !form.password) {
       setError('Completa todos los campos obligatorios'); return
-    }
-    if (contratoObligatorio && !form.contrato_id) {
-      setError('Debes seleccionar el contrato al que perteneces'); return
     }
     if (form.password !== form.confirmar) {
       setError('Las contraseñas no coinciden'); return
@@ -1228,12 +1247,12 @@ function ModalCrearCuenta({ t, onClose }) {
           apellidos: form.apellidos,
           email: form.email,
           cargo_id: parseInt(form.cargo_id),
-          contrato_id: form.contrato_id ? parseInt(form.contrato_id) : null,
+          codigo_acceso: codigo,
           password: form.password
         })
       })
       const data = await res.json()
-      if (!res.ok) { setError(data.detail || 'Error al registrar'); return }
+      if (!res.ok) { setError(typeof data.detail === 'string' ? data.detail : 'Error al registrar'); return }
       setSuccess(true)
     } catch {
       setError('No se pudo conectar con el servidor')
@@ -1265,56 +1284,60 @@ function ModalCrearCuenta({ t, onClose }) {
         <p style={{ color: t.textMuted, margin: '8px 0 0', fontSize: 'var(--cc-sm)' }}>Tu cuenta quedará pendiente de aprobación</p>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 16px' }}>
-        <Field label="NOMBRES *" t={t} placeholder="Juan Carlos" value={form.nombres} onChange={set('nombres')} />
-        <Field label="APELLIDOS *" t={t} placeholder="Rodríguez Pérez" value={form.apellidos} onChange={set('apellidos')} />
-      </div>
-
-      <Field label="CORREO ELECTRÓNICO *" t={t} type="email" placeholder="tu@correo.com" value={form.email} onChange={set('email')} />
-
-      <SelectField label="CARGO *" t={t} value={form.cargo_id} onChange={set('cargo_id')}>
-        <option value="">-- Selecciona tu cargo --</option>
-        {cargos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-      </SelectField>
-
-      {/* Contrato: obligatorio para todos excepto Desarrollador */}
-      <div style={{ marginBottom: '16px' }}>
-        <label style={{ fontSize: 'var(--cc-label)', fontWeight: '700', color: t.textMuted, letterSpacing: '1px', display: 'block', marginBottom: '6px' }}>
-          CONTRATO {contratoObligatorio ? '*' : '(opcional)'}
-        </label>
-        <select
-          value={form.contrato_id}
-          onChange={set('contrato_id')}
-          style={{
-            width: '100%', background: t.inputBg, border: `1.5px solid ${t.inputBorder}`,
-            borderRadius: '10px', padding: '11px 14px',
-            color: form.contrato_id ? t.text : t.textMuted,
-            fontSize: 'var(--cc-body)', outline: 'none', boxSizing: 'border-box', cursor: 'pointer'
-          }}
-        >
-          <option value="">-- Selecciona tu contrato --</option>
-          {contratos.map(c => <option key={c.id} value={c.id}>{c.numero}</option>)}
-        </select>
-        {contratoObligatorio && (
-          <p style={{ fontSize: 'var(--cc-label)', color: t.textMuted, margin: '5px 0 0' }}>
-            El administrador asignará tu rol al aprobar tu cuenta.
+      {!empresaNombre ? (
+        <>
+          <Field
+            label="CÓDIGO DE ACCESO *"
+            t={t}
+            placeholder="Ejemplo: K7MP-3QTW"
+            value={codigo}
+            autoCapitalize="characters"
+            onChange={e => setCodigo(e.target.value.toUpperCase())}
+            onKeyDown={e => e.key === 'Enter' && handleCodigo()}
+          />
+          {error && <div style={{ background: '#FEE2E2', color: '#DC2626', borderRadius: '8px', padding: '10px 14px', fontSize: 'var(--cc-sm)', marginBottom: '16px' }}>{error}</div>}
+          <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }}>
+            <button onClick={onClose} style={{ flex: 1, background: 'transparent', border: `1.5px solid ${t.border}`, borderRadius: '10px', padding: '12px', color: t.textMuted, fontSize: 'var(--cc-body)', cursor: 'pointer' }}>
+              Cancelar
+            </button>
+            <button onClick={handleCodigo} disabled={loading} style={{ flex: 2, background: t.primary, color: '#fff', border: 'none', borderRadius: '10px', padding: '12px', fontSize: 'var(--cc-body)', fontWeight: '700', cursor: loading ? 'wait' : 'pointer', opacity: loading ? 0.7 : 1 }}>
+              {loading ? 'Validando...' : 'Continuar'}
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p style={{ color: t.text, fontSize: 'var(--cc-body)', lineHeight: 1.5, margin: '0 0 16px' }}>
+            Te vas a registrar en {empresaNombre}
           </p>
-        )}
-      </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 16px' }}>
+            <Field label="NOMBRES *" t={t} placeholder="Juan Carlos" value={form.nombres} onChange={set('nombres')} />
+            <Field label="APELLIDOS *" t={t} placeholder="Rodríguez Pérez" value={form.apellidos} onChange={set('apellidos')} />
+          </div>
+          <Field label="CORREO ELECTRÓNICO *" t={t} type="email" placeholder="tu@correo.com" value={form.email} onChange={set('email')} />
+          <SelectField label="CARGO *" t={t} value={form.cargo_id} onChange={set('cargo_id')}>
+            <option value="">-- Selecciona tu cargo --</option>
+            {cargos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+          </SelectField>
+          <p style={{ fontSize: 'var(--cc-label)', color: t.textMuted, margin: '-8px 0 16px' }}>
+            El administrador asignará tu rol y tu contrato al aprobar tu cuenta.
+          </p>
 
-      <Field label="CONTRASEÑA *" t={t} type="password" placeholder="Mínimo 8 caracteres" value={form.password} onChange={set('password')} />
-      <Field label="CONFIRMAR CONTRASEÑA *" t={t} type="password" placeholder="Repite la contraseña" value={form.confirmar} onChange={set('confirmar')} />
+          <Field label="CONTRASEÑA *" t={t} type="password" placeholder="Mínimo 8 caracteres" value={form.password} onChange={set('password')} />
+          <Field label="CONFIRMAR CONTRASEÑA *" t={t} type="password" placeholder="Repite la contraseña" value={form.confirmar} onChange={set('confirmar')} />
 
-      {error && <div style={{ background: '#FEE2E2', color: '#DC2626', borderRadius: '8px', padding: '10px 14px', fontSize: 'var(--cc-sm)', marginBottom: '16px' }}>{error}</div>}
+          {error && <div style={{ background: '#FEE2E2', color: '#DC2626', borderRadius: '8px', padding: '10px 14px', fontSize: 'var(--cc-sm)', marginBottom: '16px' }}>{error}</div>}
 
-      <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }}>
-        <button onClick={onClose} style={{ flex: 1, background: 'transparent', border: `1.5px solid ${t.border}`, borderRadius: '10px', padding: '12px', color: t.textMuted, fontSize: 'var(--cc-body)', cursor: 'pointer' }}>
-          Cancelar
-        </button>
-        <button onClick={handleRegistro} disabled={loading} style={{ flex: 2, background: t.primary, color: '#fff', border: 'none', borderRadius: '10px', padding: '12px', fontSize: 'var(--cc-body)', fontWeight: '700', cursor: loading ? 'wait' : 'pointer', opacity: loading ? 0.7 : 1 }}>
-          {loading ? 'Registrando...' : 'Crear Cuenta'}
-        </button>
-      </div>
+          <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }}>
+            <button onClick={onClose} style={{ flex: 1, background: 'transparent', border: `1.5px solid ${t.border}`, borderRadius: '10px', padding: '12px', color: t.textMuted, fontSize: 'var(--cc-body)', cursor: 'pointer' }}>
+              Cancelar
+            </button>
+            <button onClick={handleRegistro} disabled={loading} style={{ flex: 2, background: t.primary, color: '#fff', border: 'none', borderRadius: '10px', padding: '12px', fontSize: 'var(--cc-body)', fontWeight: '700', cursor: loading ? 'wait' : 'pointer', opacity: loading ? 0.7 : 1 }}>
+              {loading ? 'Registrando...' : 'Crear Cuenta'}
+            </button>
+          </div>
+        </>
+      )}
     </Modal>
   )
 }
@@ -29766,6 +29789,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <ConsultaCodigoEmpresa t={t} usuario={usuario} />
       <AVI usuario={usuario} fontSize={fontSize}>
         <Dashboard t={t} activeTheme={activeTheme} themeMode={themeMode}
           onTheme={handleTheme} usuario={usuario} setUsuario={setUsuario} onLogout={handleLogout}

@@ -941,6 +941,11 @@ class UsuarioRegistro(BaseModel):
     cargo_id: int
     contrato_id: Optional[int] = None
     password: str
+    codigo_acceso: str
+
+
+class CodigoAccesoBody(BaseModel):
+    codigo: str
 
 class PerfilUpdate(BaseModel):
     """Actualización de perfil por el propio usuario (no modifica cargo, contrato ni email)."""
@@ -7192,7 +7197,7 @@ _CONTRATOS_SELECT_DETALLE = "*"
 
 
 @app.get("/contratos")
-def listar_contratos():
+def listar_contratos(current_user=Depends(get_current_user)):
     return supabase.table("contratos").select(_CONTRATOS_SELECT_LISTA).order("numero").execute().data
 
 
@@ -9144,22 +9149,80 @@ def _enviar_bienvenida_usuario_aprobado(
         _log_api.exception("bienvenida: error inesperado usuario_id=%s", usuario_id)
 
 
+def _origen_registro(request: Request) -> str:
+    return _client_ip(request) or "desconocido"
+
+
+def _empresa_por_codigo_o_error(request: Request, codigo: str) -> dict:
+    from registro_empresa import (
+        MSG_BLOQUEO,
+        MSG_CODIGO,
+        MSG_SQL,
+        buscar_empresa_por_codigo,
+        guardar_intento,
+        leer_intento,
+        limpiar_intentos,
+        origen_bloqueado,
+        siguiente_fallo,
+    )
+
+    origen = _origen_registro(request)
+    try:
+        intento = leer_intento(supabase, origen)
+    except Exception as exc:
+        _log_api.warning("registro: no se pudo leer el control de intentos: %s", exc)
+        raise HTTPException(status_code=503, detail=MSG_SQL)
+    if origen_bloqueado(intento):
+        raise HTTPException(status_code=429, detail=MSG_BLOQUEO)
+    try:
+        empresa = buscar_empresa_por_codigo(supabase, codigo)
+    except Exception as exc:
+        _log_api.warning("registro: no se pudo validar el código: %s", exc)
+        raise HTTPException(status_code=503, detail=MSG_SQL)
+    if not empresa:
+        try:
+            guardar_intento(supabase, origen, siguiente_fallo(intento))
+            intento = leer_intento(supabase, origen)
+        except Exception as exc:
+            _log_api.warning("registro: no se pudo registrar el intento fallido: %s", exc)
+        if origen_bloqueado(intento):
+            raise HTTPException(status_code=429, detail=MSG_BLOQUEO)
+        raise HTTPException(status_code=400, detail=MSG_CODIGO)
+    try:
+        limpiar_intentos(supabase, origen)
+    except Exception as exc:
+        _log_api.warning("registro: no se pudo limpiar el control de intentos: %s", exc)
+    return empresa
+
+
+@app.post("/usuarios/registro/codigo")
+def validar_codigo_registro(body: CodigoAccesoBody, request: Request):
+    empresa = _empresa_por_codigo_o_error(request, body.codigo)
+    return {"empresa_nombre": empresa.get("nombre") or ""}
+
+
 @app.post("/usuarios/registro")
-def registro_usuario(usuario: UsuarioRegistro):
+def registro_usuario(usuario: UsuarioRegistro, request: Request):
+    empresa = _empresa_por_codigo_o_error(request, usuario.codigo_acceso)
     existe = supabase.table("usuarios").select("id").eq("email", usuario.email).execute()
     if existe.data:
         raise HTTPException(status_code=400, detail="Este correo ya está registrado")
     hashed = hash_password(usuario.password)
-    result = supabase.table("usuarios").insert({
-        "nombre": usuario.nombre,
-        "apellidos": usuario.apellidos,
-        "email": usuario.email,
-        "password_hash": hashed,
-        "cargo_id": usuario.cargo_id,
-        "contrato_id": usuario.contrato_id,
-        "activo": False,
-        "estado": "pendiente"
-    }).execute()
+    try:
+        result = supabase.table("usuarios").insert({
+            "nombre": usuario.nombre,
+            "apellidos": usuario.apellidos,
+            "email": usuario.email,
+            "password_hash": hashed,
+            "cargo_id": usuario.cargo_id,
+            "contrato_id": None,
+            "empresa_id": empresa["id"],
+            "activo": False,
+            "estado": "pendiente"
+        }).execute()
+    except Exception as exc:
+        _log_api.warning("registro: no se pudo crear el usuario de empresa: %s", exc)
+        raise HTTPException(status_code=503, detail="No se pudo crear la cuenta. Inténtelo de nuevo.")
     nuevo = (result.data or [None])[0]
     if nuevo:
         _notificar_registro_usuario_pendiente(nuevo)

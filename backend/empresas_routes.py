@@ -10,6 +10,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from registro_empresa import codigo_unico
 from empresas_service import (
     contrato_publico,
     decidir_bienvenida,
@@ -276,15 +277,72 @@ def crear_empresa(body: EmpresaCreate, current_user=Depends(_dev())):
         "created_by": int(current_user["sub"]),
     }
     try:
+        payload["codigo_acceso"] = codigo_unico(_sb())
         created = _sb().table("empresas").insert(payload).execute().data or []
     except Exception as exc:
         msg = str(exc).lower()
-        if "empresas_nombre_uq" in msg or "duplicate" in msg:
+        if "empresas_nombre_uq" in msg or ("duplicate" in msg and "nombre" in msg):
             raise HTTPException(status_code=400, detail="Ya existe una empresa con ese nombre.")
+        if "codigo_acceso" in msg:
+            raise HTTPException(status_code=503, detail="Ejecute el script del código de acceso antes de crear empresas.")
         raise HTTPException(status_code=500, detail="No se pudo crear la empresa.")
     if not created:
         raise HTTPException(status_code=500, detail="No se pudo crear la empresa.")
     return created[0]
+
+
+@router.post("/admin/empresas/{empresa_id}/codigo-acceso")
+def generar_codigo_empresa(empresa_id: int, current_user=Depends(_dev())):
+    """Genera o regenera el código. El código anterior deja de servir. No cambia otros datos."""
+    _empresa_or_404(empresa_id)
+    try:
+        codigo = codigo_unico(_sb())
+        updated = (
+            _sb()
+            .table("empresas")
+            .update({"codigo_acceso": codigo})
+            .eq("id", int(empresa_id))
+            .execute()
+            .data
+            or []
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "codigo_acceso" in msg:
+            raise HTTPException(status_code=503, detail="Ejecute el script del código de acceso antes de generarlo.")
+        raise HTTPException(status_code=500, detail="No se pudo generar el código de acceso.")
+    if not updated:
+        raise HTTPException(status_code=500, detail="No se pudo generar el código de acceso.")
+    return {"id": int(empresa_id), "codigo_acceso": updated[0].get("codigo_acceso") or codigo}
+
+
+@router.get("/empresas/codigo-acceso-consulta")
+def consultar_codigo_empresa(current_user=Depends(_user())):
+    """El administrador designado ve el código de su empresa. No puede cambiarlo."""
+    uid = int(current_user["sub"])
+    try:
+        rows = (
+            _sb()
+            .table("empresas")
+            .select("nombre, codigo_acceso")
+            .eq("administrador_usuario_id", uid)
+            .execute()
+            .data
+            or []
+        )
+    except Exception as exc:
+        if "codigo_acceso" in str(exc).lower():
+            return {"empresas": []}
+        raise HTTPException(status_code=500, detail="No se pudo consultar el código de acceso.")
+    return {
+        "empresas": [
+            {"nombre": r.get("nombre") or "", "codigo_acceso": r.get("codigo_acceso") or ""}
+            for r in rows
+            if r.get("codigo_acceso")
+        ]
+    }
 
 
 @router.put("/admin/empresas/{empresa_id}")
