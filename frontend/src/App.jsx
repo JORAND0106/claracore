@@ -40,6 +40,22 @@ import ModuloContabilidad from './ModuloContabilidad'
 import InformePeriodicoModal from './components/InformePeriodicoModal'
 import MatrizValidacionSicoePanel from './components/MatrizValidacionSicoePanel'
 import { useInformePeriodicoReminder } from './hooks/useInformePeriodicoReminder'
+import {
+  SESSION_ACTIVITY_CHANNEL,
+  SESSION_INACTIVITY_LOGOUT_MSG,
+  SESSION_LOGOUT_KEY,
+  SESSION_REFRESH_AFTER_MS,
+  SESSION_WARN_BEFORE_MS,
+  clearSharedLastActivity,
+  inactivityPhase,
+  inactivityWarningMessage,
+  isInactivityWarningMessage,
+  publishSessionActivity,
+  publishSessionLogout,
+  readSharedLastActivityMs,
+  sharedInactiveMs,
+  withSessionRefreshLock,
+} from './session/sessionInactivity'
 import { useWebPushSubscription } from './hooks/useWebPushSubscription'
 import { BookOpen, Menu, Trash2, X } from 'lucide-react'
 import PerfilUsuarioModal from './PerfilUsuarioModal'
@@ -946,25 +962,24 @@ function getAuthStorage() {
 }
 
 function readSessionLastActivityMs() {
-  const raw =
-    localStorage.getItem(SESSION_LAST_ACTIVITY_KEY) ||
-    sessionStorage.getItem(SESSION_LAST_ACTIVITY_KEY)
-  const n = raw != null ? Number(raw) : NaN
-  return Number.isFinite(n) ? n : null
+  return readSharedLastActivityMs()
 }
 
 function touchSessionActivity(ts = Date.now()) {
   if (!getToken()) return
-  getAuthStorage().setItem(SESSION_LAST_ACTIVITY_KEY, String(ts))
+  publishSessionActivity(ts)
+}
+
+function clearSessionLogoutSignal() {
+  try { localStorage.removeItem(SESSION_LOGOUT_KEY) } catch { /* ignore */ }
 }
 
 function clearSessionCredentials() {
   localStorage.removeItem('cc_token')
   localStorage.removeItem('cc_usuario')
-  localStorage.removeItem(SESSION_LAST_ACTIVITY_KEY)
+  clearSharedLastActivity()
   sessionStorage.removeItem('cc_token')
   sessionStorage.removeItem('cc_usuario')
-  sessionStorage.removeItem(SESSION_LAST_ACTIVITY_KEY)
   olvidarTokenUi()
   olvidarPantalla()
   olvidarBorradoresCaja()
@@ -1119,6 +1134,7 @@ function ModalLogin({ t, onClose, onLoginOk, onForgot }) {
       const storage = mantener ? localStorage : sessionStorage
       storage.setItem('cc_token', data.access_token)
       storage.setItem('cc_usuario', JSON.stringify(data.usuario))
+      clearSessionLogoutSignal()
       touchSessionActivity()
       onLoginOk(data.usuario, data.access_token)
     } catch {
@@ -28894,9 +28910,19 @@ export default function App() {
   const usuarioRef = useRef(usuario)
   const lastActivityRef = useRef(readSessionLastActivityMs() ?? Date.now())
   const INACTIVITY_LIMIT = SESSION_INACTIVITY_MS
-  const WARN_BEFORE     = 5  * 60 * 1000        // avisar 5 min antes
-  const REFRESH_INTERVAL = 50 * 60 * 1000       // renovar token a los 50 min de actividad
+  const WARN_BEFORE     = SESSION_WARN_BEFORE_MS
+  const REFRESH_INTERVAL = SESSION_REFRESH_AFTER_MS
   const lastActivityPersistRef = useRef(0)
+  const inactivityLogoutRef = useRef(false)
+
+  const aplicarCierreInactividadDesdeOtraPestana = () => {
+    if (inactivityLogoutRef.current) return
+    inactivityLogoutRef.current = true
+    try { sicoeNuevoReporteRequestFlush() } catch { /* noop */ }
+    clearSessionCredentials()
+    setUsuario(null)
+    setBannerMsg(SESSION_INACTIVITY_LOGOUT_MSG)
+  }
 
   useEffect(() => { usuarioRef.current = usuario }, [usuario])
 
@@ -28957,24 +28983,58 @@ export default function App() {
     return () => { cancelled = true }
   }, [usuario?.id])
 
-  // Rastrear actividad del usuario (memoria + storage para reabrir pestaña).
+  // Actividad real compartida entre pestañas. Las peticiones automáticas no pasan por aquí.
   // Incluye touch/pointer (iPad): dibujar en el esquema no dispara mousemove/click.
   useEffect(() => {
     if (!usuario) return
+    inactivityLogoutRef.current = false
+    const syncFromShared = () => {
+      const shared = readSessionLastActivityMs()
+      if (shared != null) lastActivityRef.current = shared
+      if (shared != null && Date.now() - shared < INACTIVITY_LIMIT - WARN_BEFORE) {
+        setBannerMsg((prev) => (isInactivityWarningMessage(prev) ? null : prev))
+      }
+    }
     const touch = () => {
       const now = Date.now()
       lastActivityRef.current = now
-      if (now - lastActivityPersistRef.current >= 15000) {
+      const avisoVisible = now - (readSessionLastActivityMs() ?? now) >= INACTIVITY_LIMIT - WARN_BEFORE
+      if (avisoVisible || now - lastActivityPersistRef.current >= 2000) {
         lastActivityPersistRef.current = now
         touchSessionActivity(now)
       }
+      setBannerMsg((prev) => (isInactivityWarningMessage(prev) ? null : prev))
     }
-    touch()
+    if (readSessionLastActivityMs() == null) touch()
+    else syncFromShared()
     const flush = () => touchSessionActivity(lastActivityRef.current)
+    const cerrarSiVencioEnSegundoPlano = () => {
+      syncFromShared()
+      if (shouldKeepSessionAliveForEsquema() || isEsquemaEditorOpen()) return
+      if (inactivityPhase(sharedInactiveMs(), INACTIVITY_LIMIT, WARN_BEFORE) === 'expired') {
+        publishSessionLogout('inactivity')
+        aplicarCierreInactividadDesdeOtraPestana()
+      }
+    }
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flush()
-      else touch()
+      else cerrarSiVencioEnSegundoPlano()
     }
+    const onStorage = (e) => {
+      if (e.key === SESSION_LAST_ACTIVITY_KEY) syncFromShared()
+      if (e.key === SESSION_LOGOUT_KEY && e.newValue) {
+        aplicarCierreInactividadDesdeOtraPestana()
+      }
+    }
+    let channel = null
+    try {
+      channel = new BroadcastChannel(SESSION_ACTIVITY_CHANNEL)
+      channel.onmessage = (ev) => {
+        const type = ev?.data?.type
+        if (type === 'activity') syncFromShared()
+        if (type === 'logout') aplicarCierreInactividadDesdeOtraPestana()
+      }
+    } catch { channel = null }
     window.addEventListener('mousemove', touch)
     window.addEventListener('keydown', touch)
     window.addEventListener('click', touch)
@@ -28982,6 +29042,7 @@ export default function App() {
     window.addEventListener('touchstart', touch, { passive: true })
     window.addEventListener('pointerdown', touch, { passive: true })
     window.addEventListener('pagehide', flush)
+    window.addEventListener('storage', onStorage)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       window.removeEventListener('mousemove', touch)
@@ -28991,7 +29052,9 @@ export default function App() {
       window.removeEventListener('touchstart', touch)
       window.removeEventListener('pointerdown', touch)
       window.removeEventListener('pagehide', flush)
+      window.removeEventListener('storage', onStorage)
       document.removeEventListener('visibilitychange', onVisibility)
+      try { channel?.close() } catch { /* noop */ }
     }
   }, [usuario])
 
@@ -29025,59 +29088,65 @@ export default function App() {
         touchSessionActivity(lastActivityRef.current)
       }
 
-      const inactivo = Date.now() - lastActivityRef.current
+      const shared = readSessionLastActivityMs()
+      if (shared != null) lastActivityRef.current = shared
+      const inactivo = shared != null ? sharedInactiveMs() : (Date.now() - lastActivityRef.current)
+      const fase = inactivityPhase(inactivo, INACTIVITY_LIMIT, WARN_BEFORE)
 
-      // Cerrar sesión por inactividad
-      if (inactivo >= INACTIVITY_LIMIT) {
+      // Cerrar sesión por inactividad real compartida entre pestañas
+      if (fase === 'expired') {
         if (shouldKeepSessionAliveForEsquema() || isEsquemaEditorOpen()) {
           lastActivityRef.current = Date.now()
           return
         }
         clearInterval(id)
-        // Flush borrador local de «Nuevo reporte» antes de desmontar (pérdida de datos en campo).
+        inactivityLogoutRef.current = true
         try { sicoeNuevoReporteRequestFlush() } catch { /* noop */ }
+        publishSessionLogout('inactivity')
         clearSessionCredentials()
         setUsuario(null)
-        setBannerMsg(
-          '🔒 Sesión cerrada por inactividad. Si tenías un reporte en captura, se guardó como borrador: retómelo desde la lista de reportes (estado Borrador). «+ Nuevo reporte» abre siempre uno vacío.',
-        )
+        setBannerMsg(SESSION_INACTIVITY_LOGOUT_MSG)
         return
       }
 
-      // Advertir 5 min antes — y forzar flush del borrador local por si el usuario no alcanza a guardar.
-      if (inactivo >= INACTIVITY_LIMIT - WARN_BEFORE) {
+      if (fase === 'warn') {
         try { sicoeNuevoReporteRequestFlush() } catch { /* noop */ }
         const mins = Math.ceil((INACTIVITY_LIMIT - inactivo) / 60000)
-        setBannerMsg(
-          `⚠️ Tu sesión expirará en ${mins} minuto${mins !== 1 ? 's' : ''} por inactividad. Guarde el reporte ahora; hay autoguardado local en este dispositivo.`,
-        )
+        setBannerMsg(inactivityWarningMessage(mins))
+      } else {
+        setBannerMsg((prev) => (isInactivityWarningMessage(prev) ? null : prev))
       }
 
-      // Renovar token si el usuario ha estado activo (inactivo < 50 min)
+      // Renovar token solo si hubo actividad real reciente. Una pestaña a la vez.
       if (inactivo < REFRESH_INTERVAL) {
         try {
-          const refreshRes = await fetch(`${API}/auth/refresh`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` }
-          })
-          if (refreshRes.ok) {
-            const { access_token } = await refreshRes.json()
-            const storage = localStorage.getItem('cc_token') ? localStorage : sessionStorage
-            storage.setItem('cc_token', access_token)
-          } else if (refreshRes.status === 401) {
-            // Con esquema abierto: no tumbar la ventana; el borrador ya está en dispositivo.
-            if (shouldKeepSessionAliveForEsquema() || isEsquemaEditorOpen()) {
-              console.warn('[ClaraCore] refresh 401 con esquema abierto: se conserva la ventana y el borrador local')
-              return
+          await withSessionRefreshLock(async () => {
+            const tokenAhora = getToken()
+            if (!tokenAhora) return
+            const refreshRes = await fetch(`${API}/auth/refresh`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${tokenAhora}` }
+            })
+            if (refreshRes.ok) {
+              const { access_token } = await refreshRes.json()
+              const storage = localStorage.getItem('cc_token') ? localStorage : sessionStorage
+              storage.setItem('cc_token', access_token)
+            } else if (refreshRes.status === 401) {
+              if (shouldKeepSessionAliveForEsquema() || isEsquemaEditorOpen()) {
+                console.warn('[ClaraCore] refresh 401 con esquema abierto: se conserva la ventana y el borrador local')
+                return
+              }
+              // Otra pestaña pudo renovar el token mientras esta esperaba.
+              const vigente = getToken()
+              if (vigente && vigente !== tokenAhora) return
+              try { sicoeNuevoReporteRequestFlush() } catch { /* noop */ }
+              clearSessionCredentials()
+              setUsuario(null)
+              setBannerMsg(
+                '🔒 Tu sesión expiró. Si tenías un reporte en captura, se guardó un borrador local; al iniciar sesión y abrir «Nuevo reporte» podrá recuperarlo.',
+              )
             }
-            try { sicoeNuevoReporteRequestFlush() } catch { /* noop */ }
-            clearSessionCredentials()
-            setUsuario(null)
-            setBannerMsg(
-              '🔒 Tu sesión expiró. Si tenías un reporte en captura, se guardó un borrador local; al iniciar sesión y abrir «Nuevo reporte» podrá recuperarlo.',
-            )
-            return
-          }
+          })
         } catch { /* silencioso */ }
       }
 
