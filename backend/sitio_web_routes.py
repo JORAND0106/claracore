@@ -34,6 +34,7 @@ class ConfigIn(BaseModel):
     video_publicado: bool | None = None
     tipografia: dict | None = None
     tipografia_borrador: dict | None = None
+    etiquetas: dict | None = None
 
 
 class SliderIn(BaseModel):
@@ -161,6 +162,20 @@ async def sitio_web_subir_medio_video(file: UploadFile = File(...), _user=Depend
     try:
         raw = await file.read()
         return svc.subir_video(raw, file.content_type or "")
+    except Exception as exc:
+        raise _http(exc)
+
+
+class RedactarIn(BaseModel):
+    texto: str
+    modo: str | None = "mejorar"
+    indicacion: str | None = ""
+
+
+@router.post("/admin/redactar")
+def sitio_web_redactar(body: RedactarIn, _user=Depends(_dev)):
+    try:
+        return {"propuesta": svc.redactar_texto(body.texto, body.modo or "mejorar", body.indicacion or "")}
     except Exception as exc:
         raise _http(exc)
 

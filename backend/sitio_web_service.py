@@ -46,6 +46,7 @@ CONFIG_CAMPOS = (
     "video_publicado",
     "og_image_url",
     "tipografia",
+    "etiquetas",
 )
 
 NIVELES_TIPO = ("muy_pequeno", "pequeno", "mediano", "grande", "muy_grande")
@@ -78,6 +79,7 @@ SEMILLA = {
         "video_publicado": False,
         "og_image_url": "",
         "tipografia": dict(TIPOGRAFIA_DEFAULT),
+        "etiquetas": {},
     },
     "slider": [],
     "servicios": [
@@ -131,6 +133,7 @@ def contenido_publico() -> dict:
             config["video_poster_url"] = ""
         config["video_publicado"] = bool(config.get("video_publicado"))
         config["tipografia"] = normalizar_tipografia(config_rows[0].get("tipografia"))
+        config["etiquetas"] = normalizar_etiquetas(config_rows[0].get("etiquetas"))
         slider = [
             {"id": r["id"], "url": r.get("url"), "thumb_url": r.get("thumb_url"), "texto": r.get("texto") or "", "orden": r.get("orden") or 0}
             for r in _publicado(_rows("sitio_web_slider"))
@@ -217,8 +220,10 @@ def guardar_config(cambios: dict) -> dict:
         payload["tipografia"] = normalizar_tipografia(payload["tipografia"])
     if "tipografia_borrador" in cambios:
         payload["tipografia_borrador"] = normalizar_tipografia(cambios.get("tipografia_borrador"))
+    if "etiquetas" in payload:
+        payload["etiquetas"] = normalizar_etiquetas(payload.get("etiquetas"))
     for k, v in list(payload.items()):
-        if k not in ("clientes_activo", "video_publicado", "tipografia", "tipografia_borrador"):
+        if k not in ("clientes_activo", "video_publicado", "tipografia", "tipografia_borrador", "etiquetas"):
             payload[k] = "" if v is None else str(v).strip()
     payload["updated_at"] = _ahora()
     existente = _sb().table("sitio_web_config").select("id").eq("id", 1).limit(1).execute().data or []
@@ -545,6 +550,93 @@ def publicar_borrador(borrador: dict) -> dict:
     )
     descartar_borrador()
     return contenido_admin()
+
+
+ETIQUETAS_TEXTO = (
+    "saltar", "btn_crear", "btn_ingresar", "franja_kicker", "empresa_kicker", "empresa_titulo",
+    "mision_kicker", "mision_titulo", "vision_kicker", "vision_titulo", "servicios_kicker",
+    "servicios_titulo", "ver_detalle", "mosaico_kicker", "mosaico_titulo", "clientes_kicker",
+    "clientes_titulo", "contacto_kicker", "contacto_titulo", "cierre_kicker", "cierre_titulo",
+    "cierre_texto", "video_vacio", "detalle_kicker",
+)
+SECCIONES_OCULTAS = (
+    "ocultar_franja", "ocultar_empresa", "ocultar_proposito", "ocultar_servicios",
+    "ocultar_mosaico", "ocultar_contacto", "ocultar_cierre",
+)
+
+
+def normalizar_etiquetas(valor: Any) -> dict:
+    src = valor
+    if isinstance(src, str):
+        try:
+            import json
+            src = json.loads(src)
+        except Exception:
+            src = {}
+    if not isinstance(src, dict):
+        return {}
+    out = {}
+    for clave in ETIQUETAS_TEXTO:
+        texto = str(src.get(clave) or "").strip()
+        if texto:
+            out[clave] = texto[:400]
+    for clave in SECCIONES_OCULTAS:
+        if src.get(clave) is True:
+            out[clave] = True
+    return out
+
+
+def redactar_texto(texto: str, modo: str, indicacion: str = "") -> str:
+    import os
+    import httpx
+
+    original = (texto or "").strip()
+    if not original:
+        raise ValueError("No hay texto para redactar.")
+    if len(original) > 8000:
+        raise ValueError("El texto es demasiado largo para redactarlo.")
+    api_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
+    if not api_key:
+        raise ValueError("La redacción con IA no está disponible en este momento.")
+    instrucciones = {
+        "mejorar": "Mejora la redacción sin cambiar el sentido.",
+        "corto": "Haz el texto más corto, sin perder el sentido.",
+        "formal": "Haz el texto más formal, sin cambiar el sentido.",
+    }
+    pedido = instrucciones.get(modo) or instrucciones["mejorar"]
+    extra = (indicacion or "").strip()
+    prompt = (
+        "Eres editor en español de la página institucional de ClaraCore, una empresa de tecnología para contratos de construcción. "
+        "Conserva el tono institucional, el idioma español y el sentido. No inventes datos, cifras, clientes ni servicios. "
+        "Devuelve solo el texto propuesto, sin comillas ni explicaciones.\n"
+        f"Pedido: {pedido}\n"
+    )
+    if extra:
+        prompt += f"Indicación adicional: {extra[:400]}\n"
+    prompt += "\nTexto original:\n" + original
+    try:
+        res = httpx.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            },
+            json={
+                "model": "claude-haiku-4-5",
+                "max_tokens": 1200,
+                "messages": [{"role": "user", "content": prompt}],
+            },
+            timeout=40,
+        )
+        res.raise_for_status()
+        partes = res.json().get("content") or []
+        propuesto = "".join(p.get("text") or "" for p in partes if isinstance(p, dict)).strip()
+    except Exception as exc:
+        raise ValueError("La IA no respondió. El texto original se conserva.") from exc
+    if not propuesto:
+        raise ValueError("La IA no devolvió una propuesta. El texto original se conserva.")
+    return propuesto
 
 
 def texto_limpio(valor: Any, max_len: int = 4000) -> str:

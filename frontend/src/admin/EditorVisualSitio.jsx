@@ -2,7 +2,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE } from "../apiBase";
 import PaginaInstitucional from "../public/PaginaInstitucional";
 import { CAMPOS_TIPO, NIVELES_TIPO, normalizarTipografia } from "../public/sitioTipografia";
+import { ETIQUETAS_DEFAULT, SECCIONES, textoEtiqueta } from "../public/sitioEtiquetas";
 import { tFrom } from "../theme/adminPanelTheme";
+import {
+  Search,
+  ClipboardList,
+  Monitor,
+  Tablet,
+  Smartphone,
+  Undo2,
+  Redo2,
+  RotateCcw,
+  Save,
+} from "lucide-react";
 
 const TEXTOS = {
   portada_kicker: "Antetítulo de portada",
@@ -84,6 +96,8 @@ export default function EditorVisualSitio({ token, theme, t: tProp, onUsarFormul
   const [publicado, setPublicado] = useState(null);
   const [borrador, setBorrador] = useState(null);
   const [historial, setHistorial] = useState([]);
+  const [rehacerPila, setRehacerPila] = useState([]);
+  const [nombreBoton, setNombreBoton] = useState("");
   const [seleccion, setSeleccion] = useState("");
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -114,6 +128,7 @@ export default function EditorVisualSitio({ token, theme, t: tProp, onUsarFormul
     setPublicado(base);
     setBorrador(data.borrador ? copia(data.borrador) : copia(base));
     setHistorial([]);
+    setRehacerPila([]);
   }
 
   useEffect(() => {
@@ -137,6 +152,7 @@ export default function EditorVisualSitio({ token, theme, t: tProp, onUsarFormul
   function cambiar(mutador) {
     setBorrador((prev) => {
       setHistorial((h) => [...h.slice(-29), copia(prev)]);
+      setRehacerPila([]);
       const next = copia(prev);
       mutador(next);
       return next;
@@ -147,8 +163,23 @@ export default function EditorVisualSitio({ token, theme, t: tProp, onUsarFormul
     setHistorial((h) => {
       if (!h.length) return h;
       const ultimo = h[h.length - 1];
-      setBorrador(ultimo);
+      setBorrador((actual) => {
+        setRehacerPila((r) => [...r, copia(actual)]);
+        return ultimo;
+      });
       return h.slice(0, -1);
+    });
+  }
+
+  function rehacer() {
+    setRehacerPila((r) => {
+      if (!r.length) return r;
+      const siguiente = r[r.length - 1];
+      setBorrador((actual) => {
+        setHistorial((h) => [...h, copia(actual)]);
+        return siguiente;
+      });
+      return r.slice(0, -1);
     });
   }
 
@@ -172,7 +203,7 @@ export default function EditorVisualSitio({ token, theme, t: tProp, onUsarFormul
   }
 
   async function descartar() {
-    if (sucio && !window.confirm("¿Descartar los cambios que todavía no ha publicado?")) return;
+    if (!window.confirm("¿Volver a lo publicado? Se elimina todo el borrador y el editor queda como la página pública.")) return;
     setBusy(true);
     try {
       const res = await fetch(`${API_BASE}/sitio-web/admin/descartar`, { method: "POST", headers: authHeaders(token, false) });
@@ -219,28 +250,40 @@ export default function EditorVisualSitio({ token, theme, t: tProp, onUsarFormul
   return (
     <div style={{ display: "grid", gap: 10 }}>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-        <button type="button" style={{ ...btn, background: t.primary, color: "#fff" }} disabled={busy || !sucio} onClick={publicar}>Guardar y publicar</button>
-        <button type="button" style={btn} disabled={busy || !historial.length} onClick={deshacer}>Deshacer</button>
-        <button type="button" style={btn} disabled={busy} onClick={descartar}>Descartar cambios</button>
-        <button type="button" style={btn} onClick={() => setSeoAbierto(true)}>Buscadores y al compartir</button>
-        <button type="button" style={btn} onClick={() => {
-          if (sucio && !window.confirm("Hay cambios sin publicar. ¿Abrir los formularios de todos modos?")) return;
-          onUsarFormularios();
-        }}>Formularios</button>
-        {["computador", "tableta", "celular"].map((id) => (
-          <button key={id} type="button" style={{ ...btn, background: ancho === id ? t.primary : t.bgCard, color: ancho === id ? "#fff" : t.text }} onClick={() => setAncho(id)}>
-            {id === "computador" ? "Computador" : id === "tableta" ? "Tableta" : "Celular"}
-          </button>
-        ))}
-        {[["light", "Claro"], ["dark", "Oscuro"], ["auto", "Automático"], ["rest", "Descanso"]].map(([id, label]) => (
-          <button key={id} type="button" style={{ ...btn, background: temaVista === id ? t.primary : t.bgCard, color: temaVista === id ? "#fff" : t.text }} onClick={() => setTemaVista(id)}>
-            {label}
-          </button>
-        ))}
+        <GrupoBarra t={t}>
+          <BotonBarra t={t} btn={btn} icono={Save} nombre="Publicar" texto="Publicar" principal disabled={busy || !sucio} onClick={publicar} onNombre={setNombreBoton} />
+        </GrupoBarra>
+        <GrupoBarra t={t}>
+          <BotonBarra t={t} btn={btn} icono={Undo2} nombre="Deshacer el último cambio" disabled={busy || !historial.length} onClick={deshacer} onNombre={setNombreBoton} />
+          <BotonBarra t={t} btn={btn} icono={Redo2} nombre="Rehacer el cambio deshecho" disabled={busy || !rehacerPila.length} onClick={rehacer} onNombre={setNombreBoton} />
+          <BotonBarra t={t} btn={btn} icono={RotateCcw} nombre="Volver a lo publicado" texto="Publicado" disabled={busy} onClick={descartar} onNombre={setNombreBoton} />
+        </GrupoBarra>
+        <GrupoBarra t={t}>
+          <BotonBarra t={t} btn={btn} icono={Search} nombre="Buscadores y al compartir" onClick={() => setSeoAbierto(true)} onNombre={setNombreBoton} />
+          <BotonBarra t={t} btn={btn} icono={ClipboardList} nombre="Formularios de respaldo" onClick={() => {
+            if (sucio && !window.confirm("Hay cambios sin publicar. ¿Abrir los formularios de todos modos?")) return;
+            onUsarFormularios();
+          }} onNombre={setNombreBoton} />
+        </GrupoBarra>
+        <GrupoBarra t={t}>
+          <BotonBarra t={t} btn={btn} icono={Monitor} nombre="Computador" activo={ancho === "computador"} onClick={() => setAncho("computador")} onNombre={setNombreBoton} />
+          <BotonBarra t={t} btn={btn} icono={Tablet} nombre="Tableta" activo={ancho === "tableta"} onClick={() => setAncho("tableta")} onNombre={setNombreBoton} />
+          <BotonBarra t={t} btn={btn} icono={Smartphone} nombre="Celular" activo={ancho === "celular"} onClick={() => setAncho("celular")} onNombre={setNombreBoton} />
+        </GrupoBarra>
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "var(--cc-sm)", color: t.text }}>
+          Tema
+          <select value={temaVista} onChange={(e) => setTemaVista(e.target.value)} style={{ ...btn, minHeight: 40 }}>
+            <option value="light">Claro</option>
+            <option value="dark">Oscuro</option>
+            <option value="auto">Automático</option>
+            <option value="rest">Descanso</option>
+          </select>
+        </label>
       </div>
-      <p style={{ margin: 0, color: t.textMuted, fontSize: "var(--cc-sm)" }}>
-        Toque un texto, una foto, el video, un servicio, un contacto o un logo para editarlo. El público sigue viendo la versión publicada hasta que pulse Guardar y publicar.
-        {sucio ? " Hay cambios sin publicar." : " No hay cambios pendientes."}
+      {nombreBoton ? <p style={{ margin: 0, color: t.primary, fontSize: "var(--cc-sm)", fontWeight: 700 }}>{nombreBoton}</p> : null}
+      <p style={{ margin: 0, color: sucio ? "#9A3412" : t.textMuted, fontSize: "var(--cc-sm)", fontWeight: sucio ? 800 : 400 }}>
+        {sucio ? "Hay cambios sin publicar. El público todavía ve la versión anterior." : "No hay cambios pendientes."}
+        {" "}Deshacer retrocede un cambio. Volver a lo publicado borra todo el borrador.
       </p>
       {msg && (
         <div style={{ padding: "8px 10px", borderRadius: 8, background: msg.type === "error" ? "#FEE2E2" : "#DCFCE7", color: msg.type === "error" ? "#991B1B" : "#166534", fontSize: "var(--cc-sm)" }}>
@@ -271,6 +314,7 @@ export default function EditorVisualSitio({ token, theme, t: tProp, onUsarFormul
           cambiar={cambiar}
           subir={subir}
           siguienteId={siguienteId}
+          token={token}
           onCerrar={() => setSeleccion("")}
         />
       </div>
@@ -284,6 +328,7 @@ export default function EditorVisualSitio({ token, theme, t: tProp, onUsarFormul
             <label style={{ fontSize: "var(--cc-sm)" }}>Descripción
               <textarea value={borrador.config.seo_descripcion || ""} onChange={(e) => cambiar((b) => { b.config.seo_descripcion = e.target.value; })} rows={3} style={campo(t)} />
             </label>
+            <RedaccionIA t={t} btn={btn} token={token} texto={borrador.config.seo_descripcion || ""} onAceptar={(texto) => cambiar((b) => { b.config.seo_descripcion = texto; })} />
             <label style={{ fontSize: "var(--cc-sm)" }}>Imagen al compartir
               <input type="file" accept="image/jpeg,image/png,image/webp" onChange={async (e) => {
                 const file = e.target.files?.[0];
@@ -309,7 +354,90 @@ function campo(t) {
   return { width: "100%", boxSizing: "border-box", marginTop: 4, border: `1px solid ${t.border}`, borderRadius: 8, padding: 8, background: t.inputBg || t.bg, color: t.text, fontSize: "var(--cc-body)" };
 }
 
-function PanelEdicion({ t, btn, seleccion, borrador, cambiar, subir, siguienteId, onCerrar }) {
+function GrupoBarra({ t, children }) {
+  return <div style={{ display: "inline-flex", gap: 4, padding: 3, border: `1px solid ${t.border}`, borderRadius: 10, background: t.bg }}>{children}</div>;
+}
+
+function BotonBarra({ t, btn, icono: Icono, nombre, texto, principal, activo, disabled, onClick, onNombre }) {
+  return (
+    <button
+      type="button"
+      title={nombre}
+      aria-label={nombre}
+      disabled={disabled}
+      onClick={() => { onNombre(nombre); onClick(); }}
+      style={{
+        ...btn,
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 6,
+        background: principal || activo ? t.primary : t.bgCard,
+        color: principal || activo ? "#fff" : t.text,
+        opacity: disabled ? 0.5 : 1,
+      }}
+    >
+      <Icono size={16} aria-hidden="true" />
+      {texto ? <span>{texto}</span> : null}
+    </button>
+  );
+}
+
+function RedaccionIA({ t, btn, token, texto, onAceptar }) {
+  const [modo, setModo] = useState("mejorar");
+  const [indicacion, setIndicacion] = useState("");
+  const [propuesta, setPropuesta] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function pedir() {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/sitio-web/admin/redactar`, {
+        method: "POST",
+        headers: authHeaders(token),
+        body: JSON.stringify({ texto, modo, indicacion }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "La IA no respondió. El texto original se conserva.");
+      setPropuesta(body.propuesta || "");
+    } catch (e) {
+      setPropuesta("");
+      setError(e.message || "La IA no respondió. El texto original se conserva.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ display: "grid", gap: 6, borderTop: `1px solid ${t.border}`, paddingTop: 8 }}>
+      <strong style={{ fontSize: "var(--cc-sm)" }}>Redacción con IA</strong>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {[["mejorar", "Mejorar"], ["corto", "Más corto"], ["formal", "Más formal"]].map(([id, label]) => (
+          <button key={id} type="button" style={{ ...btn, background: modo === id ? t.primary : t.bgCard, color: modo === id ? "#fff" : t.text }} onClick={() => setModo(id)}>{label}</button>
+        ))}
+      </div>
+      <input value={indicacion} onChange={(e) => setIndicacion(e.target.value)} placeholder="Indicación opcional" style={campo(t)} />
+      <button type="button" style={btn} disabled={busy || !texto.trim()} onClick={pedir}>{busy ? "Redactando…" : "Pedir propuesta"}</button>
+      {error ? <p style={{ margin: 0, color: "#991B1B", fontSize: "var(--cc-sm)" }}>{error}</p> : null}
+      {propuesta ? (
+        <div style={{ display: "grid", gap: 6 }}>
+          <p style={{ margin: 0, fontSize: "var(--cc-sm)", color: t.textMuted }}>Original</p>
+          <p style={{ margin: 0, fontSize: "var(--cc-sm)", whiteSpace: "pre-wrap" }}>{texto}</p>
+          <p style={{ margin: 0, fontSize: "var(--cc-sm)", color: t.textMuted }}>Propuesta</p>
+          <p style={{ margin: 0, fontSize: "var(--cc-sm)", whiteSpace: "pre-wrap" }}>{propuesta}</p>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button type="button" style={{ ...btn, background: t.primary, color: "#fff" }} onClick={() => { onAceptar(propuesta); setPropuesta(""); }}>Aceptar</button>
+            <button type="button" style={btn} onClick={() => setPropuesta("")}>Descartar</button>
+            <button type="button" style={btn} disabled={busy} onClick={pedir}>Otra versión</button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function PanelEdicion({ t, btn, seleccion, borrador, cambiar, subir, siguienteId, token, onCerrar }) {
   if (!seleccion) {
     return <aside style={{ border: `1px solid ${t.border}`, borderRadius: 12, padding: 12, color: t.textMuted, fontSize: "var(--cc-sm)" }}>Toque un elemento de la página para editarlo aquí.</aside>;
   }
@@ -326,9 +454,46 @@ function PanelEdicion({ t, btn, seleccion, borrador, cambiar, subir, siguienteId
         <button type="button" style={btn} onClick={onCerrar}>Cerrar</button>
       </div>
       {TEXTOS[seleccion] && (
-        <label style={{ fontSize: "var(--cc-sm)" }}>{TEXTOS[seleccion]}
-          <textarea value={borrador.config[seleccion] || ""} onChange={(e) => cambiar((b) => { b.config[seleccion] = e.target.value; })} rows={4} style={campo(t)} />
-        </label>
+        <>
+          <label style={{ fontSize: "var(--cc-sm)" }}>{TEXTOS[seleccion]}
+            <textarea value={borrador.config[seleccion] || ""} onChange={(e) => cambiar((b) => { b.config[seleccion] = e.target.value; })} rows={4} style={campo(t)} />
+          </label>
+          <RedaccionIA t={t} btn={btn} token={token} texto={borrador.config[seleccion] || ""} onAceptar={(texto) => cambiar((b) => { b.config[seleccion] = texto; })} />
+        </>
+      )}
+      {seleccion.startsWith("etiqueta:") && (
+        <>
+          <label style={{ fontSize: "var(--cc-sm)" }}>Texto de la página
+            <textarea
+              value={textoEtiqueta(borrador.config.etiquetas, seleccion.slice(9))}
+              onChange={(e) => cambiar((b) => { b.config.etiquetas = { ...(b.config.etiquetas || {}), [seleccion.slice(9)]: e.target.value }; })}
+              rows={3}
+              style={campo(t)}
+            />
+          </label>
+          <button type="button" style={btn} onClick={() => cambiar((b) => {
+            const next = { ...(b.config.etiquetas || {}) };
+            delete next[seleccion.slice(9)];
+            b.config.etiquetas = next;
+          })}>Restaurar texto original</button>
+          <RedaccionIA
+            t={t}
+            btn={btn}
+            token={token}
+            texto={textoEtiqueta(borrador.config.etiquetas, seleccion.slice(9))}
+            onAceptar={(texto) => cambiar((b) => { b.config.etiquetas = { ...(b.config.etiquetas || {}), [seleccion.slice(9)]: texto }; })}
+          />
+          {SECCIONES.map((seccion) => (
+            <label key={seccion.id} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: "var(--cc-sm)" }}>
+              <input
+                type="checkbox"
+                checked={borrador.config.etiquetas?.[seccion.id] !== true}
+                onChange={(e) => cambiar((b) => { b.config.etiquetas = { ...(b.config.etiquetas || {}), [seccion.id]: !e.target.checked }; })}
+              />
+              Mostrar {seccion.label}
+            </label>
+          ))}
+        </>
       )}
       {tipoCampo && (
         <label style={{ fontSize: "var(--cc-sm)" }}>Tamaño de letra
@@ -353,6 +518,9 @@ function PanelEdicion({ t, btn, seleccion, borrador, cambiar, subir, siguienteId
               const medio = await subir(file, true);
               cambiar((b) => { b.config.video_url = medio.video_url; b.config.video_publicado = true; });
             }} />
+          </label>
+          <label style={{ fontSize: "var(--cc-sm)" }}>Texto si aún no hay video
+            <input value={textoEtiqueta(borrador.config.etiquetas, "video_vacio")} onChange={(e) => cambiar((b) => { b.config.etiquetas = { ...(b.config.etiquetas || {}), video_vacio: e.target.value }; })} style={campo(t)} />
           </label>
           <label style={{ fontSize: "var(--cc-sm)" }}>Imagen del video
             <input type="file" accept="image/jpeg,image/png,image/webp" onChange={async (e) => {
@@ -397,6 +565,7 @@ function PanelEdicion({ t, btn, seleccion, borrador, cambiar, subir, siguienteId
           <label style={{ fontSize: "var(--cc-sm)" }}>Resumen
             <textarea value={servicio.resumen || ""} onChange={(e) => cambiar((b) => { const s = b.servicios.find((x) => String(x.id) === String(servicio.id)); if (s) s.resumen = e.target.value; })} rows={3} style={campo(t)} />
           </label>
+          <RedaccionIA t={t} btn={btn} token={token} texto={servicio.resumen || ""} onAceptar={(texto) => cambiar((b) => { const s = b.servicios.find((x) => String(x.id) === String(servicio.id)); if (s) s.resumen = texto; })} />
           <label style={{ fontSize: "var(--cc-sm)" }}>Tamaño de letra de la tarjeta
             <select value={normalizarTipografia(borrador.config.tipografia).tarjeta} onChange={(e) => cambiar((b) => { b.config.tipografia = { ...normalizarTipografia(b.config.tipografia), tarjeta: e.target.value }; })} style={campo(t)}>
               {NIVELES_TIPO.map((n) => <option key={n.id} value={n.id}>{n.label}</option>)}
@@ -439,6 +608,7 @@ function PanelEdicion({ t, btn, seleccion, borrador, cambiar, subir, siguienteId
         <>
           <input value={contacto.etiqueta || ""} onChange={(e) => cambiar((b) => { const c = b.contactos.find((x) => String(x.id) === String(contacto.id)); if (c) c.etiqueta = e.target.value; })} style={campo(t)} />
           <input value={contacto.valor || ""} onChange={(e) => cambiar((b) => { const c = b.contactos.find((x) => String(x.id) === String(contacto.id)); if (c) c.valor = e.target.value; })} style={campo(t)} />
+          <RedaccionIA t={t} btn={btn} token={token} texto={contacto.valor || ""} onAceptar={(texto) => cambiar((b) => { const c = b.contactos.find((x) => String(x.id) === String(contacto.id)); if (c) c.valor = texto; })} />
           <button type="button" style={btn} onClick={() => cambiar((b) => { b.contactos = b.contactos.filter((x) => String(x.id) !== String(contacto.id)); })}>Quitar dato</button>
         </>
       )}
