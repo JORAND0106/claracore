@@ -8145,7 +8145,10 @@ export default function AdminPanel({ user, token, onClose, onContratosMutated, a
                   </div>
                 </>
               )}
-              <button className="cc-admin-close-btn" style={S.closeBtn(activeTheme, t)} onClick={onClose} title="Cerrar" type="button">✕</button>
+              <button className="cc-admin-close-btn" style={S.closeBtn(activeTheme, t)} onClick={() => {
+                if (window.__ccSitioEditorSucio && !window.confirm("Hay cambios del sitio web sin publicar. ¿Cerrar de todos modos?")) return;
+                onClose();
+              }} title="Cerrar" type="button">✕</button>
             </div>
           </div>
 

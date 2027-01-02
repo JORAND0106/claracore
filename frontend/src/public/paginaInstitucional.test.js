@@ -51,6 +51,8 @@ describe('página institucional pública', () => {
     assert.match(src, /pi-hero__logo/)
     assert.match(src, /estiloTipografia/)
     assert.match(src, /if \(token\) setSitio\(normalizarSitioWeb\(armarVistaPrevia\(data\)\)\)/)
+    assert.match(src, /sitioExterno/)
+    assert.match(src, /modoEdicion/)
   })
 
   it('limita los niveles de tipografía y deja el multiplicador a la hoja de estilos', () => {
