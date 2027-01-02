@@ -21,22 +21,37 @@ export default function PantallaEmpresasDesarrollador({
         background: t.landingBg || t.bg,
         overflow: 'auto',
         padding: 'var(--cc-space-4, 16px)',
+        boxSizing: 'border-box',
+        display: 'flex',
+        alignItems: 'flex-start',
       }}
     >
       <EstilosTarjetasSeleccion />
-      <div style={{ width: 'min(1080px, 100%)', margin: '0 auto' }}>
-        <div style={{ background: t.bgCard, border: `1px solid ${t.border}`, borderRadius: 16, overflow: 'hidden', boxShadow: t.shadow }}>
+      <div
+        style={{
+          width: 'min(1120px, 100%)',
+          margin: '0 auto',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
+        <div
+          style={{
+            background: t.bgCard,
+            border: `1px solid ${t.border}`,
+            borderRadius: 16,
+            overflow: 'hidden',
+            boxShadow: t.shadow,
+          }}
+        >
           <CcModalBrandHeader theme={t} />
           <div style={{ padding: 'var(--cc-space-5, 20px)' }}>
             <div style={{ fontSize: 'var(--cc-label)', color: t.textMuted, letterSpacing: '0.08em', fontWeight: 700 }}>
               DESARROLLADOR
             </div>
-            <h1 style={{ margin: '4px 0 8px', fontSize: 'var(--cc-h1)', lineHeight: 1.2, color: t.primary }}>
+            <h1 style={{ margin: '4px 0 var(--cc-space-5, 20px)', fontSize: 'var(--cc-h1)', lineHeight: 1.2, color: t.primary }}>
               Elige una empresa
             </h1>
-            <p style={{ margin: '0 0 var(--cc-space-5, 20px)', fontSize: 'var(--cc-body)', color: t.text, lineHeight: 1.45 }}>
-              Toca una tarjeta para ver su bienvenida, o entra a los contratos que todavía no tienen empresa.
-            </p>
             <GrillaTarjetas>
               {lista.map((emp, i) => (
                 <TarjetaSeleccion
@@ -47,7 +62,6 @@ export default function PantallaEmpresasDesarrollador({
                   distintivo={inicialesNombre(emp.nombre)}
                   titulo={emp.nombre}
                   subtitulo={`${(emp.contratos || []).length} ${(emp.contratos || []).length === 1 ? 'contrato' : 'contratos'}`}
-                  pie="Toca para continuar"
                   onClick={() => onElegirEmpresa(emp)}
                 />
               ))}
@@ -59,8 +73,6 @@ export default function PantallaEmpresasDesarrollador({
                   variante="sin-empresa"
                   titulo="Contratos sin empresa"
                   subtitulo={`${sinEmpresa.length} ${sinEmpresa.length === 1 ? 'contrato' : 'contratos'}`}
-                  detalle="Entras como hoy a estos contratos."
-                  pie="Toca para continuar"
                   onClick={onContratosSinEmpresa}
                 />
               )}
